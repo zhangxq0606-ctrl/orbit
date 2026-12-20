@@ -1,0 +1,62 @@
+import { expect, test, vi, beforeEach } from "vitest";
+import { batchable, createLibrary, ids } from "./library";
+import { invoke } from "@tauri-apps/api/core";
+vi.mock("@tauri-apps/api/core", () => ({ Channel: class {}, invoke: vi.fn() }));
+let disconnected = false;
+const calls: string[] = [];
+beforeEach(() => {
+  disconnected = false;
+  calls.length = 0;
+  vi.stubGlobal("localStorage", { getItem: () => null, setItem: vi.fn() });
+  vi.mocked(invoke).mockImplementation(async (cmd, args) => {
+    const { tool } = args as { tool: string };
+    if (cmd === "local")
+      return { version: tool === "kimi" ? "0.42.0" : "2.0.0", path: tool };
+    if (cmd === "release") return { version: "2.1.0", checked: 123 };
+    if (cmd === "proxy_down") return disconnected;
+    calls.push(tool);
+    if (tool === "claude") throw Error("test failure");
+    return { version: "2.1.0", path: tool };
+  });
+});
+test("batch isolates failures and excludes major upgrades, Codex and skipped versions", async () => {
+  const lib = createLibrary();
+  await lib.start();
+  lib.skip("agy");
+  await lib.enqueue(ids);
+  expect(calls).toEqual(["claude", "opencode"]);
+  expect(lib.snapshot().opencode.done).toBe(true);
+  expect(lib.snapshot().claude.failure).toMatch(/test failure/);
+  expect(batchable(lib.snapshot().claude)).toBe(false);
+});
+test("remove waiting job and reject duplicate submissions", async () => {
+  const lib = createLibrary();
+  await lib.start();
+  const drain = lib.enqueue(["agy", "opencode", "opencode"]);
+  expect(lib.snapshot().opencode.phase).toBe("queued");
+  lib.cancel("opencode");
+  await drain;
+  expect(calls).toEqual(["agy"]);
+  expect(lib.snapshot().opencode.phase).toBe("");
+});
+test("single confirmation required for major migration", async () => {
+  const lib = createLibrary();
+  await lib.start();
+  await lib.enqueue(["kimi"]);
+  expect(calls).toEqual([]);
+  await lib.enqueue(["kimi"], true);
+  expect(calls).toEqual(["kimi"]);
+});
+
+test("confirmed local proxy outage holds the remaining queue", async () => {
+  const lib = createLibrary();
+  await lib.start();
+  disconnected = true;
+  await lib.enqueue(["claude", "opencode"]);
+  expect(calls).toEqual(["claude"]);
+  expect(lib.snapshot().opencode.paused).toBe(true);
+  await expect(lib.resume()).rejects.toThrow(/代理/);
+  disconnected = false;
+  await lib.resume();
+  expect(calls).toEqual(["claude", "opencode"]);
+});

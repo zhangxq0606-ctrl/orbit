@@ -1,0 +1,168 @@
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+mod engine;
+mod releases;
+mod safety;
+fn cache(app: &AppHandle) -> Result<std::path::PathBuf> {
+    Ok(std::env::var_os("LOCALAPPDATA")
+        .map(std::path::PathBuf::from)
+        .filter(|p| p.is_absolute())
+        .map(|p| p.join(&app.config().identifier))
+        .or_else(|| app.path().app_cache_dir().ok())
+        .ok_or("无法定位缓存")?)
+}
+mod network;
+use engine::Tool;
+use engine::{Local, Release, Result};
+use network::Network;
+use std::{
+    fs,
+    sync::atomic::{AtomicBool, Ordering},
+};
+use tauri::{ipc::Channel, AppHandle, Manager};
+static BUSY: AtomicBool = AtomicBool::new(false);
+struct Guard;
+impl Drop for Guard {
+    fn drop(&mut self) {
+        BUSY.store(false, Ordering::SeqCst);
+    }
+}
+async fn worker<T: Send + 'static>(f: impl FnOnce() -> Result<T> + Send + 'static) -> Result<T> {
+    tauri::async_runtime::spawn_blocking(f)
+        .await
+        .map_err(|_| "后台任务异常退出")?
+}
+#[tauri::command]
+async fn local(tool: Tool) -> Result<Local> {
+    worker(move || engine::inspect(tool, &engine::prefix(tool)?)).await
+}
+#[tauri::command]
+async fn release(app: AppHandle, tool: Tool, proxy: String, cached: bool) -> Result<Release> {
+    worker(move || {
+        let path = cache(&app)?.join(format!("{}-v2.json", tool.name()));
+        if cached {
+            return serde_json::from_slice(&fs::read(path).map_err(|_| "尚无缓存")?)
+                .map_err(|_| "缓存格式异常".into());
+        }
+        let r = engine::latest(tool, &Network::new(&proxy)?)?;
+        if fs::create_dir_all(path.parent().unwrap())
+            .and_then(|_| fs::write(path, serde_json::to_vec(&r)?))
+            .is_err()
+        {
+            eprintln!("版本缓存写入失败")
+        }
+        Ok(r)
+    })
+    .await
+}
+#[tauri::command]
+async fn notes(tool: Tool, proxy: String, version: String) -> Result<releases::Note> {
+    worker(move || releases::one(tool, &version, &Network::new(&proxy)?)).await
+}
+#[tauri::command]
+async fn proxy_down(proxy: String) -> Result<bool> {
+    worker(move || Ok(Network::new(&proxy)?.disconnected())).await
+}
+#[tauri::command]
+fn release_page(tool: Tool, version: String) -> Result<()> {
+    open_url(&releases::page(tool, &version)?)
+}
+#[tauri::command]
+async fn update(
+    app: AppHandle,
+    tool: Tool,
+    proxy: String,
+    from: String,
+    target: String,
+    progress: Channel<String>,
+) -> Result<Local> {
+    BUSY.compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+        .map_err(|_| "已有任务执行中")?;
+    let guard = Guard;
+    worker(move || {
+        let _hold = guard;
+        let _lock = safety::acquire(&cache(&app)?)?;
+        engine::upgrade(
+            tool,
+            &Network::new(&proxy)?,
+            &engine::prefix(tool)?,
+            &from,
+            &target,
+            |s| {
+                if progress.send(s.to_string()).is_err() {
+                    eprintln!("进度通道中断")
+                }
+            },
+        )
+    })
+    .await
+}
+#[tauri::command]
+async fn diagnose(tool: Tool, proxy: String) -> Result<String> {
+    worker(move || {
+        let net = Network::new(&proxy)?;
+        let release = match engine::latest(tool, &net) {
+            Ok(r) => r,
+            Err(e) => return Ok(format!("{} · 版本源检查失败 · {e}", net.label)),
+        };
+        let mut report = format!("{} · 版本源可用 · {}", net.label, release.version);
+        if let Some((pkg, _)) = tool.package() {
+            let name = pkg.split('/').next_back().unwrap();
+            let url = format!(
+                "https://registry.npmjs.org/{pkg}/-/{name}-{}.tgz",
+                release.version
+            );
+            let detail = match net.client()?.head(url).send() {
+                Ok(r) if r.status().is_success() => "主包地址可达".to_owned(),
+                Ok(r) => format!("主包地址返回 HTTP {}", r.status().as_u16()),
+                Err(_) => "无法连接主包地址".to_owned(),
+            };
+            report.push_str(&format!("。{detail}，未下载内容或检查其他依赖。"));
+        } else {
+            report.push_str("。官方程序自行选择下载地址，未测试安装包。")
+        }
+        Ok(report)
+    })
+    .await
+}
+#[tauri::command]
+fn official_page(tool: Tool) -> Result<()> {
+    open_url(tool.manual())
+}
+fn open_url(url: &str) -> Result<()> {
+    let root = std::env::var_os("SystemRoot").ok_or("未找到系统目录")?;
+    engine::quiet(&std::path::PathBuf::from(root).join("explorer.exe"))
+        .arg(url)
+        .spawn()
+        .map_err(|_| "无法打开浏览器")?;
+    Ok(())
+}
+fn main() {
+    tauri::Builder::default()
+        .invoke_handler(tauri::generate_handler![
+            local,
+            release,
+            notes,
+            update,
+            diagnose,
+            release_page,
+            proxy_down,
+            official_page
+        ])
+        .on_window_event(|window, event| {
+            if let tauri::WindowEvent::CloseRequested { api, .. } = event {
+                if BUSY.load(Ordering::SeqCst) {
+                    api.prevent_close();
+                    if let Some(view) = window.get_webview_window("main") {
+                        if view
+                            .eval("window.dispatchEvent(new Event('busy-close'))")
+                            .is_err()
+                        {
+                            eprintln!("无法通知窗口")
+                        }
+                    }
+                }
+            }
+        })
+        .run(tauri::generate_context!())
+        .expect("桌面启动失败")
+}

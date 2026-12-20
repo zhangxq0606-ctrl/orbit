@@ -1,0 +1,9 @@
+.tmp/
+.archive/
+*.exe
+build/
+*.syso
+node_modules/
+dist/
+src-tauri/target/
+src-tauri/gen/
