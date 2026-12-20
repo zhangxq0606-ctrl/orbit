@@ -227,11 +227,16 @@ export function createLibrary() {
             progress,
             proxy,
           });
-          patch(tool, { local, done: true });
+          patch(tool, { local, done: true, phase: "", started: undefined });
           log("已复核 " + local.version);
           record(tool, from, target, "更新成功");
         } catch (e) {
-          patch(tool, { failure: String(e), fresh: false });
+          patch(tool, {
+            failure: String(e),
+            fresh: false,
+            phase: "",
+            started: undefined,
+          });
           record(tool, from, target, String(e));
           log(String(e));
           try {

@@ -99,3 +99,19 @@ test("pending marker records interrupted update on restart and clears marker", a
   expect(opencode.history?.[0]?.result).toMatch(/上次更新中断/);
   expect(store.get("pending:opencode")).toBe("");
 });
+
+test("failure clears running phase atomically in the same update", async () => {
+  const lib = createLibrary();
+  await lib.start();
+  const seen: Array<{ failure?: string; phase: string; started?: number }> = [];
+  const off = lib.subscribe(() => {
+    const c = lib.snapshot().claude;
+    seen.push({ failure: c.failure, phase: c.phase, started: c.started });
+  });
+  await lib.enqueue(["claude"]);
+  off();
+  const firstFailure = seen.find((s) => s.failure);
+  expect(firstFailure).toBeDefined();
+  expect(firstFailure?.phase).toBe("");
+  expect(firstFailure?.started).toBeUndefined();
+});
