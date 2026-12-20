@@ -10,7 +10,7 @@ export const catalog = {
 };
 export type Id = keyof typeof catalog;
 export const ids = Object.keys(catalog) as Id[];
-type Local = { version: string; path: string };
+type Local = { version: string; path: string; conflict?: string };
 type Release = { version: string; checked: number };
 export type HistoryEntry = {
   time: number;
@@ -39,6 +39,7 @@ export type Item = {
 export function available(r: Item) {
   return (
     !r.phase &&
+    !r.local?.conflict &&
     canUpdate(r.local?.version || "", r.remote?.version || "", r.fresh)
   );
 }
@@ -74,6 +75,7 @@ export function status(r: Item) {
       : r.local.version === r.remote?.version
         ? "版本已变，请核实"
         : "更新未完成";
+  if (r.local?.conflict) return "存在入口冲突";
   if (r.issue) return "未识别安装";
   if (r.network || !r.fresh) return "检查未完成";
   if (available(r))
@@ -189,7 +191,7 @@ export function createLibrary() {
         const r = rows[tool];
         const from = r.local!.version,
           target = r.remote!.version;
-        const progress = new Channel<"updating" | "verifying">();
+        const progress = new Channel<string>();
         const log = (message: string) =>
           patch(tool, {
             feedback: Date.now(),
@@ -207,9 +209,15 @@ export function createLibrary() {
         save(pending(tool), from + ">" + target);
         patch(tool, { interrupted: undefined });
         log("核对 " + from + " → " + target);
-        progress.onmessage = (phase) => {
-          patch(tool, { phase });
-          log(status(rows[tool]));
+        progress.onmessage = (event) => {
+          if (event.startsWith("diag:")) {
+            log("命令输出（已脱敏）：\n" + event.slice(5));
+            return;
+          }
+          if (event === "updating" || event === "verifying") {
+            patch(tool, { phase: event });
+            log(status(rows[tool]));
+          }
         };
         try {
           const local = await invoke<Local>("update", {

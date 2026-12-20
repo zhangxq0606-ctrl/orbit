@@ -84,3 +84,31 @@ fn no_matching_process_is_not_an_error() {
         assert!(!in_use(tool, &root).unwrap())
     }
 }
+
+#[test]
+#[cfg(windows)]
+fn detects_active_kimi_node_process() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../.tmp/ab/in-use-kimi")
+        .to_path_buf();
+    let entry = root.join("node_modules/@moonshot-ai/kimi-code/dist/main.mjs");
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(entry.parent().unwrap()).unwrap();
+    std::fs::write(&entry, "setTimeout(() => {}, 15000);").unwrap();
+    let node = Path::new(&std::env::var_os("ProgramFiles").unwrap()).join("nodejs/node.exe");
+    let mut child = quiet(&node).arg(&entry).spawn().unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(350));
+    let active = in_use(Tool::Kimi, &root);
+    let _ = child.kill();
+    let _ = child.wait();
+    let after = in_use(Tool::Kimi, &root);
+    let _ = std::fs::remove_dir_all(&root);
+    assert!(
+        active.unwrap(),
+        "expected active node process running Kimi entry to be detected"
+    );
+    assert!(
+        !after.unwrap(),
+        "expected exited process to release detection"
+    );
+}

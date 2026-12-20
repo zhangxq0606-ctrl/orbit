@@ -33,7 +33,7 @@ async fn worker<T: Send + 'static>(f: impl FnOnce() -> Result<T> + Send + 'stati
 }
 #[tauri::command]
 async fn local(tool: Tool) -> Result<Local> {
-    worker(move || engine::inspect(tool, &engine::prefix(tool)?)).await
+    worker(move || engine::locate(tool)).await
 }
 #[tauri::command]
 async fn release(app: AppHandle, tool: Tool, proxy: String, cached: bool) -> Result<Release> {
@@ -113,6 +113,12 @@ async fn diagnose(tool: Tool, proxy: String) -> Result<String> {
             );
             let detail = match net.client()?.head(url).send() {
                 Ok(r) if r.status().is_success() => "主包地址可达".to_owned(),
+                Ok(r) if matches!(r.status().as_u16(), 403 | 405) => {
+                    format!("主包地址拒绝探测请求（HTTP {}）", r.status().as_u16())
+                }
+                Ok(r) if r.status().is_redirection() => {
+                    format!("主包地址发生跳转（HTTP {}）", r.status().as_u16())
+                }
                 Ok(r) => format!("主包地址返回 HTTP {}", r.status().as_u16()),
                 Err(_) => "无法连接主包地址".to_owned(),
             };

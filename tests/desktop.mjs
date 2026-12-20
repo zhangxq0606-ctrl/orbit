@@ -112,9 +112,18 @@ async function run(mode) {
     }
     if (mode === "conflict") {
       await page.getByText(/发现其他安装入口/).waitFor();
-      await page.locator("article:visible").getByText("未识别安装").waitFor();
+      await page.locator("article:visible").getByText("存在入口冲突").waitFor();
+      assert.equal(
+        await page.locator("article:visible code").first().innerText(),
+        "2.6.5",
+      );
+      const location = page.locator("article:visible details").last();
+      await location.locator("summary").click();
+      assert.ok(
+        (await location.innerText()).includes("opencode.cmd"),
+      );
       assert.equal(await button.count(), 0);
-      console.log("Verified conflict");
+      console.log("Verified conflict keeps readonly version and blocks update");
       return;
     }
     await button.waitFor();

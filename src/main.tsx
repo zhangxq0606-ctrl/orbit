@@ -300,6 +300,11 @@ function Page({
         )}
         {r.interrupted && !started && <p>{r.interrupted}</p>}
         {r.done && <p>已完成更新，版本复核通过</p>}
+        {r.local?.conflict && !phase && (
+          <p className="error">
+            发现其他安装入口，已暂停自动更新。请保留单一入口后重新检查。
+          </p>
+        )}
         {[r.failure, r.issue, r.network].filter(Boolean).map((m) => (
           <p className="error" key={m}>
             {m}
@@ -323,6 +328,12 @@ function Page({
             <small>{local && catalog[id][1]}</small>
           </summary>
           {local && <pre>{local.path}</pre>}
+          {local?.conflict && (
+            <>
+              <small>冲突入口</small>
+              <pre>{local.conflict}</pre>
+            </>
+          )}
           {!!r.history?.length && (
             <details>
               <summary>
@@ -390,7 +401,11 @@ function App() {
     (id) => available(rows[id]) && rows[id].skip !== rows[id].remote?.version,
   );
   const uncertain = ids.filter(
-    (id) => rows[id].issue || rows[id].network || rows[id].failure,
+    (id) =>
+      rows[id].issue ||
+      rows[id].network ||
+      rows[id].failure ||
+      rows[id].local?.conflict,
   );
   const headline = pending.length
     ? "正在检查 · " + pending.length
@@ -573,11 +588,13 @@ function App() {
                             : a
                               ? "v" +
                                 a +
-                                (hot
-                                  ? " → " + b
-                                  : r.network
-                                    ? " · 检查失败"
-                                    : "")
+                                (r.local?.conflict
+                                  ? " · 入口冲突"
+                                  : hot
+                                    ? " → " + b
+                                    : r.network
+                                      ? " · 检查失败"
+                                      : "")
                               : r.phase
                                 ? "检查中"
                                 : r.issue?.startsWith("发现")

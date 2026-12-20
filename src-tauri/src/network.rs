@@ -58,7 +58,7 @@ impl Network {
         let Ok(u) = reqwest::Url::parse(&address) else {
             return false;
         };
-        if !matches!(u.host_str(), Some("127.0.0.1")) {
+        if !matches!(u.host_str(), Some("127.0.0.1" | "localhost")) {
             return false;
         }
         let Some(port) = u.port_or_known_default() else {
@@ -135,11 +135,36 @@ fn system_http() -> Option<String> {
     if query("ProxyEnable")? != "0x1" {
         return None;
     }
-    let host = query("ProxyServer")?;
-    if host.contains([';', '=', '@', '/']) {
+    parse_proxy_server(&query("ProxyServer")?)
+}
+fn parse_proxy_server(raw: &str) -> Option<String> {
+    let host = if raw.contains(';') || raw.contains('=') {
+        let mut https = None;
+        let mut http = None;
+        for part in raw.split(';') {
+            let trimmed = part.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+            let (scheme, value) = trimmed.split_once('=')?;
+            let value = value.trim();
+            match scheme.trim().to_ascii_lowercase().as_str() {
+                "https" => https = Some(value),
+                "http" => http = Some(value),
+                _ => {}
+            }
+        }
+        https.or(http)?
+    } else {
+        raw.trim()
+    };
+    if host.is_empty() || host.contains([';', '=', '@', '/', '?', '#']) {
         return None;
     }
     let u = reqwest::Url::parse(&format!("http://{host}")).ok()?;
+    if u.host_str().is_none() || u.port() == Some(0) {
+        return None;
+    }
     Some(u.to_string())
 }
 #[cfg(not(windows))]
@@ -160,6 +185,30 @@ mod tests {
             "http://127.0.0.1:0",
         ] {
             assert!(Network::new(s).is_err())
+        }
+    }
+    #[test]
+    fn parses_windows_proxy_server_formats() {
+        assert_eq!(
+            parse_proxy_server("127.0.0.1:7897").as_deref(),
+            Some("http://127.0.0.1:7897/")
+        );
+        assert_eq!(
+            parse_proxy_server("http=127.0.0.1:7890;https=127.0.0.1:7897").as_deref(),
+            Some("http://127.0.0.1:7897/")
+        );
+        assert_eq!(
+            parse_proxy_server("http=127.0.0.1:7890;socks=127.0.0.1:7891").as_deref(),
+            Some("http://127.0.0.1:7890/")
+        );
+        for bad in [
+            "socks=127.0.0.1:7891",
+            "http=user:pass@127.0.0.1:7890",
+            "127.0.0.1:0",
+            "127.0.0.1:7897/path",
+            "",
+        ] {
+            assert!(parse_proxy_server(bad).is_none(), "should reject {bad}");
         }
     }
 }

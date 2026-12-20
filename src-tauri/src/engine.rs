@@ -62,6 +62,8 @@ pub struct Release {
 pub struct Local {
     pub version: String,
     pub path: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub conflict: Option<String>,
 }
 
 pub(crate) fn stable(s: &str) -> Result<Version> {
@@ -93,6 +95,12 @@ fn request(net: &Network, url: &str) -> Result<impl Read> {
         }
     })?;
     if !r.status().is_success() {
+        if r.status().is_redirection() {
+            return Err(format!(
+                "官方来源发生地址跳转（HTTP {}），已停止自动跟随",
+                r.status().as_u16()
+            ));
+        }
         if url.starts_with("https://api.github.com/")
             && matches!(r.status().as_u16(), 403 | 429)
             && r.headers()
@@ -192,7 +200,7 @@ fn home(key: &str) -> Result<PathBuf> {
         .filter(|p| p.is_absolute())
         .ok_or("无法定位用户目录".into())
 }
-pub fn prefix(t: Tool) -> Result<PathBuf> {
+fn scan_entries(t: Tool) -> Result<(PathBuf, Vec<PathBuf>)> {
     if !cfg!(all(windows, target_arch = "x86_64")) {
         return Err("当前仅验证 Windows x64".into());
     }
@@ -203,6 +211,7 @@ pub fn prefix(t: Tool) -> Result<PathBuf> {
         _ => home("APPDATA")?.join("npm"),
     };
     let mut found = false;
+    let mut conflicts = Vec::new();
     let names = if t == Opencode {
         vec!["opencode", "opencode2"]
     } else {
@@ -217,7 +226,8 @@ pub fn prefix(t: Tool) -> Result<PathBuf> {
         }
         for n in &names {
             for ext in ["exe", "cmd", "ps1", "bat", "com"] {
-                if d.join(format!("{n}.{ext}")).is_file() {
+                let candidate = d.join(format!("{n}.{ext}"));
+                if candidate.is_file() {
                     if d.canonicalize().ok() != root.canonicalize().ok()
                         || !(if t.package().is_some() {
                             matches!(ext, "cmd" | "ps1")
@@ -225,17 +235,47 @@ pub fn prefix(t: Tool) -> Result<PathBuf> {
                             ext == "exe"
                         })
                     {
-                        return Err("发现其他安装入口，已暂停自动更新".into());
+                        if !conflicts.contains(&candidate) {
+                            conflicts.push(candidate);
+                        }
+                    } else {
+                        found = true;
                     }
-                    found = true;
                 }
             }
         }
     }
     if !found {
+        if let Some(first) = conflicts.first() {
+            return Err(format!(
+                "未在支持目录找到安装，另检测到其他入口：{}",
+                first.display()
+            ));
+        }
         return Err("未检测到支持的安装".into());
     }
+    Ok((root, conflicts))
+}
+pub fn prefix(t: Tool) -> Result<PathBuf> {
+    let (root, conflicts) = scan_entries(t)?;
+    if !conflicts.is_empty() {
+        return Err("发现其他安装入口，已暂停自动更新".into());
+    }
     Ok(root)
+}
+pub fn locate(tool: Tool) -> Result<Local> {
+    let (root, conflicts) = scan_entries(tool)?;
+    let mut info = inspect(tool, &root)?;
+    if !conflicts.is_empty() {
+        info.conflict = Some(
+            conflicts
+                .iter()
+                .map(|p| p.to_string_lossy().into_owned())
+                .collect::<Vec<_>>()
+                .join("\n"),
+        );
+    }
+    Ok(info)
 }
 pub fn quiet(exe: &Path) -> Command {
     let mut c = Command::new(exe);
@@ -336,6 +376,7 @@ pub fn inspect(tool: Tool, root: &Path) -> Result<Local> {
     Ok(Local {
         version,
         path: exe.to_string_lossy().into_owned(),
+        conflict: None,
     })
 }
 fn official(config: &str, scope: &str) -> bool {
@@ -357,22 +398,172 @@ fn official(config: &str, scope: &str) -> bool {
         Some("https://registry.npmjs.org/" | "https://registry.npmjs.org")
     )
 }
-fn npm(tool: Tool, root: &Path, target: &str, net: &Network) -> Result<()> {
-    stable(target)?;
-    let (pkg, _) = tool.package().ok_or("渠道不匹配")?;
+fn read_tail(mut r: impl Read, limit: usize) -> Vec<u8> {
+    let mut tail = Vec::new();
+    let mut buf = [0u8; 4096];
+    loop {
+        match r.read(&mut buf) {
+            Ok(0) | Err(_) => break,
+            Ok(n) => {
+                tail.extend_from_slice(&buf[..n]);
+                if tail.len() > limit {
+                    let drop_n = tail.len() - limit;
+                    tail.drain(..drop_n);
+                }
+            }
+        }
+    }
+    tail
+}
+fn strip_ansi(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut chars = s.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c == '\x1b' {
+            if chars.peek() == Some(&'[') {
+                chars.next();
+                for ch in chars.by_ref() {
+                    if ('@'..='~').contains(&ch) {
+                        break;
+                    }
+                }
+            }
+            continue;
+        }
+        if c == '\n' || c == '\t' || !c.is_control() {
+            out.push(c);
+        }
+    }
+    out
+}
+fn redact_line(line: &str, profile: Option<&str>) -> String {
+    let mut s = line.trim_end().to_owned();
+    if let Some(p) = profile.filter(|p| p.len() > 3) {
+        for needle in [p.to_owned(), p.replace('\\', "/")] {
+            let lower_needle = needle.to_ascii_lowercase();
+            loop {
+                let Some(pos) = s.to_ascii_lowercase().find(&lower_needle) else {
+                    break;
+                };
+                s.replace_range(pos..pos + needle.len(), "%USERPROFILE%");
+            }
+        }
+    }
+    // Redact URL userinfo (scheme://user:pass@host)
+    let mut cursor = 0;
+    while let Some(rel) = s[cursor..].find("://") {
+        let after = cursor + rel + 3;
+        let rest = &s[after..];
+        let end = rest
+            .find(|c: char| c.is_whitespace() || c == '/' || c == '?' || c == '#')
+            .unwrap_or(rest.len());
+        if let Some(at) = rest[..end].rfind('@') {
+            let replacement = "[已隐藏]@";
+            s.replace_range(after..after + at + 1, replacement);
+            cursor = after + replacement.len();
+        } else {
+            cursor = after + end;
+        }
+    }
+    // Redact common credential patterns and key=value secrets
+    let mut tokens: Vec<String> = Vec::new();
+    let mut hide_next = false;
+    for tok in s.split_whitespace() {
+        if hide_next {
+            tokens.push("[已隐藏]".into());
+            hide_next = false;
+            continue;
+        }
+        let lower = tok.to_ascii_lowercase();
+        if matches!(lower.as_str(), "bearer" | "basic") {
+            tokens.push(tok.to_owned());
+            hide_next = true;
+            continue;
+        }
+        if ["sk-", "ghp_", "gho_", "ghu_", "ghs_", "github_pat_", "npm_"]
+            .iter()
+            .any(|p| lower.starts_with(p))
+            && tok.len() >= 10
+        {
+            tokens.push("[已隐藏]".into());
+            continue;
+        }
+        if let Some((k, v)) = tok.split_once('=').or_else(|| tok.split_once(':')) {
+            let kl = k.trim_matches(|c: char| !c.is_alphanumeric() && c != '_').to_ascii_lowercase();
+            if ["token", "password", "passwd", "secret", "apikey", "api_key", "authorization"]
+                .iter()
+                .any(|s| kl == *s || kl.ends_with(s))
+                && !v.is_empty()
+            {
+                let sep = if tok.contains('=') { '=' } else { ':' };
+                tokens.push(format!("{k}{sep}[已隐藏]"));
+                continue;
+            }
+        }
+        tokens.push(tok.to_owned());
+    }
+    tokens.join(" ")
+}
+pub(crate) fn sanitize_diag(raw: &str, profile: Option<&str>) -> String {
+    let cleaned = strip_ansi(raw);
+    let mut lines: Vec<String> = cleaned
+        .lines()
+        .map(|l| redact_line(l, profile))
+        .filter(|l| !l.trim().is_empty())
+        .collect();
+    if lines.len() > 8 {
+        lines.drain(..lines.len() - 8);
+    }
+    let mut out = String::new();
+    for line in lines {
+        let mut clipped: String = line.chars().take(160).collect();
+        if line.chars().count() > 160 {
+            clipped.push('…');
+        }
+        if !out.is_empty() {
+            if out.chars().count() + 1 + clipped.chars().count() > 600 {
+                break;
+            }
+            out.push('\n');
+        }
+        out.push_str(&clipped);
+    }
+    out
+}
+fn run_captured(mut cmd: Command) -> std::io::Result<(std::process::ExitStatus, String, String)> {
+    cmd.stdout(Stdio::piped()).stderr(Stdio::piped());
+    let mut child = cmd.spawn()?;
+    let stdout = child.stdout.take();
+    let stderr = child.stderr.take();
+    let out_h = std::thread::spawn(move || stdout.map(|s| read_tail(s, 64 * 1024)).unwrap_or_default());
+    let err_h = std::thread::spawn(move || stderr.map(|s| read_tail(s, 64 * 1024)).unwrap_or_default());
+    let status = child.wait()?;
+    let out = String::from_utf8_lossy(&out_h.join().unwrap_or_default()).into_owned();
+    let err = String::from_utf8_lossy(&err_h.join().unwrap_or_default()).into_owned();
+    Ok((status, out, err))
+}
+fn emit_diag(raw: &str, stage: &impl Fn(&str)) {
+    let profile = env::var("USERPROFILE").ok();
+    let diag = sanitize_diag(raw, profile.as_deref());
+    if !diag.is_empty() {
+        stage(&format!("diag:{diag}"));
+    }
+}
+fn npm(tool: Tool, root: &Path, target: &str, net: &Network) -> std::result::Result<String, (String, String)> {
+    stable(target).map_err(|e| (e, String::new()))?;
+    let (pkg, _) = tool.package().ok_or_else(|| ("渠道不匹配".to_string(), String::new()))?;
     let scope = format!("{}:registry", pkg.split('/').next().unwrap());
-    let node_dir =
-        PathBuf::from(env::var_os("ProgramFiles").ok_or("未找到 Node.js")?).join("nodejs");
-    let node = check_path(&node_dir, "node.exe")?;
-    let js = check_path(&node_dir, "node_modules/npm/bin/npm-cli.js")?;
+    let node_dir = PathBuf::from(env::var_os("ProgramFiles").ok_or_else(|| ("未找到 Node.js".to_string(), String::new()))?).join("nodejs");
+    let node = check_path(&node_dir, "node.exe").map_err(|e| (e, String::new()))?;
+    let js = check_path(&node_dir, "node_modules/npm/bin/npm-cli.js").map_err(|e| (e, String::new()))?;
     let config = quiet(&node)
         .arg(&js)
         .current_dir(root)
         .args(["config", "get", "registry", &scope, "--global"])
         .output()
-        .map_err(|_| "无法核对 npm 源")?;
+        .map_err(|_| ("无法核对 npm 源".to_string(), String::new()))?;
     if !config.status.success() || !official(&String::from_utf8_lossy(&config.stdout), &scope) {
-        return Err("当前 npm 源与官方查询来源不一致，未切换源，请沿原渠道更新".into());
+        return Err(("当前 npm 源与官方查询来源不一致，未切换源，请沿原渠道更新".into(), String::new()));
     }
     let mut cmd = quiet(&node);
     net.apply(&mut cmd);
@@ -389,11 +580,11 @@ fn npm(tool: Tool, root: &Path, target: &str, net: &Network) -> Result<()> {
             "--include=optional",
         ])
         .arg(format!("{pkg}@{target}"));
-    let out = cmd.output().map_err(|_| "无法启动 npm")?;
-    if out.status.success() {
-        return Ok(());
+    let (status, out, err) = run_captured(cmd).map_err(|_| ("无法启动 npm".to_string(), String::new()))?;
+    let raw = if err.trim().is_empty() { out } else { err };
+    if status.success() {
+        return Ok(raw);
     }
-    let e = String::from_utf8_lossy(&out.stderr);
     let msg = if [
         "ETIMEDOUT",
         "ECONNRESET",
@@ -402,15 +593,15 @@ fn npm(tool: Tool, root: &Path, target: &str, net: &Network) -> Result<()> {
         "EAI_AGAIN",
     ]
     .iter()
-    .any(|code| e.contains(code))
+    .any(|code| raw.contains(code))
     {
         "下载连接失败，请检查网络与代理"
-    } else if e.contains("EPERM") || e.contains("EBUSY") {
+    } else if raw.contains("EPERM") || raw.contains("EBUSY") {
         "文件可能正被占用或缺少权限"
     } else {
         "npm 未完成安装，请检查软件源和本机环境"
     };
-    Err(msg.into())
+    Err((msg.into(), raw))
 }
 pub fn upgrade(
     tool: Tool,
@@ -430,29 +621,40 @@ pub fn upgrade(
         return Err("检测到此安装正在运行。请保存工作并退出对应 CLI 后重试。".into());
     }
     stage("updating");
-    let result = if tool.package().is_some() {
-        npm(tool, root, target, net)
+    let (result, raw_output) = if tool.package().is_some() {
+        match npm(tool, root, target, net) {
+            Ok(raw) => (Ok(()), raw),
+            Err((msg, raw)) => (Err(msg), raw),
+        }
     } else {
         let mut command = quiet(&check_path(root, &format!("{}.exe", tool.name()))?);
         net.apply(&mut command);
-        command
-            .arg("update")
-            .current_dir(root)
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status()
-            .map_err(|_| "无法启动官方更新程序".to_string())
-            .and_then(|s| {
-                if s.success() {
-                    Ok(())
+        command.arg("update").current_dir(root);
+        match run_captured(command) {
+            Ok((status, out, err)) => {
+                let raw = if err.trim().is_empty() { out } else { err };
+                if status.success() {
+                    (Ok(()), raw)
                 } else {
-                    Err("官方更新命令未完成，请检查网络、权限与运行中任务".into())
+                    (
+                        Err("官方更新命令未完成，请检查网络、权限与运行中任务".into()),
+                        raw,
+                    )
                 }
-            })
+            }
+            Err(_) => (Err("无法启动官方更新程序".into()), String::new()),
+        }
     };
     stage("verifying");
-    let now = inspect(tool, root).map_err(|_| "执行后无法确认版本，请重新检查安装".to_string())?;
-    verify(result, now, target)
+    let now = inspect(tool, root).map_err(|_| {
+        emit_diag(&raw_output, &stage);
+        "执行后无法确认版本，请重新检查安装".to_string()
+    })?;
+    let checked = verify(result, now, target);
+    if checked.is_err() {
+        emit_diag(&raw_output, &stage);
+    }
+    checked
 }
 fn verify(result: Result<()>, now: Local, target: &str) -> Result<Local> {
     result.map_err(|m| format!("{m}。实际版本 {}", now.version))?;
@@ -477,9 +679,29 @@ mod tests {
         let local = || Local {
             version: "2.6.5".into(),
             path: "test".into(),
+            conflict: None,
         };
         assert!(verify(Ok(()), local(), "2.6.6").is_err());
         assert!(verify(Err("failed".into()), local(), "2.6.5").is_err());
+    }
+    #[test]
+    fn sanitizes_diagnostic_output() {
+        let raw = "\x1b[31mError:\x1b[0m failed at C:\\Users\\alice\\AppData\\cli\nAuthorization: Bearer abcdef123456\nproxy http://user:pass@127.0.0.1:7897\ntoken=supersecret sk-1234567890abcd";
+        let out = sanitize_diag(raw, Some(r"C:\Users\alice"));
+        assert!(!out.contains("\x1b["));
+        assert!(!out.contains("alice"));
+        assert!(out.contains("%USERPROFILE%"));
+        assert!(!out.contains("abcdef123456"));
+        assert!(!out.contains("user:pass"));
+        assert!(!out.contains("supersecret"));
+        assert!(!out.contains("sk-1234567890abcd"));
+    }
+    #[test]
+    fn tail_caps_large_stream() {
+        let data = "a".repeat(100) + "TAIL!";
+        let tail = read_tail(std::io::Cursor::new(data), 10);
+        assert_eq!(tail.len(), 10);
+        assert!(String::from_utf8_lossy(&tail).ends_with("TAIL!"));
     }
     #[test]
     fn reject_unstable() {
@@ -512,7 +734,7 @@ mod tests {
             .unwrap()
             .body
             .is_empty());
-        npm(Opencode, &root, "2.6.5", &net).unwrap();
+        npm(Opencode, &root, "2.6.5", &net).map_err(|(e, _)| e).unwrap();
         let old = inspect(Opencode, &root).unwrap();
         assert_eq!(old.version, "2.6.5");
         assert!(upgrade(Opencode, &net, &root, "2.6.4", &target, |_| panic!()).is_err());

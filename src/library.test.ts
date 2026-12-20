@@ -1,5 +1,5 @@
 import { expect, test, vi, beforeEach } from "vitest";
-import { batchable, createLibrary, ids } from "./library";
+import { available, batchable, createLibrary, ids, status } from "./library";
 import { invoke } from "@tauri-apps/api/core";
 vi.mock("@tauri-apps/api/core", () => ({ Channel: class {}, invoke: vi.fn() }));
 let disconnected = false;
@@ -59,4 +59,43 @@ test("confirmed local proxy outage holds the remaining queue", async () => {
   disconnected = false;
   await lib.resume();
   expect(calls).toEqual(["claude", "opencode"]);
+});
+
+test("entry conflict keeps local version readable but blocks updates", async () => {
+  vi.mocked(invoke).mockImplementation(async (cmd, args) => {
+    const { tool } = args as { tool: string };
+    if (cmd === "local")
+      return {
+        version: "2.0.0",
+        path: "C:\\npm\\opencode.exe",
+        conflict: tool === "opencode" ? "C:\\other\\opencode.cmd" : undefined,
+      };
+    if (cmd === "release") return { version: "2.1.0", checked: 123 };
+    if (cmd === "proxy_down") return false;
+    calls.push(tool);
+    return { version: "2.1.0", path: tool };
+  });
+  const lib = createLibrary();
+  await lib.start();
+  const opencode = lib.snapshot().opencode;
+  expect(opencode.local?.version).toBe("2.0.0");
+  expect(status(opencode)).toBe("存在入口冲突");
+  expect(available(opencode)).toBe(false);
+  expect(batchable(opencode)).toBe(false);
+  await lib.enqueue(["opencode"], true);
+  expect(calls).toEqual([]);
+});
+
+test("pending marker records interrupted update on restart and clears marker", async () => {
+  const store = new Map<string, string>([["pending:opencode", "2.0.0>2.1.0"]]);
+  vi.stubGlobal("localStorage", {
+    getItem: (k: string) => store.get(k) ?? null,
+    setItem: (k: string, v: string) => store.set(k, v),
+  });
+  const lib = createLibrary();
+  await lib.start();
+  const opencode = lib.snapshot().opencode;
+  expect(opencode.interrupted).toMatch(/上次更新中断.*2\.0\.0/);
+  expect(opencode.history?.[0]?.result).toMatch(/上次更新中断/);
+  expect(store.get("pending:opencode")).toBe("");
 });
