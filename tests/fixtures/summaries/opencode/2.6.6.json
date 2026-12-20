@@ -1,0 +1,15 @@
+{
+  "schema": 1,
+  "tool": "opencode",
+  "version": "2.6.6",
+  "sourceUrl": "https://github.com/anomalyco/opencode/releases/tag/v2.6.6",
+  "sourcePublishedAt": "2026-12-20T00:00:00Z",
+  "tldr": "本地验收样例：优化插件隔离与远程会话稳定性，建议日常使用用户常规升级。",
+  "changes": [
+    { "kind": "feat", "text": "Web 与远程服务端支持试验性 GUI 插件，并按服务端隔离加载。" },
+    { "kind": "fix", "text": "修复 Windows 下长命令与路径分隔符相关的边界问题。" },
+    { "kind": "perf", "text": "优化启动时的插件扫描开销。" }
+  ],
+  "riskNote": "此文件仅用于本地摘要阅读体验验收，不代表完整官方变更。",
+  "generatedAt": "2026-12-20T00:00:00Z"
+}

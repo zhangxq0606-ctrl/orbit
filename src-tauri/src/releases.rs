@@ -19,7 +19,7 @@ pub struct Note {
     date: String,
 }
 
-fn repo(t: Tool) -> Result<(&'static str, &'static str)> {
+pub(crate) fn repo(t: Tool) -> Result<(&'static str, &'static str)> {
     Ok(match t {
         Tool::Codex => ("openai/codex", "rust-v"),
         Tool::Claude => ("anthropics/claude-code", "v"),

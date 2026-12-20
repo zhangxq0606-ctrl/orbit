@@ -15,6 +15,8 @@ Windows 桌面快捷方式「CLI Library 预览」已指向 src-tauri/target/pre
 
 ## 最近完成
 
+- 2026-12-20 落地 M3 第一步（按需中文摘要客户端契约与阅读视图，未接公网部署）：新增 `src-tauri/src/summaries.rs`（校验 schema、版本、官方 `sourceUrl`、64 KB 上限及目录防越界；通过 `CLI_LIBRARY_SUMMARY_DIR` / `CLI_LIBRARY_SUMMARY_URL` 受控读取，默认无源时静默回退官方日志），前端 `src/Notes.tsx` 移除易读性差的裸文本「官方原文」切换——无摘要时直接排版展示并只留官方发布页，有摘要时仅提供「中文摘要 / 官方日志」切换（命中摘要时不自动请求 GitHub），并附两份本地验收样例（`tests/fixtures/summaries/`）。前端 8 项、Rust 16 项单测与浅/深双主题预览验收通过（证据在 `.tmp/summary-preview/`）。
+- 2026-12-20 失败瞬态帧修复已提交（commit `30a016b`）；可靠性修补已提交（commit `f7799a7`）。
 - 2026-12-20 建立本地 Git 初始基线（commit `2fcd2cf`，排除 `.tmp/`、`.archive/` 等临时与归档目录）。
 - 2026-12-20 修补 3 项更新可靠性硬伤：更新命令（含原生三款与 npm）改为双线程尾部有界捕获输出，失败或未达目标时经脱敏（剥离 ANSI、隐去凭证值/账密/用户目录）写入折叠「执行记录」；入口冲突保留只读本机版本展示并在「安装位置」列出冲突入口，仅锁写入；Windows 静态系统代理支持 `http=`/`https=` 分段格式与 `localhost` 断连探测，3xx 跳转和主包探测拒绝（403/405）给出明确中文提示（仍保持禁用自动重定向）。
 - 2026-12-20 无害只读预检完成：本机 `codex` 0.179.0、`claude` 2.1.353、`agy` 1.6.1 均在预期标准路径且无 PATH 冲突；确认 `codex update` 涉及托管后台服务、`claude update|upgrade` 无额外更新参数、`agy update --help` 返回非零且无说明；6 个官方版本源均直返 HTTP 200 无重定向。

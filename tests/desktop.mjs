@@ -193,8 +193,7 @@ async function run(mode) {
     );
     await visible.getByRole("button", { name: /当前版 v2\.6\.5/ }).click();
     await visible.locator(".markdown").waitFor();
-    await visible.getByText("官方原文", { exact: true }).click();
-    await visible.locator(".releaseMeta + pre").waitFor();
+    assert.equal(await visible.getByText(/官方原文|排版阅读/).count(), 0);
     await visible.getByRole("button", { name: /最新版 v/ }).click();
     await visible.locator(".markdown").waitFor();
     await page

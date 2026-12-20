@@ -1,0 +1,14 @@
+{
+  "schema": 1,
+  "tool": "kimi",
+  "version": "2.10.1",
+  "sourceUrl": "https://github.com/MoonshotAI/kimi-code/releases/tag/@moonshot-ai/kimi-code@2.10.1",
+  "sourcePublishedAt": "2026-12-20T00:00:00Z",
+  "tldr": "本地验收样例：修复终端交互与会话恢复细节，无破坏性变更。",
+  "changes": [
+    { "kind": "fix", "text": "修复特定输入法组合键下的光标偏移问题。" },
+    { "kind": "change", "text": "精简异常退出后的恢复提示。" }
+  ],
+  "riskNote": "",
+  "generatedAt": "2026-12-20T00:00:00Z"
+}

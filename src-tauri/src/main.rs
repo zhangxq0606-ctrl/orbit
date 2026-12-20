@@ -2,6 +2,7 @@
 mod engine;
 mod releases;
 mod safety;
+mod summaries;
 fn cache(app: &AppHandle) -> Result<std::path::PathBuf> {
     Ok(std::env::var_os("LOCALAPPDATA")
         .map(std::path::PathBuf::from)
@@ -57,6 +58,10 @@ async fn release(app: AppHandle, tool: Tool, proxy: String, cached: bool) -> Res
 #[tauri::command]
 async fn notes(tool: Tool, proxy: String, version: String) -> Result<releases::Note> {
     worker(move || releases::one(tool, &version, &Network::new(&proxy)?)).await
+}
+#[tauri::command]
+async fn summary(tool: Tool, proxy: String, version: String) -> Result<Option<summaries::Summary>> {
+    worker(move || summaries::one(tool, &version, &Network::new(&proxy)?)).await
 }
 #[tauri::command]
 async fn proxy_down(proxy: String) -> Result<bool> {
@@ -148,6 +153,7 @@ fn main() {
             local,
             release,
             notes,
+            summary,
             update,
             diagnose,
             release_page,
