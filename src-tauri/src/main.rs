@@ -1,7 +1,6 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 mod context;
 mod engine;
-#[cfg(windows)]
 mod job;
 mod releases;
 mod safety;
@@ -205,11 +204,31 @@ async fn kimi_context_set(
     worker(move || context::kimi_set(ratio, reserved)).await
 }
 fn open_url(url: &str) -> Result<()> {
-    let root = std::env::var_os("SystemRoot").ok_or("未找到系统目录")?;
-    engine::quiet(&std::path::PathBuf::from(root).join("explorer.exe"))
-        .arg(url)
-        .spawn()
-        .map_err(|_| "无法打开浏览器")?;
+    if !url.starts_with("https://") && !url.starts_with("http://") {
+        return Err("仅允许打开网页链接".into());
+    }
+    #[cfg(windows)]
+    {
+        let root = std::env::var_os("SystemRoot").ok_or("未找到系统目录")?;
+        engine::quiet(&std::path::PathBuf::from(root).join("explorer.exe"))
+            .arg(url)
+            .spawn()
+            .map_err(|_| "无法打开浏览器")?;
+    }
+    #[cfg(target_os = "macos")]
+    {
+        engine::quiet(std::path::Path::new("/usr/bin/open"))
+            .arg(url)
+            .spawn()
+            .map_err(|_| "无法打开浏览器")?;
+    }
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        engine::quiet(std::path::Path::new("xdg-open"))
+            .arg(url)
+            .spawn()
+            .map_err(|_| "无法打开浏览器")?;
+    }
     Ok(())
 }
 fn main() {

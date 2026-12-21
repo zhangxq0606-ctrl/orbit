@@ -11,13 +11,15 @@ last_verified: 2026-12-21
 
 ## 下一步
 
-1. **推送远端并重刷五款线上摘要**：待 `push` 获准后，触发新版 `generate-summaries.yml`（启用 `force`）按收紧后的 2B 提示词重刷五款（含 Antigravity）线上中文摘要，同时激活每 2 小时自动同步 `summaries` 分支并直推 CF Pages。
-2. **「银河」页与桌面隔离回归**：补齐只读「银河」精选页，随后跑通全流程隔离桌面回归 `node tests/desktop.mjs`。
-3. **macOS 跨平台代码准备与云端编译**：抽离 `engine.rs`、`safety.rs`、`main.rs`、`network.rs`、`context.rs` 中的 Windows 专属路径/进程/代理与打开浏览器逻辑，补充 macOS arm64 编译自检 CI 模板。
-4. **Mac 真机适配与公开发版准备**：切到 M1 Mac 逐项适配并实测五款 CLI 渠道；补齐正式安装包、官网（`orbit.captainxq.me`）与公开仓体检。
-5. **待外部条件就绪后验证**：三款原生 CLI 本机当前均已是最新（Codex 0.179.0、Claude Code 2.1.353、Antigravity 1.6.1），待发新版后实测真实升级与脱敏记录。隔离 npm 进程强退恢复见 R4。
+1. **推送远端并跑通云端双端 CI 与线上摘要**：提交本轮改动并获准 `push` 后，核验 `ci.yml`（Web + Windows + macOS 26 三路全绿），并手动触发修复后的 `generate-summaries.yml`（启用 `force`）重刷五款线上中文摘要。
+2. **MacBook Pro M1 真机实测与出包**：在 M1 Mac 拉取最新 `main`，跑通离线单测与 `npm run tauri -- build` 产出 `.dmg`，实测五款 CLI 在 macOS 下的路径探测、系统代理与更新流程。
+3. **合并 `feat/website` 并接通官网双端分发**：等官网分支收口后迁入 `main`，接上双端下载按钮、未签名放行指引、Cloudflare Pages 同域 `/dl/*` 转发与版本号联动脚本，部署至 `orbit.captainxq.me`。
+4. **内测发版收口**：「银河」页暂缓不插队；跑通公开仓安全体检并确定公开仓库名后，打 `v0.1.0` 标签由 `release.yml` 生成带 `SHA256SUMS.txt` 的双端内测 Release 草稿，抽检无误后发布宣发。
+5. **待外部条件就绪后验证**：三款原生 CLI 本机当前均已是最新（Codex 0.179.0、Claude Code 2.1.353、Antigravity 1.6.1），待发新版后实测真实升级与脱敏记录。
 
 ## 最近完成
+
+- 2026-12-21 完成 macOS Apple Silicon 跨平台代码准备与双端 CI/发版工作流前置：实现 Unix 进程组控制（`job.rs`）、macOS 系统代理读取（`scutil --proxy`）、`ps` 占用检测、macOS GUI 搜索路径与五款 CLI/Antigravity `darwin_arm64` 清单适配、`/usr/bin/open` 浏览器打开，新增 `tauri.macos.conf.json`、`ci.yml` 与 `release.yml`（双端 `.exe`/`.dmg` + `SHA256SUMS.txt` 草稿），并修复 `generate-summaries.yml` 的 `secrets` 条件语法缺陷。本机 3 份 YAML 校验、65 项离线单测与 Windows 正式包回归全通过；macOS 真机编译与 CLI 路径实测待切至 M1 Mac 验证。
 
 - 2026-12-21 R5 闭环：完成 Windows x64 NSIS 正式安装包配置、身份定型（`me.captainxq.orbit` / `orbit.exe`）、版本校验/哈希脚本与防锁覆盖升级钩子，产出 `0.1.0` 正式包（零 VC++ 运行库依赖，内置 WebView2 可见引导器）。离线 62 项测试、本机非提权五段真 NSIS 自动化实测（中文空格路径安装、0.1.1 覆盖升级保设置、只读目录启动、保留/清空双分支卸载且不碰用户 CLI 配置与旧预览目录）及船长本机双击实装正常打开均已通过，证据存 `.tmp/r5/Orbit-R5.md`。未另建独立系统账户与缺 WebView2 裸机验证。
 

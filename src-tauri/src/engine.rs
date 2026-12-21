@@ -183,7 +183,7 @@ pub(crate) fn get<T: serde::de::DeserializeOwned>(net: &Network, url: &str) -> R
     serde_json::from_reader(response(net, url)?).map_err(|_| "官方响应格式异常".into())
 }
 fn claude_channel() -> Result<&'static str> {
-    let p = home("USERPROFILE")?.join(".claude/settings.json");
+    let p = user_home()?.join(".claude/settings.json");
     if !p.exists() {
         return Ok("latest");
     }
@@ -271,7 +271,8 @@ pub fn latest(tool: Tool, net: &Network) -> Result<Release> {
             struct Manifest {
                 version: String,
             }
-            let m:Manifest=get(net,"https://antigravity-cli-auto-updater-974169037036.us-central1.run.app/manifests/windows_amd64.json")?;
+            let url = agy_manifest_for(env::consts::OS, env::consts::ARCH)?;
+            let m: Manifest = get(net, url)?;
             m.version
         }
     };
@@ -286,12 +287,45 @@ pub fn latest(tool: Tool, net: &Network) -> Result<Release> {
             .as_secs(),
     })
 }
+fn agy_manifest_for(os: &str, arch: &str) -> Result<&'static str> {
+    match (os, arch) {
+        ("windows", "x86_64") => Ok(
+            "https://antigravity-cli-auto-updater-974169037036.us-central1.run.app/manifests/windows_amd64.json",
+        ),
+        ("macos", "aarch64") => Ok(
+            "https://antigravity-cli-auto-updater-974169037036.us-central1.run.app/manifests/darwin_arm64.json",
+        ),
+        ("macos", "x86_64") => Ok(
+            "https://antigravity-cli-auto-updater-974169037036.us-central1.run.app/manifests/darwin_amd64.json",
+        ),
+        _ => Err("当前平台暂无 Antigravity 官方清单".into()),
+    }
+}
+
+#[cfg(windows)]
 fn home(key: &str) -> Result<PathBuf> {
     env::var_os(key)
         .map(PathBuf::from)
         .filter(|p| p.is_absolute())
         .ok_or("无法定位用户目录".into())
 }
+
+fn user_home() -> Result<PathBuf> {
+    #[cfg(windows)]
+    let primary = env::var_os("USERPROFILE").or_else(|| env::var_os("HOME"));
+    #[cfg(not(windows))]
+    let primary = env::var_os("HOME").or_else(|| env::var_os("USERPROFILE"));
+    primary
+        .map(PathBuf::from)
+        .filter(|p| p.is_absolute())
+        .ok_or("无法定位用户目录".into())
+}
+
+fn user_home_str() -> Option<String> {
+    user_home().ok().map(|p| p.to_string_lossy().into_owned())
+}
+
+#[cfg(windows)]
 fn scan_entries(t: Tool) -> Result<(PathBuf, Vec<PathBuf>)> {
     if !cfg!(all(windows, target_arch = "x86_64")) {
         return Err("当前仅验证 Windows x64".into());
@@ -348,6 +382,164 @@ fn scan_entries(t: Tool) -> Result<(PathBuf, Vec<PathBuf>)> {
     }
     Ok((root, conflicts))
 }
+
+#[cfg(target_os = "macos")]
+fn macos_search_dirs() -> Vec<PathBuf> {
+    let mut dirs = Vec::new();
+    let mut push_unique = |p: PathBuf| {
+        if p.is_absolute() && !dirs.iter().any(|existing: &PathBuf| existing == &p) {
+            dirs.push(p);
+        }
+    };
+    if let Some(raw) = env::var_os("PATH") {
+        for d in env::split_paths(&raw) {
+            push_unique(d);
+        }
+    }
+    if let Ok(h) = user_home() {
+        push_unique(h.join(".local/bin"));
+        push_unique(h.join(".antigravity/antigravity/bin"));
+        push_unique(h.join(".npm-global/bin"));
+        push_unique(h.join(".volta/bin"));
+        push_unique(h.join(".local/share/fnm/aliases/default/bin"));
+        let nvm_versions = h.join(".nvm/versions/node");
+        if let Ok(entries) = fs::read_dir(&nvm_versions) {
+            let mut bins: Vec<PathBuf> = entries
+                .flatten()
+                .map(|e| e.path().join("bin"))
+                .filter(|p| p.is_dir())
+                .collect();
+            bins.sort();
+            bins.reverse();
+            for b in bins {
+                push_unique(b);
+            }
+        }
+    }
+    push_unique(PathBuf::from("/opt/homebrew/bin"));
+    push_unique(PathBuf::from("/usr/local/bin"));
+    push_unique(PathBuf::from("/usr/bin"));
+    push_unique(PathBuf::from("/bin"));
+    dirs
+}
+
+#[cfg(target_os = "macos")]
+fn macos_path_env() -> std::ffi::OsString {
+    env::join_paths(macos_search_dirs()).unwrap_or_else(|_| env::var_os("PATH").unwrap_or_default())
+}
+
+#[cfg(target_os = "macos")]
+fn is_executable_file(p: &Path) -> bool {
+    use std::os::unix::fs::PermissionsExt;
+    fs::metadata(p)
+        .map(|m| m.is_file() && (m.permissions().mode() & 0o111 != 0))
+        .unwrap_or(false)
+}
+
+#[cfg(target_os = "macos")]
+fn macos_npm_prefix_for(candidate: &Path, pkg: &str, bin: &str) -> Option<PathBuf> {
+    let dir = candidate.parent()?;
+    if dir.file_name().and_then(|n| n.to_str()) != Some("bin") {
+        return None;
+    }
+    let prefix = dir.parent()?;
+    let target = prefix.join("lib/node_modules").join(pkg).join(bin);
+    if !target.is_file() {
+        return None;
+    }
+    if candidate.canonicalize().ok()? == target.canonicalize().ok()? {
+        Some(prefix.to_path_buf())
+    } else {
+        None
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn macos_supported_native_dirs(t: Tool) -> Result<Vec<PathBuf>> {
+    let h = user_home()?;
+    Ok(match t {
+        Claude => vec![h.join(".local/bin")],
+        Agy => vec![h.join(".local/bin"), h.join(".antigravity/antigravity/bin")],
+        Codex => vec![
+            PathBuf::from("/opt/homebrew/bin"),
+            PathBuf::from("/usr/local/bin"),
+            h.join(".local/bin"),
+        ],
+        _ => Vec::new(),
+    })
+}
+
+#[cfg(target_os = "macos")]
+fn scan_entries(t: Tool) -> Result<(PathBuf, Vec<PathBuf>)> {
+    let names = if t == Opencode {
+        vec!["opencode", "opencode2"]
+    } else {
+        vec![t.name()]
+    };
+    let supported_native = if t.package().is_none() {
+        macos_supported_native_dirs(t)?
+            .into_iter()
+            .filter_map(|p| p.canonicalize().ok().or(Some(p)))
+            .collect::<Vec<_>>()
+    } else {
+        Vec::new()
+    };
+
+    let mut chosen_root: Option<PathBuf> = None;
+    let mut chosen_canon: Option<PathBuf> = None;
+    let mut conflicts: Vec<PathBuf> = Vec::new();
+
+    for d in macos_search_dirs() {
+        for n in &names {
+            let candidate = d.join(n);
+            if !is_executable_file(&candidate) {
+                continue;
+            }
+            if let Some((pkg, bin)) = t.package() {
+                if let Some(prefix) = macos_npm_prefix_for(&candidate, pkg, bin) {
+                    let prefix_canon = prefix.canonicalize().ok().unwrap_or_else(|| prefix.clone());
+                    if chosen_root.is_none() {
+                        chosen_root = Some(prefix);
+                        chosen_canon = Some(prefix_canon);
+                    } else if chosen_canon.as_ref() != Some(&prefix_canon)
+                        && !conflicts.contains(&candidate)
+                    {
+                        conflicts.push(candidate);
+                    }
+                } else if !conflicts.contains(&candidate) {
+                    conflicts.push(candidate);
+                }
+            } else {
+                let d_canon = d.canonicalize().ok().unwrap_or_else(|| d.clone());
+                let is_supported = supported_native.iter().any(|s| s == &d_canon);
+                if is_supported && chosen_root.is_none() {
+                    chosen_root = Some(d.clone());
+                    chosen_canon = Some(d_canon);
+                } else if chosen_canon.as_ref() != Some(&d_canon)
+                    && !conflicts.contains(&candidate)
+                {
+                    conflicts.push(candidate);
+                }
+            }
+        }
+    }
+
+    let Some(root) = chosen_root else {
+        if let Some(first) = conflicts.first() {
+            return Err(format!(
+                "未在支持目录找到安装，另检测到其他入口：{}",
+                first.display()
+            ));
+        }
+        return Err("未检测到支持的安装".into());
+    };
+    Ok((root, conflicts))
+}
+
+#[cfg(not(any(windows, target_os = "macos")))]
+fn scan_entries(_: Tool) -> Result<(PathBuf, Vec<PathBuf>)> {
+    Err("当前仅支持 Windows x64 与 macOS".into())
+}
 pub fn prefix(t: Tool) -> Result<PathBuf> {
     let (root, conflicts) = scan_entries(t)?;
     if !conflicts.is_empty() {
@@ -379,6 +571,7 @@ pub fn quiet(exe: &Path) -> Command {
     c.stdin(Stdio::null());
     c
 }
+#[cfg(windows)]
 fn check_path(root: &Path, rel: &str) -> Result<PathBuf> {
     let p = root.join(rel);
     if !root.is_absolute()
@@ -391,9 +584,12 @@ fn check_path(root: &Path, rel: &str) -> Result<PathBuf> {
     Ok(p)
 }
 
+#[cfg(windows)]
 fn node_dir() -> Result<PathBuf> {
     Ok(home("ProgramFiles")?.join("nodejs"))
 }
+
+#[cfg(windows)]
 pub fn inspect(tool: Tool, root: &Path) -> Result<Local> {
     let (exe, mut command, expected) = if let Some((pkg, bin)) = tool.package() {
         let base = format!("node_modules/{pkg}");
@@ -454,6 +650,140 @@ pub fn inspect(tool: Tool, root: &Path) -> Result<Local> {
         path: exe.to_string_lossy().into_owned(),
         conflict: None,
     })
+}
+
+#[cfg(target_os = "macos")]
+fn macos_node_and_npm(root: &Path) -> Result<(PathBuf, PathBuf)> {
+    let mut candidates = Vec::new();
+    let root_node = root.join("bin/node");
+    if is_executable_file(&root_node) {
+        candidates.push(root_node);
+    }
+    for d in macos_search_dirs() {
+        let n = d.join("node");
+        if is_executable_file(&n) && !candidates.contains(&n) {
+            candidates.push(n);
+        }
+    }
+    for node in candidates {
+        let mut prefixes = Vec::new();
+        if let Some(p) = node.parent().and_then(Path::parent) {
+            prefixes.push(p.to_path_buf());
+        }
+        if let Ok(real) = node.canonicalize() {
+            if let Some(p) = real.parent().and_then(Path::parent) {
+                if !prefixes.contains(&p.to_path_buf()) {
+                    prefixes.push(p.to_path_buf());
+                }
+            }
+        }
+        for prefix in prefixes {
+            let js = prefix.join("lib/node_modules/npm/bin/npm-cli.js");
+            if js.is_file() {
+                return Ok((node, js));
+            }
+        }
+    }
+    Err("未找到可用的 Node.js 与 npm 运行环境".into())
+}
+
+#[cfg(target_os = "macos")]
+fn macos_trusted_native_target(real: &Path) -> bool {
+    if let Ok(h) = user_home() {
+        let hc = h.canonicalize().unwrap_or(h);
+        if real.starts_with(&hc) {
+            return true;
+        }
+    }
+    real.starts_with("/opt/homebrew/")
+        || real.starts_with("/usr/local/")
+        || real.starts_with("/Applications/")
+}
+
+#[cfg(target_os = "macos")]
+pub fn inspect(tool: Tool, root: &Path) -> Result<Local> {
+    if !root.is_absolute() || !root.is_dir() {
+        return Err("安装目录不可用".into());
+    }
+    let (exe, mut command, expected) = if let Some((pkg, bin)) = tool.package() {
+        let base = format!("lib/node_modules/{pkg}");
+        let pkg_json = root.join(&base).join("package.json");
+        if !pkg_json.is_file() {
+            return Err("安装信息缺失".into());
+        }
+        let p: Package =
+            serde_json::from_slice(&fs::read(&pkg_json).map_err(|_| "安装信息缺失")?)
+                .map_err(|_| "安装信息异常")?;
+        if p.name != pkg || (stable(&p.version)?.major != 2 && tool == Opencode) {
+            return Err("仅支持对应官方 npm 包，OpenCode 需为 2.x".into());
+        }
+        let target = root.join(&base).join(bin);
+        if !target.is_file() {
+            return Err("安装文件缺失，已停止操作".into());
+        }
+        let target_canon = target.canonicalize().map_err(|_| "无法定位文件")?;
+        let mut names = vec![tool.name()];
+        if tool == Opencode {
+            names.push("opencode2");
+        }
+        let mut matched_any = false;
+        for n in names {
+            let link = root.join("bin").join(n);
+            if !link.exists() {
+                continue;
+            }
+            if link.canonicalize().map_err(|_| "无法定位入口")? != target_canon {
+                return Err("入口与官方包不匹配".into());
+            }
+            matched_any = true;
+        }
+        if !matched_any {
+            return Err("安装入口缺失".into());
+        }
+        let command = if tool == Kimi {
+            let (node, _) = macos_node_and_npm(root)?;
+            let mut c = quiet(&node);
+            c.arg(&target);
+            c
+        } else {
+            quiet(&target)
+        };
+        (target, command, Some(p.version))
+    } else {
+        let exe = root.join(tool.name());
+        if !is_executable_file(&exe) {
+            return Err("安装文件缺失或不可执行，已停止操作".into());
+        }
+        let real = exe.canonicalize().map_err(|_| "无法定位文件")?;
+        if !macos_trusted_native_target(&real) {
+            return Err("安装路径已重定向至不受信任目录，已停止操作".into());
+        }
+        (exe.clone(), quiet(&exe), None)
+    };
+    command.env("PATH", macos_path_env());
+    let out = probe(command.arg("--version").current_dir(root), 8)
+        .map_err(|e| format!("版本检查失败：{e}"))?;
+    let msg = out.out;
+    let version = msg
+        .split_whitespace()
+        .find_map(|v| {
+            let v = v.trim_start_matches('v');
+            stable(v).ok().map(|_| v.to_owned())
+        })
+        .ok_or("未识别稳定版，请沿原渠道管理")?;
+    if !out.status.success() || expected.is_some_and(|s| s != version) {
+        return Err("程序与安装记录版本不一致，请检查安装".into());
+    }
+    Ok(Local {
+        version,
+        path: exe.to_string_lossy().into_owned(),
+        conflict: None,
+    })
+}
+
+#[cfg(not(any(windows, target_os = "macos")))]
+pub fn inspect(_: Tool, _: &Path) -> Result<Local> {
+    Err("当前仅支持 Windows x64 与 macOS".into())
 }
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum RegistryPolicy {
@@ -670,13 +1000,14 @@ impl LogRedactor {
         }
         let mut s = line.trim_end().to_owned();
         if let Some(p) = profile.filter(|p| p.len() > 3) {
+            let placeholder = if p.contains('\\') { "%USERPROFILE%" } else { "~" };
             for needle in [p.to_owned(), p.replace('\\', "/")] {
                 let lower_needle = needle.to_ascii_lowercase();
                 loop {
                     let Some(pos) = s.to_ascii_lowercase().find(&lower_needle) else {
                         break;
                     };
-                    s.replace_range(pos..pos + needle.len(), "%USERPROFILE%");
+                    s.replace_range(pos..pos + needle.len(), placeholder);
                 }
             }
         }
@@ -725,18 +1056,6 @@ pub(crate) fn probe(cmd: &mut Command, seconds: u64) -> Result<StreamResult> {
     run_process(cmd, None, Duration::from_secs(seconds), false, &|_| {})
 }
 
-#[cfg(not(windows))]
-fn run_process(
-    _: &mut Command,
-    _: Option<&Task>,
-    _: Duration,
-    _: bool,
-    _: &impl Fn(&str),
-) -> Result<StreamResult> {
-    Err("当前仅支持 Windows 更新进程".into())
-}
-
-#[cfg(windows)]
 fn run_process(
     cmd: &mut Command,
     task: Option<&Task>,
@@ -760,7 +1079,7 @@ fn run_process(
     }
     let (tx, rx) = mpsc::sync_channel(128);
     let (done, outputs) = mpsc::channel();
-    let profile = env::var("USERPROFILE").ok();
+    let profile = user_home_str();
     let read = |mut pipe: Box<dyn Read + Send>, stderr: bool| {
         let (tx, done, profile) = (tx.clone(), done.clone(), profile.clone());
         std::thread::spawn(move || {
@@ -856,12 +1175,33 @@ fn run_process(
 }
 
 fn emit_diag(raw: &str, stage: &impl Fn(&str)) {
-    let profile = env::var("USERPROFILE").ok();
+    let profile = user_home_str();
     let diag = sanitize_diag(raw, profile.as_deref());
     if !diag.is_empty() {
         stage(&format!("diag:{diag}"));
     }
 }
+
+fn resolve_node_and_npm(root: &Path) -> Result<(PathBuf, PathBuf)> {
+    #[cfg(windows)]
+    {
+        let _ = root;
+        let dir = PathBuf::from(env::var_os("ProgramFiles").ok_or("未找到 Node.js")?).join("nodejs");
+        let node = check_path(&dir, "node.exe")?;
+        let js = check_path(&dir, "node_modules/npm/bin/npm-cli.js")?;
+        Ok((node, js))
+    }
+    #[cfg(target_os = "macos")]
+    {
+        macos_node_and_npm(root)
+    }
+    #[cfg(not(any(windows, target_os = "macos")))]
+    {
+        let _ = root;
+        Err("当前仅支持 Windows x64 与 macOS".into())
+    }
+}
+
 fn npm(
     task: &Task,
     tool: Tool,
@@ -875,17 +1215,13 @@ fn npm(
         .package()
         .ok_or_else(|| ("渠道不匹配".to_string(), String::new(), false))?;
     let scope = format!("{}:registry", pkg.split('/').next().unwrap());
-    let node_dir = PathBuf::from(
-        env::var_os("ProgramFiles")
-            .ok_or_else(|| ("未找到 Node.js".to_string(), String::new(), false))?,
-    )
-    .join("nodejs");
-    let node = check_path(&node_dir, "node.exe").map_err(|e| (e, String::new(), false))?;
-    let js = check_path(&node_dir, "node_modules/npm/bin/npm-cli.js")
-        .map_err(|e| (e, String::new(), false))?;
+    let (node, js) = resolve_node_and_npm(root).map_err(|e| (e, String::new(), false))?;
     stage("info:正在核对 npm 软件源");
+    let mut cfg_cmd = quiet(&node);
+    #[cfg(target_os = "macos")]
+    cfg_cmd.env("PATH", macos_path_env());
     let config = run_process(
-        quiet(&node)
+        cfg_cmd
             .arg(&js)
             .current_dir(root)
             .args(["config", "get", "registry", &scope, "--global"]),
@@ -913,6 +1249,8 @@ fn npm(
         stage("info:检测到本机使用公共镜像源，本次更新临时使用官方 npm 源（未改动本机配置）");
     }
     let mut cmd = quiet(&node);
+    #[cfg(target_os = "macos")]
+    cmd.env("PATH", macos_path_env());
     net.apply(&mut cmd);
     cmd.current_dir(root)
         .arg(js)
@@ -996,7 +1334,35 @@ pub fn upgrade(
             Err((msg, raw, c)) => (Err(msg), raw, c),
         }
     } else {
+        #[cfg(windows)]
         let mut command = quiet(&check_path(root, &format!("{}.exe", tool.name()))?);
+        #[cfg(target_os = "macos")]
+        let mut command = {
+            let exe = root.join(tool.name());
+            if !is_executable_file(&exe) {
+                return Err("安装文件缺失或不可执行，已停止操作".into());
+            }
+            let real = exe.canonicalize().map_err(|_| "无法定位文件")?;
+            if !macos_trusted_native_target(&real) {
+                return Err("安装路径已重定向至不受信任目录，已停止操作".into());
+            }
+            if tool == Codex
+                && (real.starts_with("/opt/homebrew/Caskroom/")
+                    || real.starts_with("/opt/homebrew/Cellar/")
+                    || real.starts_with("/usr/local/Caskroom/")
+                    || real.starts_with("/usr/local/Cellar/"))
+            {
+                return Err(
+                    "检测到 Codex 由 Homebrew 管理，请在终端运行 brew upgrade --cask codex 更新"
+                        .into(),
+                );
+            }
+            let mut c = quiet(&exe);
+            c.env("PATH", macos_path_env());
+            c
+        };
+        #[cfg(not(any(windows, target_os = "macos")))]
+        let mut command: Command = return Err("当前仅支持 Windows x64 与 macOS".into());
         net.apply(&mut command);
         command.arg("update").current_dir(root);
         match run_process(&mut command, Some(task), UPDATE_LIMIT, true, &stage) {
@@ -1098,7 +1464,21 @@ mod tests {
         assert!(lines[1].contains("[已隐藏]"));
     }
     #[test]
-    #[cfg(windows)]
+    fn agy_manifest_selects_platform_url() {
+        assert!(agy_manifest_for("windows", "x86_64")
+            .unwrap()
+            .ends_with("/windows_amd64.json"));
+        assert!(agy_manifest_for("macos", "aarch64")
+            .unwrap()
+            .ends_with("/darwin_arm64.json"));
+        assert!(agy_manifest_for("macos", "x86_64")
+            .unwrap()
+            .ends_with("/darwin_amd64.json"));
+        assert!(agy_manifest_for("linux", "x86_64").is_err());
+    }
+
+    #[test]
+    #[cfg(any(windows, unix))]
     fn job_fixture() {
         match env::var("ORBIT_JOB_FIXTURE").as_deref() {
             Ok("parent") => {
@@ -1118,7 +1498,7 @@ mod tests {
     }
 
     #[test]
-    #[cfg(windows)]
+    #[cfg(any(windows, unix))]
     fn cancels_hung_child_process_tree() {
         let task = Task::begin("test-1".into()).unwrap();
         assert!(!cancel_active("stale").unwrap());
@@ -1151,12 +1531,22 @@ mod tests {
     }
 
     #[test]
-    #[cfg(windows)]
+    #[cfg(any(windows, unix))]
     fn probe_timeout_and_cancel_are_bounded() {
         let task = Task(Arc::new(AtomicBool::new(false)));
         for cancel in [false, true] {
-            let mut cmd = quiet(&node_dir().unwrap().join("node.exe"));
-            cmd.args(["-e", "setTimeout(()=>{},30000)"]);
+            #[cfg(windows)]
+            let mut cmd = {
+                let mut c = quiet(&node_dir().unwrap().join("node.exe"));
+                c.args(["-e", "setTimeout(()=>{},30000)"]);
+                c
+            };
+            #[cfg(unix)]
+            let mut cmd = {
+                let mut c = quiet(Path::new("/bin/sleep"));
+                c.arg("30");
+                c
+            };
             let flag = task.0.clone();
             let signal = std::thread::spawn(move || {
                 std::thread::sleep(Duration::from_millis(200));
@@ -1194,10 +1584,20 @@ mod tests {
     }
 
     #[test]
-    #[cfg(windows)]
+    #[cfg(any(windows, unix))]
     fn closing_owner_handle_stops_the_command() {
-        let mut cmd = quiet(&node_dir().unwrap().join("node.exe"));
-        cmd.args(["-e", "setTimeout(()=>{},30000)"]);
+        #[cfg(windows)]
+        let mut cmd = {
+            let mut c = quiet(&node_dir().unwrap().join("node.exe"));
+            c.args(["-e", "setTimeout(()=>{},30000)"]);
+            c
+        };
+        #[cfg(unix)]
+        let mut cmd = {
+            let mut c = quiet(Path::new("/bin/sleep"));
+            c.arg("30");
+            c
+        };
         let (job, mut child) = crate::job::Job::spawn(&mut cmd).unwrap();
         assert_eq!(job.active().unwrap(), 1);
         drop(job);

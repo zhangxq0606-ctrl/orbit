@@ -11,13 +11,26 @@ impl Network {
     pub fn new(input: &str) -> Result<Self> {
         let (mode, label) = match input {
             "auto" => {
-                if ["HTTPS_PROXY", "HTTP_PROXY", "ALL_PROXY"]
-                    .iter()
-                    .any(|k| env::var_os(k).is_some_and(|x| !x.is_empty()))
+                if [
+                    "HTTPS_PROXY",
+                    "HTTP_PROXY",
+                    "ALL_PROXY",
+                    "https_proxy",
+                    "http_proxy",
+                    "all_proxy",
+                ]
+                .iter()
+                .any(|k| env::var_os(k).is_some_and(|x| !x.is_empty()))
                 {
                     (String::new(), "继承进程代理")
                 } else if let Some(url) = system_http() {
-                    (url, "Windows 系统代理")
+                    #[cfg(windows)]
+                    let sys_label = "Windows 系统代理";
+                    #[cfg(target_os = "macos")]
+                    let sys_label = "macOS 系统代理";
+                    #[cfg(not(any(windows, target_os = "macos")))]
+                    let sys_label = "系统代理";
+                    (url, sys_label)
                 } else {
                     (String::new(), "系统默认 · 未确认代理")
                 }
@@ -57,7 +70,9 @@ impl Network {
         }
         let address = if self.mode.is_empty() {
             env::var("HTTPS_PROXY")
+                .or_else(|_| env::var("https_proxy"))
                 .or_else(|_| env::var("ALL_PROXY"))
+                .or_else(|_| env::var("all_proxy"))
                 .unwrap_or_default()
         } else {
             self.mode.clone()
@@ -200,7 +215,59 @@ fn parse_proxy_server(raw: &str) -> Option<String> {
     }
     Some(u.to_string())
 }
-#[cfg(not(windows))]
+#[cfg(target_os = "macos")]
+fn system_http() -> Option<String> {
+    let out = crate::engine::probe(
+        crate::engine::quiet(std::path::Path::new("/usr/sbin/scutil")).arg("--proxy"),
+        3,
+    )
+    .ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    parse_macos_scutil_proxy(&out.out)
+}
+
+#[cfg(any(target_os = "macos", test))]
+fn parse_macos_scutil_proxy(raw: &str) -> Option<String> {
+    let mut http_en = false;
+    let mut http_host = None;
+    let mut http_port = None;
+    let mut https_en = false;
+    let mut https_host = None;
+    let mut https_port = None;
+    for line in raw.lines() {
+        let Some((k, v)) = line.split_once(':') else {
+            continue;
+        };
+        let key = k.trim();
+        let val = v.trim();
+        match key {
+            "HTTPEnable" => http_en = val == "1",
+            "HTTPProxy" if !val.is_empty() => http_host = Some(val),
+            "HTTPPort" if !val.is_empty() => http_port = Some(val),
+            "HTTPSEnable" => https_en = val == "1",
+            "HTTPSProxy" if !val.is_empty() => https_host = Some(val),
+            "HTTPSPort" if !val.is_empty() => https_port = Some(val),
+            _ => {}
+        }
+    }
+    if https_en {
+        if let (Some(h), Some(p)) = (https_host, https_port) {
+            if let Some(u) = parse_proxy_server(&format!("{h}:{p}")) {
+                return Some(u);
+            }
+        }
+    }
+    if http_en {
+        if let (Some(h), Some(p)) = (http_host, http_port) {
+            return parse_proxy_server(&format!("{h}:{p}"));
+        }
+    }
+    None
+}
+
+#[cfg(not(any(windows, target_os = "macos")))]
 fn system_http() -> Option<String> {
     None
 }
@@ -243,6 +310,21 @@ mod tests {
         ] {
             assert!(parse_proxy_server(bad).is_none(), "should reject {bad}");
         }
+    }
+    #[test]
+    fn parses_macos_scutil_proxy_output() {
+        let both = "<dictionary> {\n  HTTPEnable : 1\n  HTTPPort : 7890\n  HTTPProxy : 127.0.0.1\n  HTTPSEnable : 1\n  HTTPSPort : 7897\n  HTTPSProxy : 127.0.0.1\n}\n";
+        assert_eq!(
+            parse_macos_scutil_proxy(both).as_deref(),
+            Some("http://127.0.0.1:7897/")
+        );
+        let http_only = "<dictionary> {\n  HTTPEnable : 1\n  HTTPPort : 7890\n  HTTPProxy : 127.0.0.1\n  HTTPSEnable : 0\n}\n";
+        assert_eq!(
+            parse_macos_scutil_proxy(http_only).as_deref(),
+            Some("http://127.0.0.1:7890/")
+        );
+        let disabled = "<dictionary> {\n  HTTPEnable : 0\n  HTTPSEnable : 0\n  HTTPProxy : 127.0.0.1\n  HTTPPort : 7890\n}\n";
+        assert!(parse_macos_scutil_proxy(disabled).is_none());
     }
     #[test]
     fn apply_sets_both_case_proxy_variants() {
