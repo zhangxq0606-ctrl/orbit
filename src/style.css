@@ -783,9 +783,10 @@ input:focus-visible {
 
 .fx-canvas {
   position: absolute;
-  inset: 0;
-  width: 100%;
-  height: 100%;
+  top: 0;
+  right: 0;
+  width: min(100%, 560px);
+  height: min(100%, 480px);
   pointer-events: none;
   z-index: 1;
   transition: opacity 220ms ease;

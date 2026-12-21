@@ -58,6 +58,7 @@ export function BlackHole({
     scene,
     conflict,
     scan,
+    opacity,
     reducedMotionPref,
   });
   stateRef.current = {
@@ -65,6 +66,7 @@ export function BlackHole({
     scene,
     conflict,
     scan,
+    opacity,
     reducedMotionPref,
   };
 
@@ -95,17 +97,36 @@ export function BlackHole({
       band: i % 4,
     }));
 
-    const bgStars = Array.from({ length: 60 }, () => ({
-      x: 0.22 + Math.random() * 0.77,
-      y: Math.random() * 0.96,
+    const bgStars = Array.from({ length: 42 }, () => ({
+      x: 0.06 + Math.random() * 0.92,
+      y: Math.random() * 0.94,
       r: 0.4 + Math.random() * 0.95,
       p: Math.random() * Math.PI * 2,
     }));
 
+    // Offscreen cache for the 30-gradient photon ring + event horizon + accretion strands.
+    const staticCanvas = document.createElement("canvas");
+    const staticCtx = staticCanvas.getContext("2d");
+    let staticKey = "";
+    let releaseTimer = 0;
+
+    function releaseBuffers() {
+      if (canvas && (canvas.width > 1 || canvas.height > 1)) {
+        canvas.width = 1;
+        canvas.height = 1;
+      }
+      if (staticCanvas.width > 1 || staticCanvas.height > 1) {
+        staticCanvas.width = 1;
+        staticCanvas.height = 1;
+        staticKey = "";
+      }
+    }
+
     function fit() {
-      if (!canvas || !ctx) return { w: 0, h: 0 };
+      if (!canvas || !ctx) return { w: 0, h: 0, hostW: 0, hostH: 0, dpr: 1 };
       const rect = canvas.getBoundingClientRect();
-      if (!rect.width || !rect.height) return { w: 0, h: 0 };
+      const hostRect = canvas.parentElement?.getBoundingClientRect() ?? rect;
+      if (!rect.width || !rect.height) return { w: 0, h: 0, hostW: 0, hostH: 0, dpr: 1 };
       const dpr = Math.min(window.devicePixelRatio || 1, 2);
       const tw = Math.round(rect.width * dpr);
       const th = Math.round(rect.height * dpr);
@@ -114,7 +135,111 @@ export function BlackHole({
         canvas.height = th;
         ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
       }
-      return { w: rect.width, h: rect.height };
+      return { w: rect.width, h: rect.height, hostW: hostRect.width, hostH: hostRect.height, dpr };
+    }
+
+    function ensureStaticLayer(
+      tw: number,
+      th: number,
+      dpr: number,
+      cx: number,
+      cy: number,
+      tilt: number,
+      coreR: number,
+      r1: number,
+      g1: number,
+      b1: number,
+      r2: number,
+      g2: number,
+      b2: number,
+      multiBands: [number, number, number][] | null,
+      scale: number,
+      brightness: number,
+    ) {
+      if (!staticCtx) return false;
+      const bBucket = Math.round(brightness * 20);
+      const key = `${tw}x${th}:${Math.round(cx)},${Math.round(cy)}:${r1},${g1},${b1}:${r2},${g2},${b2}:${multiBands ? 1 : 0}:${bBucket}`;
+      if (key === staticKey) return true;
+      if (staticCanvas.width !== tw || staticCanvas.height !== th) {
+        staticCanvas.width = tw;
+        staticCanvas.height = th;
+      }
+      staticCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      staticCtx.clearRect(0, 0, tw / dpr, th / dpr);
+      staticCtx.save();
+      staticCtx.translate(cx, cy);
+      staticCtx.rotate(tilt);
+
+      staticCtx.globalCompositeOperation = "lighter";
+      for (let k = 0; k < 14; k++) {
+        const f = k / 13;
+        const rad = coreR + (2 + f * 26) * scale;
+        const col = multiBands
+          ? multiBands[k % 4]
+          : k < 2
+            ? [255, 252, 246]
+            : k < 8
+              ? [r1, g1, b1]
+              : [r2, g2, b2];
+        const alpha = (1 - f) * (k < 2 ? 0.5 : 0.22);
+        const gTop = staticCtx.createLinearGradient(-rad, -rad, rad, 0);
+        gTop.addColorStop(0, `rgba(${col[0]},${col[1]},${col[2]},${alpha * 0.2})`);
+        gTop.addColorStop(0.3, `rgba(${col[0]},${col[1]},${col[2]},${alpha})`);
+        gTop.addColorStop(0.75, `rgba(${col[0]},${col[1]},${col[2]},${alpha * 0.4})`);
+        gTop.addColorStop(1, `rgba(${col[0]},${col[1]},${col[2]},0)`);
+        staticCtx.strokeStyle = gTop;
+        staticCtx.lineWidth = (1.6 + (1 - f) * 1.8) * scale;
+        staticCtx.beginPath();
+        staticCtx.arc(0, 0, rad, Math.PI * 1.02, Math.PI * 1.98);
+        staticCtx.stroke();
+
+        staticCtx.strokeStyle = `rgba(${col[0]},${col[1]},${col[2]},${alpha * 0.45})`;
+        staticCtx.lineWidth = (1.1 + (1 - f)) * scale;
+        staticCtx.beginPath();
+        staticCtx.arc(0, 2 * scale, rad * 0.96, Math.PI * 0.08, Math.PI * 0.92);
+        staticCtx.stroke();
+      }
+      staticCtx.globalCompositeOperation = "source-over";
+
+      const hole = staticCtx.createRadialGradient(0, 0, coreR * 0.78, 0, 0, coreR + 6);
+      hole.addColorStop(0, "rgba(2, 3, 5, 1)");
+      hole.addColorStop(0.87, "rgba(3, 4, 8, 0.99)");
+      hole.addColorStop(0.95, `rgba(${r1},${g1},${b1},0.82)`);
+      hole.addColorStop(1, "rgba(0,0,0,0)");
+      staticCtx.fillStyle = hole;
+      staticCtx.beginPath();
+      staticCtx.arc(0, 0, coreR + 6, 0, Math.PI * 2);
+      staticCtx.fill();
+
+      staticCtx.globalCompositeOperation = "lighter";
+      const strands = 16;
+      for (let j = 0; j < strands; j++) {
+        const f = j / (strands - 1);
+        const rx = (128 + f * 56) * scale;
+        const ry = (18 + f * 15) * scale;
+        const col = multiBands
+          ? multiBands[j % 4]
+          : j === 0
+            ? [255, 253, 246]
+            : f < 0.45
+              ? [r1, g1, b1]
+              : [r2, g2, b2];
+        const baseA = (0.36 - f * 0.25) * brightness;
+        const dg = staticCtx.createLinearGradient(-rx, 0, rx, 0);
+        dg.addColorStop(0, `rgba(${col[0]},${col[1]},${col[2]},0)`);
+        dg.addColorStop(0.25, `rgba(${col[0]},${col[1]},${col[2]},${Math.max(0.04, baseA)})`);
+        dg.addColorStop(0.55, `rgba(${col[0]},${col[1]},${col[2]},${Math.max(0.02, baseA * 0.72)})`);
+        dg.addColorStop(0.86, `rgba(${col[0]},${col[1]},${col[2]},${Math.max(0.01, baseA * 0.16)})`);
+        dg.addColorStop(1, `rgba(${col[0]},${col[1]},${col[2]},0)`);
+        staticCtx.strokeStyle = dg;
+        staticCtx.lineWidth = (2.2 - f * 1.1) * scale;
+        staticCtx.beginPath();
+        staticCtx.ellipse(0, 3 * scale, rx, ry, 0, 0.04, Math.PI - 0.04);
+        staticCtx.stroke();
+      }
+      staticCtx.restore();
+      staticKey = key;
+      return true;
     }
 
     function drawDust(
@@ -155,8 +280,8 @@ export function BlackHole({
     }
 
     function renderFrame() {
-      if (!ctx) return;
-      const { w, h } = fit();
+      if (!ctx || !canvas) return;
+      const { w, h, hostW, hostH, dpr } = fit();
       if (!w || !h) return;
       ctx.clearRect(0, 0, w, h);
 
@@ -165,8 +290,10 @@ export function BlackHole({
       const still = isStill();
       const lerpRate = still ? 1 : 0.075;
       for (let i = 0; i < 3; i++) {
-        curRgb[i] += (pal.rgb[i] - curRgb[i]) * lerpRate;
-        curSec[i] += (pal.sec[i] - curSec[i]) * lerpRate;
+        const diff = pal.rgb[i] - curRgb[i];
+        curRgb[i] = Math.abs(diff) < 0.35 ? pal.rgb[i] : curRgb[i] + diff * lerpRate;
+        const diff2 = pal.sec[i] - curSec[i];
+        curSec[i] = Math.abs(diff2) < 0.35 ? pal.sec[i] : curSec[i] + diff2 * lerpRate;
       }
       const [r1, g1, b1] = curRgb.map(Math.round);
       const [r2, g2, b2] = curSec.map(Math.round);
@@ -180,22 +307,25 @@ export function BlackHole({
         for (const d of dust) d.a += d.spd;
       }
 
-      const fitScale = Math.min(1, w / 680);
-      const scale = fitScale;
-      const cx = w * 0.835;
-      const cy = h * 0.195;
+      const scale = Math.min(1, hostW / 680);
+      const cx = w - hostW * 0.165;
+      const cy = hostH * 0.195;
       const tilt = -0.17;
       const coreR = 49 * scale;
 
-      // Keep the star field behind the limb, including in short windows.
-      const horizonHeight = Math.min(w * (840 / 1600), h * 0.64);
+      // Keep the star field behind the limb within the local upper-right canvas.
+      const horizonHeight = Math.min(hostW * (840 / 1600), hostH * 0.64);
+      const leftOffset = hostW - w;
       for (const s of bgStars) {
-        const aboveLimb = (1 - s.y) * h / horizonHeight;
-        if (aboveLimb < 0.76 - 0.62 * (1 - s.x) ** 2) continue;
+        const sx = s.x * w;
+        const sy = s.y * h;
+        const hostX = (leftOffset + sx) / hostW;
+        const aboveLimb = (hostH - sy) / horizonHeight;
+        if (aboveLimb < 0.76 - 0.62 * (1 - hostX) ** 2) continue;
         const tw = still ? 0.65 : 0.25 + 0.75 * Math.abs(Math.sin(t * 0.45 + s.p));
         ctx.fillStyle = `rgba(224,236,255,${(tw * 0.2).toFixed(3)})`;
         ctx.beginPath();
-        ctx.arc(s.x * w, s.y * h, s.r, 0, Math.PI * 2);
+        ctx.arc(sx, sy, s.r, 0, Math.PI * 2);
         ctx.fill();
       }
 
@@ -212,77 +342,36 @@ export function BlackHole({
       ctx.save();
       ctx.translate(cx, cy);
       ctx.rotate(tilt);
-
       drawDust(false, r1, g1, b1, multiBands, scale);
+      ctx.restore();
 
-      ctx.globalCompositeOperation = "lighter";
-      for (let k = 0; k < 14; k++) {
-        const f = k / 13;
-        const rad = coreR + (2 + f * 26) * scale;
-        const col = multiBands
-          ? multiBands[k % 4]
-          : k < 2
-            ? [255, 252, 246]
-            : k < 8
-              ? [r1, g1, b1]
-              : [r2, g2, b2];
-        const alpha = (1 - f) * (k < 2 ? 0.5 : 0.22);
-        const gTop = ctx.createLinearGradient(-rad, -rad, rad, 0);
-        gTop.addColorStop(0, `rgba(${col[0]},${col[1]},${col[2]},${alpha * 0.2})`);
-        gTop.addColorStop(0.3, `rgba(${col[0]},${col[1]},${col[2]},${alpha})`);
-        gTop.addColorStop(0.75, `rgba(${col[0]},${col[1]},${col[2]},${alpha * 0.4})`);
-        gTop.addColorStop(1, `rgba(${col[0]},${col[1]},${col[2]},0)`);
-        ctx.strokeStyle = gTop;
-        ctx.lineWidth = (1.6 + (1 - f) * 1.8) * scale;
-        ctx.beginPath();
-        ctx.arc(0, 0, rad, Math.PI * 1.02, Math.PI * 1.98);
-        ctx.stroke();
-
-        ctx.strokeStyle = `rgba(${col[0]},${col[1]},${col[2]},${alpha * 0.45})`;
-        ctx.lineWidth = (1.1 + (1 - f)) * scale;
-        ctx.beginPath();
-        ctx.arc(0, 2 * scale, rad * 0.96, Math.PI * 0.08, Math.PI * 0.92);
-        ctx.stroke();
-      }
-      ctx.globalCompositeOperation = "source-over";
-
-      const hole = ctx.createRadialGradient(0, 0, coreR * 0.78, 0, 0, coreR + 6);
-      hole.addColorStop(0, "rgba(2, 3, 5, 1)");
-      hole.addColorStop(0.87, "rgba(3, 4, 8, 0.99)");
-      hole.addColorStop(0.95, `rgba(${r1},${g1},${b1},0.82)`);
-      hole.addColorStop(1, "rgba(0,0,0,0)");
-      ctx.fillStyle = hole;
-      ctx.beginPath();
-      ctx.arc(0, 0, coreR + 6, 0, Math.PI * 2);
-      ctx.fill();
-
-      ctx.globalCompositeOperation = "lighter";
-      const strands = 16;
-      for (let j = 0; j < strands; j++) {
-        const f = j / (strands - 1);
-        const rx = (128 + f * 56) * scale;
-        const ry = (18 + f * 15) * scale;
-        const col = multiBands
-          ? multiBands[j % 4]
-          : j === 0
-            ? [255, 253, 246]
-            : f < 0.45
-              ? [r1, g1, b1]
-              : [r2, g2, b2];
-        const baseA = (0.36 - f * 0.25) * brightness;
-        const dg = ctx.createLinearGradient(-rx, 0, rx, 0);
-        dg.addColorStop(0, `rgba(${col[0]},${col[1]},${col[2]},0)`);
-        dg.addColorStop(0.25, `rgba(${col[0]},${col[1]},${col[2]},${Math.max(0.04, baseA)})`);
-        dg.addColorStop(0.55, `rgba(${col[0]},${col[1]},${col[2]},${Math.max(0.02, baseA * 0.72)})`);
-        dg.addColorStop(0.86, `rgba(${col[0]},${col[1]},${col[2]},${Math.max(0.01, baseA * 0.16)})`);
-        dg.addColorStop(1, `rgba(${col[0]},${col[1]},${col[2]},0)`);
-        ctx.strokeStyle = dg;
-        ctx.lineWidth = (2.2 - f * 1.1) * scale;
-        ctx.beginPath();
-        ctx.ellipse(0, 3 * scale, rx, ry, 0, 0.04, Math.PI - 0.04);
-        ctx.stroke();
+      if (
+        ensureStaticLayer(
+          canvas.width,
+          canvas.height,
+          dpr,
+          cx,
+          cy,
+          tilt,
+          coreR,
+          r1,
+          g1,
+          b1,
+          r2,
+          g2,
+          b2,
+          multiBands,
+          scale,
+          brightness,
+        )
+      ) {
+        ctx.drawImage(staticCanvas, 0, 0, w, h);
       }
 
+      ctx.save();
+      ctx.translate(cx, cy);
+      ctx.rotate(tilt);
+      ctx.globalCompositeOperation = "lighter";
       drawDust(true, r1, g1, b1, multiBands, scale);
       ctx.globalCompositeOperation = "source-over";
 
@@ -320,8 +409,19 @@ export function BlackHole({
 
     function sync() {
       cancelAnimationFrame(raf);
-      // Hidden WebViews suspend RAF. Consume any result now, not on return.
-      if (document.hidden || pausedRef.current || isStill()) {
+      window.clearTimeout(releaseTimer);
+      // Hidden WebViews or Settings view: suspend RAF and release GPU canvas buffers after a short grace window.
+      if (document.hidden || stateRef.current.opacity === 0) {
+        const { active, scene } = stateRef.current;
+        orbitAt(active, scene, performance.now(), true);
+        releaseTimer = window.setTimeout(() => {
+          if (document.hidden || stateRef.current.opacity === 0) {
+            releaseBuffers();
+          }
+        }, 1200);
+        return;
+      }
+      if (pausedRef.current || isStill()) {
         const { active, scene } = stateRef.current;
         orbitAt(active, scene, performance.now(), true);
       }
@@ -331,15 +431,18 @@ export function BlackHole({
     syncRef.current = sync;
     const observer = new ResizeObserver(sync);
     observer.observe(canvas);
+    if (canvas.parentElement) observer.observe(canvas.parentElement);
     return () => {
       cancelAnimationFrame(raf);
+      window.clearTimeout(releaseTimer);
       observer.disconnect();
+      releaseBuffers();
     };
   }, []);
 
   useEffect(() => {
     syncRef.current?.();
-  }, [active, scene, conflict, reducedMotionPref, paused]);
+  }, [active, scene, conflict, reducedMotionPref, paused, opacity]);
 
   return (
     <canvas

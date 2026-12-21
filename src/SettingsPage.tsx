@@ -5,7 +5,7 @@ import { OrbitalTrack } from "./Notes";
 import { clearNotesCache, countNotesCache, observeNotes } from "./notesCache";
 import { ids } from "./library";
 
-const APP_VERSION = "0.1.0";
+const APP_VERSION = "0.1.1";
 
 function openProjectLink(kind: "repo" | "releases" | "issues") {
   invoke("project_link", { kind }).catch((e) => {
@@ -14,24 +14,24 @@ function openProjectLink(kind: "repo" | "releases" | "issues") {
 }
 
 const ORBIT_CHANGELOG = {
-  version: "v0.1.0 · 2026.12",
-  lead: "Orbit 预览版上线：统一巡检五款主流 AI CLI，原地调校上下文窗口与中文更新摘要。",
+  version: "v0.1.1 · 2026.12",
+  lead: "Orbit v0.1.1 轻量瘦身更新：画质与高刷流畅度保持不变，显著降低显存与安装包体积。",
   entries: [
     {
       kind: "feat" as const,
-      text: "**2B 轨线更新说明** 接入默认中文摘要源，左轴微光轨线配几何节点与唯一官方发布页。",
+      text: "**黑洞画布局部化与离屏缓存** 将实时画布裁回右上角局部并缓存静态光环层，窗口隐藏或切入设置页自动释放显存缓冲。",
     },
     {
       kind: "feat" as const,
-      text: "**原地上下文管理** 支持 Codex 独立目录体检、OpenCode 保注释 JSONC 与 Kimi 压缩策略。",
+      text: "**星球与星空贴图无损重采样** 五款星球与底图按高清窗口比例重采样，安装包瘦身约 1 MB，切页显存占用更轻。",
     },
     {
       kind: "feat" as const,
-      text: "**独立设置与关于** 统一极净键值设置表，常规配置与关于页面各自独立成页。",
+      text: "**星轨遥测与全局设置** 无框实时网速曲线、全干线连通性测试、五款官方矢量标志与失败就地分层诊断。",
     },
     {
       kind: "fix" as const,
-      text: "**更新可靠性底座** 进程占用拦截、入口冲突只读隔离、尾部脱敏记录与本地文件锁。",
+      text: "**全量代理与多渠道可靠性** 覆盖 `.npmrc` 静态代理优先级，双端兼容原生 / npm / Homebrew / WinGet 更新与防锁保护。",
     },
   ],
 };
