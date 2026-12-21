@@ -23,20 +23,19 @@ body,
     "Cascadia Mono", "Consolas", "SF Mono", "Menlo", "DejaVu Sans Mono",
     monospace;
   --r: 14px;
-  --mx: 74%;
-  --my: 24%;
   --tool-rgb: 148, 163, 255;
   --tool-sec-rgb: 56, 189, 248;
   --tool-hex: #a5b4fc;
 
-  --win: #040508;
   --rail: linear-gradient(180deg, #0a0c12 0%, #07080d 100%);
   --rail-line: rgba(var(--tool-rgb), 0.2);
   --sheet: #0e111a;
   --lift-1: rgba(255, 255, 255, 0.055);
   --hairline: rgba(255, 255, 255, 0.085);
   --spread-shadow:
-    inset 0 1px 0 rgba(var(--tool-rgb), 0.15), 0 24px 64px rgba(0, 0, 0, 0.72);
+    inset 0 1px 0 rgba(var(--tool-rgb), 0.15),
+    0 24px 64px rgba(0, 0, 0, 0.56),
+    12px 0 80px rgba(var(--tool-rgb), .044);
   --text-1: #f3f6fc;
   --text-2: #9aa5ba;
   --text-3: #5e687d;
@@ -52,7 +51,7 @@ body,
   max-width: 1220px;
   margin: 0 auto;
   padding: 0 20px 20px;
-  background: var(--win);
+  isolation: isolate;
   color: var(--text-1);
   font-size: 14px;
   display: flex;
@@ -189,9 +188,18 @@ input:focus-visible {
   border-radius: 99px;
   box-shadow: 0 0 12px rgba(var(--tool-rgb), 0.85);
   transition:
-    background-color 320ms ease,
-    box-shadow 320ms ease;
+    left 180ms ease, right 180ms ease 55ms,
+    background-color 320ms ease, box-shadow 320ms ease;
 }
+/* The second destination currently opens a preview hint only. */
+.hdr-nav[data-preview="true"] .active { color: var(--text-2); }
+.hdr-nav[data-preview="true"] .hdr-link:last-child { color: var(--text-1); }
+.hdr-nav[data-preview="true"] .active::after {
+  left: calc(100% + 18px);
+  right: calc(-100% - 18px);
+  transition-delay: 55ms, 0ms, 0ms, 0ms;
+}
+
 .hdr-right {
   display: flex;
   align-items: center;
@@ -353,10 +361,6 @@ input:focus-visible {
 .btn-icon-round svg {
   width: 15px;
   height: 15px;
-  transition: transform 300ms ease;
-}
-.btn-icon-round:hover:not(:disabled) svg {
-  transform: rotate(90deg);
 }
 
 /* 核心连页容器 */
@@ -450,28 +454,24 @@ input:focus-visible {
 
 .row-needle {
   position: absolute;
-  left: 2px;
-  top: 17px;
-  bottom: 17px;
+  top: 50%;
+  left: 3px;
+  translate: -50% -50%;
   width: 2px;
+  height: 28px;
   border-radius: 99px;
-  background: var(--row-col, var(--accent));
-  box-shadow: 0 0 10px var(--row-col, var(--accent));
-  opacity: 0;
-  transition:
-    opacity 160ms ease,
-    top 160ms ease,
-    bottom 160ms ease;
+  color: var(--row-col, var(--accent));
+  background: currentColor;
+  box-shadow: 0 0 10px currentColor;
+  pointer-events: none;
+  visibility: hidden;
 }
-.row-btn:not(.selected):hover .row-needle {
-  opacity: 0.42;
-  top: 21px;
-  bottom: 21px;
-}
-.row-btn.selected .row-needle {
+.foot-settings .row-needle { height: 20px; }
+.selected .row-needle { visibility: visible; }
+.row-logo { transition: filter 160ms ease, opacity 160ms ease; }
+.row-btn:is(:hover, :focus-visible) .row-logo {
   opacity: 1;
-  top: 15px;
-  bottom: 15px;
+  filter: drop-shadow(0 0 6px color-mix(in srgb, var(--row-col) 48%, transparent));
 }
 
 .row-logo {
@@ -660,13 +660,6 @@ input:focus-visible {
   top: 100%;
   transform: scaleY(-1);
 }
-.foot-settings .row-needle {
-  top: 12px;
-  bottom: 12px;
-}
-.foot-settings.selected .row-needle {
-  opacity: 1;
-}
 .settings-ico {
   width: 15px;
   height: 15px;
@@ -676,12 +669,118 @@ input:focus-visible {
 
 /* 右侧详情纸面 + 1A 丝绸卡冈图雅黑洞 Canvas */
 .sheets-host {
+  container-type: size;
   position: relative;
   min-width: 0;
   min-height: 0;
   background: var(--sheet);
   overflow: hidden;
 }
+/* Sky and planet rotation run independently of the canvas. */
+.deep-space {
+  position: fixed;
+  inset: 0;
+  pointer-events: none;
+  background:
+    radial-gradient(ellipse at 97% 20%, rgba(var(--tool-rgb), .092), transparent 38%),
+    radial-gradient(ellipse at 0 76%, rgba(var(--tool-sec-rgb), .055), transparent 32%),
+    url("./space/sky.webp") center / cover;
+}
+
+.spread::before,
+.spread::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  pointer-events: none;
+}
+.spread::before {
+  z-index: 6;
+  padding: 1px;
+  background: linear-gradient(124deg, #ffffff29, transparent 12% 64%,
+    rgba(var(--tool-rgb), .32) 82%, transparent 96%);
+  mask: linear-gradient(black 0 0) content-box, linear-gradient(black 0 0);
+  mask-composite: exclude;
+}
+.spread::after {
+  z-index: 2;
+  background: url("./space/grain.webp");
+  opacity: .019;
+}
+
+.horizon {
+  position: absolute;
+  right: 0;
+  bottom: 0;
+  /* Constrain width instead of distorting the circular orbit in short windows. */
+  width: min(100%, 64cqh * 1600 / 840);
+  overflow: hidden;
+  aspect-ratio: 1600 / 840;
+  pointer-events: none;
+  mix-blend-mode: screen;
+  --limb-fade: linear-gradient(105deg, transparent 14%, #0003 38%, black 83%);
+  mask-image: linear-gradient(transparent, black 19%), var(--limb-fade);
+  mask-composite: intersect;
+  opacity: .74;
+}
+.planet[data-world="codex"] { --surface: url("./space/codex.webp"); }
+.planet[data-world="claude"] { --surface: url("./space/claude.webp"); }
+.planet[data-world="agy"] { --surface: url("./space/agy.webp"); }
+.planet[data-world="opencode"] { --surface: url("./space/opencode.webp"); }
+.planet[data-world="kimi"] { --surface: url("./space/kimi.webp"); }
+
+/* The texture spans 42 degrees with a 4-degree feather on either end.
+   Three adjoining sectors cover the viewport throughout one 38-degree turn. */
+.planet {
+  position: absolute;
+  inset: 0;
+  background: black;
+  isolation: isolate;
+  transform-origin: 115% 332.143%;
+}
+.planet i {
+  position: absolute;
+  left: -6.25%;
+  top: 0;
+  width: 131.25%;
+  height: 178.57143%;
+  transform-origin: 92.38095% 186%;
+  background: var(--surface) center / 100% 100% no-repeat;
+  mix-blend-mode: plus-lighter;
+  animation: polar-turn 240s linear infinite;
+}
+.planet i:nth-child(2) { --start: -38deg; }
+.planet i:nth-child(3) { --start: -76deg; }
+@keyframes polar-turn {
+  from { transform: rotate(var(--start, 0deg)); }
+  to { transform: rotate(calc(var(--start, 0deg) + 38deg)); }
+}
+.planet.arriving { animation: planet-arrive 720ms cubic-bezier(.2,.65,.2,1); }
+.planet.departing { animation: planet-leave 720ms ease-in forwards; }
+@keyframes planet-arrive {
+  from { opacity: 0; transform: translateY(28%) rotate(-5deg); }
+  to { opacity: 1; transform: none; }
+}
+@keyframes planet-leave {
+  to { opacity: 0; transform: translateY(32%) rotate(5deg); }
+}
+.space-paused .planet, .space-paused .planet i { animation-play-state: paused; }
+.is-reduced-motion .planet i {
+  animation: none;
+  transform: rotate(var(--start, 0deg));
+}
+/* Only the visible article can dim the planet. Preserve the bright outer limb. */
+.sheets-host:has(.sheet-article:not(.is-hidden) details[open]) .horizon {
+  --limb-fade: linear-gradient(100deg, transparent 24%, #0002 62%, #000b 94%);
+}
+@media (max-width: 1060px) {
+  .sheets-host:has(.sheet-article:not(.is-hidden) details[open]) .horizon {
+    opacity: .32;
+  }
+}
+
+
 .fx-canvas {
   position: absolute;
   inset: 0;
@@ -702,18 +801,6 @@ input:focus-visible {
     transparent 68%
   );
 }
-.mouse-halo {
-  position: absolute;
-  inset: 0;
-  pointer-events: none;
-  z-index: 1;
-  background: radial-gradient(
-    400px circle at var(--mx) var(--my),
-    rgba(var(--tool-rgb), 0.075),
-    transparent 64%
-  );
-}
-
 .sheet-article {
   position: absolute;
   inset: 0;
@@ -1054,6 +1141,50 @@ input:focus-visible {
 }
 .fold-body {
   padding: 0 0 20px;
+}
+
+/* Keep native details keyboard and toggle behavior, including automatic failure expansion. */
+@supports (interpolate-size: allow-keywords) and selector(details::details-content) {
+  .cli-app:not(.is-reduced-motion) .fold-sec::details-content {
+    interpolate-size: allow-keywords;
+    height: 0;
+    overflow: clip;
+    opacity: 0;
+    transition: height 210ms ease, opacity 160ms ease,
+      content-visibility 210ms allow-discrete;
+  }
+  .cli-app:not(.is-reduced-motion) .fold-sec[open]::details-content {
+    height: auto;
+    opacity: 1;
+  }
+}
+.cli-app:not(.is-reduced-motion) .ver-switch-inline button:not(.on) {
+  animation: version-out 180ms ease-out;
+}
+@keyframes version-out {
+  45% { translate: 0 -4px; opacity: .5; }
+}
+.cli-app:not(.is-reduced-motion) .ver-switch-inline button.on {
+  animation: version-in 180ms ease-out;
+}
+@keyframes version-in {
+  from { translate: 0 4px; opacity: .38; }
+}
+.cli-app:not(.is-reduced-motion) .settings-ico {
+  transition: transform 200ms ease-out;
+}
+.cli-app:not(.is-reduced-motion) .foot-settings:is(:hover, :focus-visible) .settings-ico {
+  transform: rotate(30deg);
+}
+.cli-app:not(.is-reduced-motion) .settings-inner {
+  animation: settings-in 180ms ease-out;
+}
+@keyframes settings-in {
+  from { opacity: 0; }
+}
+.is-reduced-motion :is(.chev, .row-btn, .row-logo, .hdr-link, .ver-switch-inline button),
+.is-reduced-motion .hdr-link.active::after {
+  transition: none;
 }
 
 /* 2B 分节呼吸轨更新说明 */

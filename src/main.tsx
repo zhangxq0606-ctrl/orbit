@@ -2,6 +2,9 @@ import React, { useEffect, useRef, useState, useSyncExternalStore } from "react"
 import { createRoot } from "react-dom/client";
 import { invoke } from "@tauri-apps/api/core";
 import { BlackHole, CELESTIAL_PALETTES } from "./BlackHole";
+import { useRailIndicator, useRefreshSpin } from "./interaction";
+import { updateScene } from "./updateOrbit";
+import { Horizon, useSpaceMotion } from "./Horizon";
 import { ContextPanel } from "./ContextPanel";
 import {
   ChevronIcon,
@@ -477,8 +480,14 @@ function App() {
   );
   const [cacheGen, setCacheGen] = useState(0);
 
-  const mouseRef = useRef({ x: 0.72, y: 0.25 });
-  const appRef = useRef<HTMLElement | null>(null);
+  const { still, paused: spacePaused } = useSpaceMotion(reducedMotion);
+  const railRef = useRailIndicator(active, settingsOpen, still);
+  const [scan, setScan] = useState(0);
+
+  function refreshAll() {
+    if (!still && !settingsOpen) setScan((n) => n + 1);
+    void library.check(ids);
+  }
 
   function select(id: Id) {
     manual.current = true;
@@ -498,6 +507,7 @@ function App() {
   }
 
   const pending = ids.filter((id) => rows[id].phase === "checking");
+  const refreshRef = useRefreshSpin(pending.length > 0, still);
   const paused = ids.filter((id) => rows[id].paused);
   const hot = order.filter(
     (id) => available(rows[id]) && rows[id].skip !== rows[id].remote?.version,
@@ -561,7 +571,7 @@ function App() {
       manual.current = true;
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "r") {
         e.preventDefault();
-        if (!busy) library.check(ids);
+        if (!busy) refreshAll();
       }
       if (
         ["ArrowUp", "ArrowDown"].includes(e.key) &&
@@ -607,8 +617,8 @@ function App() {
 
   return (
     <main
-      ref={appRef}
-      className={"cli-app" + (reducedMotion ? " is-reduced-motion" : "")}
+      className={"cli-app" + (still ? " is-reduced-motion" : "") +
+        (spacePaused ? " space-paused" : "")}
       style={
         {
           "--tool-rgb": activePalette.rgb.join(", "),
@@ -618,6 +628,7 @@ function App() {
       }
     >
       <SharedDefs />
+      <div className="deep-space" aria-hidden="true" />
       {message && (
         <div className="notice" role="status">
           {message}
@@ -630,8 +641,10 @@ function App() {
             <OrbitMark />
             <span>Orbit</span>
           </div>
-          <nav className="hdr-nav" aria-label="主导航">
-            <button className="hdr-link active">恒星</button>
+          <nav className="hdr-nav" aria-label="主导航" data-preview={Boolean(discoverHint)}>
+            <button className="hdr-link active" aria-current="page" onClick={() => setDiscoverHint("")}>
+              恒星
+            </button>
             <button
               className="hdr-link"
               onClick={() =>
@@ -694,7 +707,8 @@ function App() {
             disabled={busy}
             aria-label="检查更新"
             title="检查更新"
-            onClick={() => library.check(ids)}
+            ref={refreshRef}
+            onClick={refreshAll}
           >
             <RefreshIcon />
           </button>
@@ -703,7 +717,7 @@ function App() {
       </header>
 
       <div className="spread">
-        <aside className="rail">
+        <aside className="rail" ref={railRef}>
           <nav className="rail-nav">
             {order.map((id) => {
               const r = rows[id];
@@ -836,32 +850,18 @@ function App() {
           </footer>
         </aside>
 
-        <div
-          className="sheets-host"
-          onPointerMove={(e) => {
-            const rect = e.currentTarget.getBoundingClientRect();
-            const nx = (e.clientX - rect.left) / rect.width;
-            const ny = (e.clientY - rect.top) / rect.height;
-            mouseRef.current.x = nx;
-            mouseRef.current.y = ny;
-            if (appRef.current) {
-              appRef.current.style.setProperty("--mx", (nx * 100).toFixed(1) + "%");
-              appRef.current.style.setProperty("--my", (ny * 100).toFixed(1) + "%");
-            }
-          }}
-        >
+        <div className="sheets-host">
+          {!settingsOpen && <Horizon active={active} still={still} />}
           <BlackHole
             active={active}
-            running={Boolean(activeRow.started)}
-            failed={Boolean(activeRow.failure)}
+            scene={updateScene(activeRow)}
             conflict={Boolean(activeRow.local?.conflict)}
-            doneCount={completed.length}
-            mouseRef={mouseRef}
+            scan={scan}
             opacity={settingsOpen ? 0 : canvasOpacity}
-            reducedMotion={reducedMotion}
+            reducedMotion={still}
+            paused={spacePaused || settingsOpen}
           />
           <div className="ambient-spill" aria-hidden="true" />
-          <div className="mouse-halo" aria-hidden="true" />
           {ids.map((id) => (
             <Page
               key={id}

@@ -326,12 +326,12 @@ export function SettingsPage({
 
             <div className="kv-row">
               <div className="kv-label">
-                <span className="kv-name">黑洞动效</span>
+                <span className="kv-name">空间动效</span>
               </div>
               <div
                 className="ctx-seg"
                 role="radiogroup"
-                aria-label="黑洞动效"
+                aria-label="空间动效"
               >
                 <button
                   type="button"

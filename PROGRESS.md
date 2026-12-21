@@ -19,6 +19,8 @@ last_verified: 2026-12-21
 
 ## 最近完成
 
+- 2026-12-21 将 feat/deep-space 的 P0 至 P2 视觉增量合入 main 工作区，保留下载心跳、中止复核与代理兼容改动。桌面预览已重建，前端 13 项、Rust 24 项离线测试及隔离桌面交互回归通过，批量成功和失败用模拟数据验证，未触发真实升级。
+
 - 2026-12-21 完成第一梯队能力、设置页方案 1 重构、Antigravity 日志接入与 Codex 查版免限流：重构 `Notes.tsx` 为 2B 分节呼吸轨并收紧 `generate-summaries.mjs` 提示词（五款全覆盖，Antigravity 接入 `antigravity.google/docs/changelog.md` 及官网滞后诚实提示）；左下角改为「常规 / 关于」独立分栏设置页；落地恒星页三家原地上下文管理（Codex 独立目录与「复制给 Agent 配置」、OpenCode 无损 JSONC、Kimi Code 保钩子 TOML）；Codex 查最新版改走官网 `HEAD /releases/latest` 跳转头避开 GitHub 匿名限流。离线单测、联网空跑与桌面预览版构建通过。
 
 - 2026-12-21 接通真实中文更新摘要与「恒星 / 银河」顶栏：在私有仓配置阿里云百炼 `deepseek-v4.1-flash-1214` 密钥并通过 GitHub Actions 生成首批四款真中文摘要；通过 Cloudflare Pages 创建 `orbit-summaries` 项目并绑定 `https://orbit-data.captainxq.me`；客户端 `summaries.rs` 接入默认只读源（保留环境变量覆盖与静默回退）；同步升级工作流为每 2 小时写入 `summaries` 孤儿分支并直推 CF Pages；顶栏换为「恒星 / 银河」并去掉左侧冗余小标题。

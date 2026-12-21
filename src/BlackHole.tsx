@@ -1,3 +1,4 @@
+import { createOrbit, drawOrbit, type UpdateScene } from "./updateOrbit";
 import React, { useEffect, useRef } from "react";
 import { type Id } from "./library";
 
@@ -31,40 +32,39 @@ const SPECTRUM_BANDS: [number, number, number][] = [
 
 type Props = {
   active: Id;
-  running: boolean;
-  failed: boolean;
+  scene: UpdateScene;
   conflict: boolean;
-  doneCount: number;
-  mouseRef: React.MutableRefObject<{ x: number; y: number }>;
+  scan: number;
+  paused: boolean;
   opacity: number;
   reducedMotion?: boolean;
 };
 
 export function BlackHole({
   active,
-  running,
-  failed,
+  scene,
   conflict,
-  doneCount,
-  mouseRef,
+  scan,
+  paused,
   opacity,
   reducedMotion: reducedMotionPref = false,
 }: Props) {
+  const syncRef = useRef<(() => void) | null>(null);
+  const pausedRef = useRef(paused);
+  pausedRef.current = paused;
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const stateRef = useRef({
     active,
-    running,
-    failed,
+    scene,
     conflict,
-    doneCount,
+    scan,
     reducedMotionPref,
   });
   stateRef.current = {
     active,
-    running,
-    failed,
+    scene,
     conflict,
-    doneCount,
+    scan,
     reducedMotionPref,
   };
 
@@ -74,18 +74,16 @@ export function BlackHole({
     const ctx = canvas.getContext("2d");
     if (!ctx) return;
 
-    const reducedMotion = matchMedia("(prefers-reduced-motion: reduce)");
-    const isStill = () =>
-      reducedMotion.matches || stateRef.current.reducedMotionPref;
+    const isStill = () => stateRef.current.reducedMotionPref;
     const init = CELESTIAL_PALETTES[stateRef.current.active];
     const curRgb = [...init.rgb];
     const curSec = [...init.sec];
 
     let raf = 0;
     let t = 0;
-    let shock1 = 0;
-    let shock2 = 0;
-    let lastDone = stateRef.current.doneCount;
+    const orbitAt = createOrbit();
+    let lastScan = stateRef.current.scan;
+    let waveStart = -Infinity;
 
     const dust = Array.from({ length: 160 }, (_, i) => ({
       a: Math.random() * Math.PI * 2,
@@ -126,22 +124,20 @@ export function BlackHole({
       b1: number,
       multiBands: [number, number, number][] | null,
       scale: number,
-      isRun: boolean,
     ) {
       if (!ctx) return;
       for (const d of dust) {
         const z = Math.sin(d.a);
         if (front ? z < 0 : z >= 0) continue;
-        const pull = isRun ? 0.8 : 1;
-        const x = Math.cos(d.a) * d.r * pull * scale;
-        const y = (z * d.r * 0.24 * pull + d.yOff * 0.35) * scale;
+        const x = Math.cos(d.a) * d.r * scale;
+        const y = (z * d.r * 0.24 + d.yOff * 0.35) * scale;
         const col = multiBands ? multiBands[d.band] : [r1, g1, b1];
         const dop = 0.65 + (x < 0 ? 0.52 : 0);
         if (front) {
-          const tail = isRun ? 14 : d.r < 115 ? 6 : 3.5;
-          const px = Math.cos(d.a - d.spd * tail) * d.r * pull * scale;
+          const tail = d.r < 115 ? 6 : 3.5;
+          const px = Math.cos(d.a - d.spd * tail) * d.r * scale;
           const py =
-            (Math.sin(d.a - d.spd * tail) * d.r * 0.24 * pull + d.yOff * 0.35) *
+            (Math.sin(d.a - d.spd * tail) * d.r * 0.24 + d.yOff * 0.35) *
             scale;
           ctx.strokeStyle = `rgba(${col[0]},${col[1]},${col[2]},${Math.min(1, d.al * dop)})`;
           ctx.lineWidth = d.sz;
@@ -176,35 +172,26 @@ export function BlackHole({
       const [r2, g2, b2] = curSec.map(Math.round);
       const multiBands = pal.multi ? SPECTRUM_BANDS : null;
 
-      if (st.doneCount > lastDone) {
-        shock1 = 1;
-        shock2 = 1;
-        lastDone = st.doneCount;
-      } else if (st.doneCount < lastDone) {
-        lastDone = st.doneCount;
-      }
-
-      const speedFactor = still
-        ? 0
-        : st.failed || st.conflict
-          ? 0.14
-          : st.running
-            ? 4.0
-            : 1.0;
-      t += 0.013 * speedFactor;
+      const now = performance.now();
+      const orbit = orbitAt(st.active, st.scene, now, still || pausedRef.current);
+      const brightness = 1 + (orbit?.approach ?? 0) * 0.22 + (orbit?.flash ?? 0) * 1.35;
       if (!still) {
-        for (const d of dust) d.a += d.spd * speedFactor;
+        t += 0.013;
+        for (const d of dust) d.a += d.spd;
       }
 
       const fitScale = Math.min(1, w / 680);
       const scale = fitScale;
-      const m = mouseRef.current;
-      const cx = w * 0.835 + (still ? 0 : (m.x - 0.5) * 14);
-      const cy = h * 0.195 + (still ? 0 : (m.y - 0.5) * 9);
-      const tilt = -0.17 + (still ? 0 : (m.y - 0.5) * 0.08);
-      const coreR = (st.running ? 42 : 49) * scale;
+      const cx = w * 0.835;
+      const cy = h * 0.195;
+      const tilt = -0.17;
+      const coreR = 49 * scale;
 
+      // Keep the star field behind the limb, including in short windows.
+      const horizonHeight = Math.min(w * (840 / 1600), h * 0.64);
       for (const s of bgStars) {
+        const aboveLimb = (1 - s.y) * h / horizonHeight;
+        if (aboveLimb < 0.76 - 0.62 * (1 - s.x) ** 2) continue;
         const tw = still ? 0.65 : 0.25 + 0.75 * Math.abs(Math.sin(t * 0.45 + s.p));
         ctx.fillStyle = `rgba(224,236,255,${(tw * 0.2).toFixed(3)})`;
         ctx.beginPath();
@@ -214,8 +201,8 @@ export function BlackHole({
 
       const glowR = 310 * scale;
       const bgGlow = ctx.createRadialGradient(cx, cy, coreR * 0.65, cx, cy, glowR);
-      bgGlow.addColorStop(0, `rgba(${r1},${g1},${b1},${st.running ? 0.34 : 0.23})`);
-      bgGlow.addColorStop(0.38, `rgba(${r2},${g2},${b2},${st.running ? 0.16 : 0.09})`);
+      bgGlow.addColorStop(0, `rgba(${r1},${g1},${b1},${0.23 * brightness})`);
+      bgGlow.addColorStop(0.38, `rgba(${r2},${g2},${b2},${0.09 * brightness})`);
       bgGlow.addColorStop(1, "rgba(0,0,0,0)");
       ctx.fillStyle = bgGlow;
       ctx.beginPath();
@@ -226,7 +213,7 @@ export function BlackHole({
       ctx.translate(cx, cy);
       ctx.rotate(tilt);
 
-      drawDust(false, r1, g1, b1, multiBands, scale, st.running);
+      drawDust(false, r1, g1, b1, multiBands, scale);
 
       ctx.globalCompositeOperation = "lighter";
       for (let k = 0; k < 14; k++) {
@@ -273,8 +260,8 @@ export function BlackHole({
       const strands = 16;
       for (let j = 0; j < strands; j++) {
         const f = j / (strands - 1);
-        const rx = ((st.running ? 108 : 128) + f * 56) * scale;
-        const ry = ((st.running ? 14 : 18) + f * 15) * scale;
+        const rx = (128 + f * 56) * scale;
+        const ry = (18 + f * 15) * scale;
         const col = multiBands
           ? multiBands[j % 4]
           : j === 0
@@ -282,7 +269,7 @@ export function BlackHole({
             : f < 0.45
               ? [r1, g1, b1]
               : [r2, g2, b2];
-        const baseA = 0.36 - f * 0.25;
+        const baseA = (0.36 - f * 0.25) * brightness;
         const dg = ctx.createLinearGradient(-rx, 0, rx, 0);
         dg.addColorStop(0, `rgba(${col[0]},${col[1]},${col[2]},0)`);
         dg.addColorStop(0.25, `rgba(${col[0]},${col[1]},${col[2]},${Math.max(0.04, baseA)})`);
@@ -296,12 +283,12 @@ export function BlackHole({
         ctx.stroke();
       }
 
-      drawDust(true, r1, g1, b1, multiBands, scale, st.running);
+      drawDust(true, r1, g1, b1, multiBands, scale);
       ctx.globalCompositeOperation = "source-over";
 
-      if (st.failed || st.conflict) {
-        const acol = st.failed ? "255, 107, 107" : "245, 181, 71";
-        ctx.strokeStyle = `rgba(${acol},${still ? 0.72 : 0.62 + 0.25 * Math.sin(t * 14)})`;
+      if (orbit) drawOrbit(ctx, orbit, scale, [r1, g1, b1].join(","));
+      if (st.conflict) {
+        ctx.strokeStyle = "rgba(245,181,71,.72)";
         ctx.lineWidth = 2;
         ctx.setLineDash([8, 6]);
         ctx.beginPath();
@@ -311,86 +298,48 @@ export function BlackHole({
       }
       ctx.restore();
 
-      if (!still && shock1 > 0.01) {
-        const sr = coreR + (1 - shock1) * 420;
-        ctx.strokeStyle = `rgba(${r1},${g1},${b1},${shock1 * 0.85})`;
-        ctx.lineWidth = 2.6 * shock1;
-        ctx.beginPath();
-        ctx.arc(cx, cy, sr, 0, Math.PI * 2);
-        ctx.stroke();
-        shock1 *= 0.94;
+      if (st.scan !== lastScan) {
+        lastScan = st.scan;
+        waveStart = now;
       }
-      if (!still && shock2 > 0.01) {
-        const sr2 = coreR + (1 - shock2) * 300;
-        ctx.strokeStyle = `rgba(${r2},${g2},${b2},${shock2 * 0.58})`;
-        ctx.lineWidth = 1.4 * shock2;
+      const progress = (now - waveStart) / 560;
+      if (!still && progress < 1) {
+        ctx.strokeStyle = `rgba(${r1},${g1},${0.55 * (1 - progress) ** 2})`;
+        ctx.lineWidth = 1.5;
         ctx.beginPath();
-        ctx.arc(cx, cy, sr2, 0, Math.PI * 2);
+        ctx.arc(cx, cy, coreR + (10 + 155 * progress) * scale, 0, Math.PI * 2);
         ctx.stroke();
-        shock2 *= 0.96;
       }
     }
 
     function loop() {
-      if (document.hidden) {
-        raf = 0;
-        return;
-      }
+      if (document.hidden) return;
       renderFrame();
-      if (!isStill()) {
-        raf = requestAnimationFrame(loop);
-      } else {
-        raf = 0;
-      }
+      if (!pausedRef.current && !isStill()) raf = requestAnimationFrame(loop);
     }
 
-    function start() {
-      if (!raf && !document.hidden) {
-        raf = requestAnimationFrame(loop);
+    function sync() {
+      cancelAnimationFrame(raf);
+      // Hidden WebViews suspend RAF. Consume any result now, not on return.
+      if (document.hidden || pausedRef.current || isStill()) {
+        const { active, scene } = stateRef.current;
+        orbitAt(active, scene, performance.now(), true);
       }
+      raf = requestAnimationFrame(loop);
     }
 
-    const onVis = () => {
-      if (document.hidden) {
-        if (raf) cancelAnimationFrame(raf);
-        raf = 0;
-      } else {
-        start();
-      }
-    };
-    const onResize = () => {
-      if (isStill()) renderFrame();
-    };
-    const onMotion = () => {
-      if (raf) cancelAnimationFrame(raf);
-      raf = 0;
-      start();
-    };
-
-    document.addEventListener("visibilitychange", onVis);
-    window.addEventListener("resize", onResize);
-    window.addEventListener("orbit-motion-sync", onMotion);
-    reducedMotion.addEventListener("change", onMotion);
-    start();
-
+    syncRef.current = sync;
+    const observer = new ResizeObserver(sync);
+    observer.observe(canvas);
     return () => {
-      if (raf) cancelAnimationFrame(raf);
-      document.removeEventListener("visibilitychange", onVis);
-      window.removeEventListener("resize", onResize);
-      window.removeEventListener("orbit-motion-sync", onMotion);
-      reducedMotion.removeEventListener("change", onMotion);
+      cancelAnimationFrame(raf);
+      observer.disconnect();
     };
-  }, [mouseRef]);
-
-  /* 减弱动效模式下切工具或状态变化时补绘单帧；偏好切换时启停动画循环 */
-  useEffect(() => {
-    window.dispatchEvent(new Event("orbit-motion-sync"));
-  }, [reducedMotionPref]);
+  }, []);
 
   useEffect(() => {
-    if (!reducedMotionPref && !matchMedia("(prefers-reduced-motion: reduce)").matches) return;
-    window.dispatchEvent(new Event("resize"));
-  }, [active, running, failed, conflict, reducedMotionPref]);
+    syncRef.current?.();
+  }, [active, scene, conflict, reducedMotionPref, paused]);
 
   return (
     <canvas
