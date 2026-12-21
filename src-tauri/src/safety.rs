@@ -30,8 +30,13 @@ pub fn in_use(tool: Tool, root: &Path) -> Result<bool> {
     };
     let entry = match package {
         Some((pkg, bin)) => root.join("node_modules").join(pkg).join(bin),
-        None => root.join(format!("{}.exe", tool.name())),
+        None => {
+            let raw = root.join(format!("{}.exe", tool.name()));
+            raw.canonicalize().unwrap_or(raw)
+        }
     };
+    let entry_str = entry.to_string_lossy().replace('/', "\\");
+    let entry_env = entry_str.strip_prefix(r"\\?\").unwrap_or(&entry_str);
     let system = std::env::var_os("SystemRoot").ok_or("无法定位系统目录")?;
     let mut proc =
         quiet(&Path::new(&system).join("System32/WindowsPowerShell/v1.0/powershell.exe"));
@@ -42,7 +47,7 @@ pub fn in_use(tool: Tool, root: &Path) -> Result<bool> {
         "-Command",
         script,
     ])
-    .env("LIBRARY_ENTRY", entry.to_string_lossy().replace('/', "\\"))
+    .env("LIBRARY_ENTRY", entry_env)
     .env("LIBRARY_PROCESS", tool.name());
     let exit = crate::engine::probe(&mut proc, 8).map_err(|e| format!("无法检查进程占用：{e}"))?;
     match exit.status.code() {
@@ -85,7 +90,7 @@ pub fn in_use(tool: Tool, root: &Path) -> Result<bool> {
 }
 
 #[cfg(any(unix, test))]
-fn matches_unix_ps(ps_out: &str, self_pid: u32, tool: Tool, needles: &[String]) -> bool {
+fn matches_unix_ps(ps_out: &str, self_pid: u32, _tool: Tool, needles: &[String]) -> bool {
     for line in ps_out.lines() {
         let trimmed = line.trim();
         if trimmed.is_empty() {

@@ -384,8 +384,8 @@ fn scan_entries(t: Tool) -> Result<(PathBuf, Vec<PathBuf>)> {
     } else {
         None
     };
-    let winget_links = home("LOCALAPPDATA")?.join("Microsoft/WinGet/Links");
-    let winget_links_canon = winget_links.canonicalize().ok();
+    let local_app = home("LOCALAPPDATA")?;
+    let local_canon = local_app.canonicalize().unwrap_or(local_app);
     let native_canon = native_root.as_ref().and_then(|p| p.canonicalize().ok());
     let npm_canon = npm_root.as_ref().and_then(|p| p.canonicalize().ok());
     let mut chosen_root: Option<PathBuf> = None;
@@ -411,6 +411,7 @@ fn scan_entries(t: Tool) -> Result<(PathBuf, Vec<PathBuf>)> {
                     continue;
                 }
                 let mut matched_root: Option<PathBuf> = None;
+                let mut matched_canon: Option<PathBuf> = None;
                 if (t.package().is_some() || t == Codex)
                     && matches!(ext, "cmd" | "ps1")
                     && d_canon.is_some()
@@ -421,14 +422,16 @@ fn scan_entries(t: Tool) -> Result<(PathBuf, Vec<PathBuf>)> {
                 if matched_root.is_none()
                     && t == Claude
                     && ext == "exe"
-                    && d_canon.is_some()
-                    && d_canon == winget_links_canon
-                    && matches!(
-                        windows_winget_claude_entry(&winget_links),
-                        Ok(Some(_))
-                    )
+                    && d_canon
+                        .as_deref()
+                        .is_some_and(|dc| windows_winget_claude_dir_allowed(&local_canon, dc))
+                    && matches!(windows_winget_claude_entry(&d), Ok(Some(_)))
                 {
-                    matched_root = Some(winget_links.clone());
+                    matched_root = Some(d.clone());
+                    matched_canon = candidate
+                        .canonicalize()
+                        .ok()
+                        .and_then(|real| real.parent().map(Path::to_path_buf));
                 }
                 if matched_root.is_none()
                     && native_root.is_some()
@@ -439,7 +442,9 @@ fn scan_entries(t: Tool) -> Result<(PathBuf, Vec<PathBuf>)> {
                     matched_root = native_root.clone();
                 }
                 if let Some(root) = matched_root {
-                    let canon = root.canonicalize().ok().unwrap_or_else(|| root.clone());
+                    let canon = matched_canon
+                        .or_else(|| root.canonicalize().ok())
+                        .unwrap_or_else(|| root.clone());
                     if chosen_root.is_none() {
                         chosen_root = Some(root);
                         chosen_canon = Some(canon);
@@ -694,7 +699,26 @@ fn node_dir() -> Result<PathBuf> {
     Ok(home("ProgramFiles")?.join("nodejs"))
 }
 
-// WinGet 的 portable 包通过 Links\claude.exe 指向 WinGet\Packages\Anthropic.ClaudeCode_*。
+#[cfg(any(windows, test))]
+fn normalize_win_path(p: &Path) -> String {
+    let raw = p.to_string_lossy().replace('/', "\\");
+    raw.strip_prefix(r"\\?\")
+        .unwrap_or(&raw)
+        .trim_end_matches('\\')
+        .to_ascii_lowercase()
+}
+
+// WinGet 在管理员/开发者模式下通过 Links\claude.exe 软链到 Packages\Anthropic.ClaudeCode_*；
+// 普通非提权 Win11 无法创建软链时，WinGet 会直接把 Packages\Anthropic.ClaudeCode_* 加入 PATH。
+#[cfg(any(windows, test))]
+fn windows_winget_claude_dir_allowed(local_app_data: &Path, dir: &Path) -> bool {
+    let base = normalize_win_path(local_app_data);
+    let cand = normalize_win_path(dir);
+    let links = format!("{base}\\microsoft\\winget\\links");
+    let pkg_prefix = format!("{base}\\microsoft\\winget\\packages\\anthropic.claudecode_");
+    cand == links || cand.starts_with(&pkg_prefix)
+}
+
 #[cfg(windows)]
 fn windows_winget_claude_entry(root: &Path) -> Result<Option<PathBuf>> {
     let exe = root.join("claude.exe");
@@ -706,12 +730,9 @@ fn windows_winget_claude_entry(root: &Path) -> Result<Option<PathBuf>> {
     let local_c = local.canonicalize().unwrap_or(local);
     let prefix = format!(
         "{}\\microsoft\\winget\\packages\\anthropic.claudecode_",
-        local_c
-            .to_string_lossy()
-            .trim_end_matches('\\')
-            .to_lowercase()
+        normalize_win_path(&local_c)
     );
-    Ok(if real.to_string_lossy().to_lowercase().starts_with(&prefix) {
+    Ok(if normalize_win_path(&real).starts_with(&prefix) {
         Some(exe)
     } else {
         None
@@ -1289,6 +1310,7 @@ pub(crate) fn probe(cmd: &mut Command, seconds: u64) -> Result<StreamResult> {
     )
 }
 
+#[cfg(unix)]
 pub(crate) fn probe_with_limit(
     cmd: &mut Command,
     seconds: u64,
@@ -2080,6 +2102,28 @@ mod tests {
             );
         }
     }
+    #[test]
+    fn winget_claude_dir_accepts_links_and_packages_fallback() {
+        let local = Path::new(concat!("C:", "\\Users\\alice\\AppData\\Local"));
+        let links = Path::new(concat!(
+            "C:",
+            "\\Users\\alice\\AppData\\Local\\Microsoft\\WinGet\\Links"
+        ));
+        let pkg = Path::new(concat!(
+            "\\\\?\\C:",
+            "\\Users\\alice\\AppData\\Local\\Microsoft\\WinGet\\Packages\\Anthropic.ClaudeCode_Microsoft.Winget.Source_8wekyb3d8bbwe"
+        ));
+        let other = Path::new(concat!(
+            "C:",
+            "\\Users\\alice\\AppData\\Local\\Microsoft\\WinGet\\Packages\\Other.Tool_123"
+        ));
+        let random = Path::new(concat!("C:", "\\Tools\\bin"));
+        assert!(windows_winget_claude_dir_allowed(local, links));
+        assert!(windows_winget_claude_dir_allowed(local, pkg));
+        assert!(!windows_winget_claude_dir_allowed(local, other));
+        assert!(!windows_winget_claude_dir_allowed(local, random));
+    }
+
     #[test]
     fn missing_blocked() {
         assert!(inspect(Opencode, Path::new("missing")).is_err())
