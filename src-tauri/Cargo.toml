@@ -2,6 +2,11 @@
 name = "cli-library"
 version = "0.1.0"
 edition = "2021"
+default-run = "orbit"
+
+[[bin]]
+name = "orbit"
+path = "src/main.rs"
 
 [build-dependencies]
 tauri-build = { version = "2", features = [] }

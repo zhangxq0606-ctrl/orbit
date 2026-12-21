@@ -7,7 +7,9 @@
     "dev": "vite --strictPort",
     "build": "tsc --noEmit && vite build",
     "tauri": "tauri",
-    "test": "vitest run --dir src"
+    "test": "vitest run --dir src",
+    "version:check": "node scripts/sync-version.mjs --check",
+    "version:sync": "node scripts/sync-version.mjs"
   },
   "dependencies": {
     "@tauri-apps/api": "^2",

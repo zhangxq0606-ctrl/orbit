@@ -10,8 +10,8 @@
 使用 PowerShell 7、WebView2、MSVC C++ 构建工具、Windows SDK、Rust stable MSVC 和标准路径 Node.js。实测 Node 25.2、npm 11.6、Rust 1.100.1。项目根执行以下命令。
 
 1. 新环境运行 `npm.cmd ci --no-audit --no-fund`，保留 package-lock.json 与 src-tauri/Cargo.lock。
-2. `npm.cmd test` 与 `cargo test --locked --manifest-path src-tauri/Cargo.toml` 执行离线逻辑检查。
-3. `npm.cmd run tauri -- build --no-bundle` 执行类型检查、前端打包和桌面构建。运行 `./src-tauri/target/release/cli-library.exe`。正常启动会读取日常安装，点击更新会实际写入。
+2. `npm.cmd run version:check`、`npm.cmd test`、`node --test scripts/generate-summaries.test.mjs` 与 `cargo test --locked --manifest-path src-tauri/Cargo.toml` 执行离线逻辑检查。
+3. `npm.cmd run tauri -- build --no-bundle` 执行类型检查、前端打包和桌面构建，运行 `./src-tauri/target/release/orbit.exe`；`npm.cmd run tauri -- build` 生成正式 Windows NSIS 安装包（`src-tauri/target/release/bundle/nsis/Orbit_<版本>_x64-setup.exe`）。正常启动会读取日常安装，点击更新会实际写入。
 4. 真实隔离验证需联网、官方 npm 源和 GitHub 可用。运行 `cargo test --locked --manifest-path src-tauri/Cargo.toml isolated -- --ignored --nocapture`，构建桌面后运行 `node tests/desktop.mjs`。两者分别在 .tmp 下新建独立目录，引擎测试将 OpenCode 2.6.5 升至最新稳定 2.x，桌面测试另加入 Kimi Code 2.10.0 并验证批量升级，保留证据。桌面测试会自动点击更新，禁止改用日常前缀。
 
-本机桌面快捷方式目前指向 src-tauri/target/preview/release/cli-library.exe。重建它时在第 3 步前设置当前 PowerShell 会话的 `$env:CARGO_TARGET_DIR="$pwd\src-tauri\target\preview"`，桌面测试前设置 `$env:LIBRARY_TEST_EXE="$env:CARGO_TARGET_DIR\release\cli-library.exe"`。若该文件正被占用，使用另一个构建目录验证，不强制关闭用户窗口。桌面测试覆盖当前版与最新版切换、官方原文和缓存，GitHub 额度耗尽时待恢复后再测。
+本机历史预览快捷方式曾指向 src-tauri/target/preview/release/cli-library.exe（R5 起可执行文件已定名为 orbit.exe）。若需单独重建预览目录，在第 3 步前设置当前 PowerShell 会话的 `$env:CARGO_TARGET_DIR="$pwd\src-tauri\target\preview"`，桌面测试前设置 `$env:LIBRARY_TEST_EXE="$env:CARGO_TARGET_DIR\release\orbit.exe"`。若该文件正被占用，使用另一个构建目录验证，不强制关闭用户窗口。桌面测试覆盖当前版与最新版切换、官方原文和缓存，GitHub 额度耗尽时待恢复后再测。

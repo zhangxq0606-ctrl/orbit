@@ -64,7 +64,7 @@ async function run(mode) {
   const app = spawn(
     resolve(
       process.env.LIBRARY_TEST_EXE ||
-        "src-tauri/target/release/cli-library.exe",
+        "src-tauri/target/release/orbit.exe",
     ),
     [],
     {

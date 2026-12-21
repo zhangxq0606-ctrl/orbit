@@ -7,7 +7,7 @@ last_verified: 2026-12-21
 ---
 # M2.5 → M3 · 更新可靠性、中文摘要与跨平台准备
 
-本地 Git 分支 `main`，已关联 GitHub 私有仓 `zhangxq0606-ctrl/cli-library`（`origin`）。产品已正式定名 **Orbit**（4C 尾迹星锚标志，顶栏「恒星 / 银河」）；线上中文摘要源已部署至 `https://orbit-data.captainxq.me` 并接入客户端默认只读源。桌面快捷方式「Orbit 预览」暂沿用原预览路径 `src-tauri/target/preview/release/cli-library.exe`。未开启新 Goal。
+本地 Git 分支 `main`，已关联 GitHub 私有仓 `zhangxq0606-ctrl/cli-library`（`origin`）。产品已正式定名 **Orbit**（4C 尾迹星锚标志，顶栏「恒星 / 银河」）；线上中文摘要源已部署至 `https://orbit-data.captainxq.me` 并接入客户端默认只读源。R5 已完成 Windows x64 NSIS 正式安装包配置、非提权自动化验收与本机图形向导实装确认（应用标识定型为 `me.captainxq.orbit`、主程序 `orbit.exe`）。未开启新 Goal。
 
 ## 下一步
 
@@ -18,6 +18,8 @@ last_verified: 2026-12-21
 5. **待外部条件就绪后验证**：三款原生 CLI 本机当前均已是最新（Codex 0.179.0、Claude Code 2.1.353、Antigravity 1.6.1），待发新版后实测真实升级与脱敏记录。隔离 npm 进程强退恢复见 R4。
 
 ## 最近完成
+
+- 2026-12-21 R5 闭环：完成 Windows x64 NSIS 正式安装包配置、身份定型（`me.captainxq.orbit` / `orbit.exe`）、版本校验/哈希脚本与防锁覆盖升级钩子，产出 `0.1.0` 正式包（零 VC++ 运行库依赖，内置 WebView2 可见引导器）。离线 62 项测试、本机非提权五段真 NSIS 自动化实测（中文空格路径安装、0.1.1 覆盖升级保设置、只读目录启动、保留/清空双分支卸载且不碰用户 CLI 配置与旧预览目录）及船长本机双击实装正常打开均已通过，证据存 `.tmp/r5/Orbit-R5.md`。未另建独立系统账户与缺 WebView2 裸机验证。
 
 - 2026-12-21 R4 本机 Windows x64 预览验收通过，可进入 R5 制作安装包，暂不公开分发。64 项测试通过，另实测中文空格目录下 OpenCode 2.6.5 → 2.6.6、Kimi Code 2.10.0 → 2.10.1、占用重试、代理恢复、强制退出重开、下载卡住后中止、三款配置恢复及只读保护。日常 12 个路径前后比对一致。高刷默认动效进程组 CPU 约 2.8%–3.1%，减弱约 0.1%。本机证据存于 .tmp/r4/Orbit-R4.md。仍待干净标准账户安装卸载、原生三款升级、长时间资源验收和线上摘要工作流验证。
 
