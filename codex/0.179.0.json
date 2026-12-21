@@ -1,0 +1,36 @@
+{
+  "schema": 1,
+  "tool": "codex",
+  "version": "0.179.0",
+  "sourceUrl": "https://github.com/openai/codex/releases/tag/rust-v0.179.0",
+  "sourcePublishedAt": "2026-12-17T22:51:58Z",
+  "tldr": "新增 `Ctrl+X` `o` 专注会话快捷键，并修复沙箱、MCP 与重连问题",
+  "changes": [
+    {
+      "kind": "breaking",
+      "text": "**重试需审批** 在不加沙箱限制重试沙箱命令时，必须重新单独批准。"
+    },
+    {
+      "kind": "feat",
+      "text": "**专注会话** 按 `Ctrl+X` 再按 `o` 隐藏两侧边栏、专注对话，且不丢失草稿。"
+    },
+    {
+      "kind": "feat",
+      "text": "**TUI 增强** 转录文本支持 Vim 式复制与 `Enter` 打开链接，侧栏可打开并定位本地文件，分组命令可展开。"
+    },
+    {
+      "kind": "feat",
+      "text": "**Cloud 置顶** agents 概览支持置顶 Cloud 任务，共享区不可用时可本地置顶；`/mcp login` 支持服务器名补全。"
+    },
+    {
+      "kind": "perf",
+      "text": "**连接复用** 模型请求复用 HTTP 连接，并减少 Linux 启动检查与冗余 Git 操作以降低启动开销。"
+    },
+    {
+      "kind": "fix",
+      "text": "**多项修复** 保留符号链接下的只读沙箱限制，恢复临时失败的 MCP 工具，修复鼠标滚动、WSL PNG 粘贴与重连重复回复。"
+    }
+  ],
+  "riskNote": "",
+  "generatedAt": "2026-12-21T10:53:26.575Z"
+}

@@ -1,0 +1,36 @@
+{
+  "schema": 1,
+  "tool": "opencode",
+  "version": "2.6.6",
+  "sourceUrl": "https://github.com/anomalyco/opencode/releases/tag/v2.6.6",
+  "sourcePublishedAt": "2026-12-20T07:28:46Z",
+  "tldr": "GUI 插件支持 Web 与远程服务器，媒体面板改无限滚动，侧边栏分组重构",
+  "changes": [
+    {
+      "kind": "feat",
+      "text": "**远程插件** 实验性 GUI 插件可在 OpenCode Web 与远程 `opencode serve` 使用，按服务器隔离发现与密钥，宿主插件保持加载"
+    },
+    {
+      "kind": "feat",
+      "text": "**无限滚动** 媒体面板改为滚动加载，每次 48 个文件并缓存已加载页，替代 Newer/Older 翻页"
+    },
+    {
+      "kind": "change",
+      "text": "**侧边栏重构** 新增可折叠 Pinned 与 Projects 分组标题，行缩进加导轨，`Show on row` 改名 `Show`"
+    },
+    {
+      "kind": "perf",
+      "text": "**启动加速** 项目与会话列表流式加载，内置插件用预置元数据，默认主题与更新检查走快路径"
+    },
+    {
+      "kind": "perf",
+      "text": "**渲染与空闲优化** GPU 加速滚动、离屏剔除与预编译 Metal 管线；最小化或隐藏窗口时释放资源并暂停轮询"
+    },
+    {
+      "kind": "fix",
+      "text": "**文字与交互修复** 修正 Web 字体双重伽马与 macOS 粗体 PingFang，恢复时间线滚动位置，修复 Web 项目图标上传"
+    }
+  ],
+  "riskNote": "",
+  "generatedAt": "2026-12-21T10:53:39.022Z"
+}

@@ -1,0 +1,36 @@
+{
+  "schema": 1,
+  "tool": "agy",
+  "version": "1.5.30",
+  "sourceUrl": "https://antigravity.google/docs/changelog/?tab=cli",
+  "sourcePublishedAt": "2026-12-12T00:00:00Z",
+  "tldr": "MCP 插件可回退内置 Python，上下文指示改百分比，shell 与浏览器权限同步收紧。",
+  "changes": [
+    {
+      "kind": "breaking",
+      "text": "**权限收紧** 命令设置或导出 `PATH`、`LD_*`、`NODE_OPTIONS` 等可劫持执行环境的变量时，前缀允许规则失效，须整条命令精确匹配"
+    },
+    {
+      "kind": "feat",
+      "text": "**Python 回退** `PATH` 无可用 Python 时，官方一方及组织托管插件的本地 MCP 服务自动改用内置 Python 运行时"
+    },
+    {
+      "kind": "change",
+      "text": "**百分比指示** `Context window` 由原始 token 数改为取整百分比，`/context` 与 statusLine 数值对齐当前自动压缩上限"
+    },
+    {
+      "kind": "change",
+      "text": "**云端配置** `AGY_ADC_AUTH` 会话默认从 Google Cloud 端点拉取实时模型目录与功能配置，服务禁用时回退内置清单"
+    },
+    {
+      "kind": "change",
+      "text": "**浏览器策略** MCP 工具调用、资源读取与跳转输出统一校验管理员站点策略，无法验证时按拒绝处理"
+    },
+    {
+      "kind": "fix",
+      "text": "**Hook 判定** `PreToolUse` 钩子退出 0 且 JSON 省略 `decision` 时不再误判为拒绝，回到默认权限检查"
+    }
+  ],
+  "riskNote": "",
+  "generatedAt": "2026-12-21T10:54:00.230Z"
+}

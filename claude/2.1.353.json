@@ -1,0 +1,36 @@
+{
+  "schema": 1,
+  "tool": "claude",
+  "version": "2.1.353",
+  "sourceUrl": "https://github.com/anthropics/claude-code/releases/tag/v2.1.353",
+  "sourcePublishedAt": "2026-12-18T20:34:55Z",
+  "tldr": "MCP 服务器技能正式可用，新增早期结果输出与全屏图像缩略图。",
+  "changes": [
+    {
+      "kind": "feat",
+      "text": "**MCP技能转正** 来自 MCP 服务器的 Skills 现已正式可用。"
+    },
+    {
+      "kind": "feat",
+      "text": "**早期结果输出** `claude -p --output-format json` 新增 `earlier_results`，包含后台任务开启新轮次时此前轮次的回答。"
+    },
+    {
+      "kind": "feat",
+      "text": "**快捷拒绝拦截** 新增 `ctrl+x d`，可拒绝被拦截的站点或命令并继续下一个提示。"
+    },
+    {
+      "kind": "feat",
+      "text": "**全屏图像缩略图** Ghostty 与 kitty 的全屏记录支持点击放大图片缩略图，可用 `CLAUDE_CODE_IMAGE_THUMBNAILS=0` 关闭。"
+    },
+    {
+      "kind": "change",
+      "text": "**模型退役提醒** 已加入 Claude Opus 4.1 的退役警告，可用 `/model` 切换。"
+    },
+    {
+      "kind": "fix",
+      "text": "**关键修复** 修复无效 `sandbox` 值在 macOS 误开沙箱、`/rewind` 覆盖文件及 `find -prune -delete` 误删文件。"
+    }
+  ],
+  "riskNote": "",
+  "generatedAt": "2026-12-21T10:53:33.806Z"
+}

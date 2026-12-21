@@ -1,0 +1,36 @@
+{
+  "schema": 1,
+  "tool": "kimi",
+  "version": "2.10.1",
+  "sourceUrl": "https://github.com/MoonshotAI/kimi-code/releases/tag/@moonshot-ai/kimi-code@2.10.1",
+  "sourcePublishedAt": "2026-12-15T14:31:15Z",
+  "tldr": "图片预算与 MCP 消息上限调整，技能可禁用，MCP 变更自动生效",
+  "changes": [
+    {
+      "kind": "breaking",
+      "text": "**图片预算调整** `[image] read_byte_budget` 仅作用于内联投递，内联默认上限由 256 KB 升至 500 KB，旧图更早退出历史"
+    },
+    {
+      "kind": "breaking",
+      "text": "**MCP 消息上限** stdio 服务器消息或未终止流超 32 MiB 即断开，可调 `[mcp] max_stdio_message_bytes` 放宽"
+    },
+    {
+      "kind": "breaking",
+      "text": "**移除调试接口** 删除未使用的 `kimi web --debug-endpoints` 及对应的 `/api/v1/debug/*` 内部端点"
+    },
+    {
+      "kind": "feat",
+      "text": "**MCP 自动生效** 会话中新增、更新、启用、禁用或移除的 MCP 服务器自动应用，无需 `/reload` 或 `/new`"
+    },
+    {
+      "kind": "feat",
+      "text": "**技能禁用配置** `config.toml` 新增 `[[skills.config]]`，按名称或 `SKILL.md` 路径设 `enabled = false` 隐藏技能"
+    },
+    {
+      "kind": "perf",
+      "text": "**后台任务日志** Bash 输出直写任务日志，CLI 退出后分离进程不再 broken-pipe 崩溃，超 16 MiB 不终止"
+    }
+  ],
+  "riskNote": "",
+  "generatedAt": "2026-12-21T10:53:51.571Z"
+}
