@@ -24,6 +24,7 @@ import {
   caution,
   createLibrary,
   ids,
+  installChannel,
   status,
   type Id,
   type Item,
@@ -65,7 +66,7 @@ function InfoModal({ item, close }: { item: Item; close: () => void }) {
         <h2>{catalog[id][0]} · 安装位置与历史</h2>
         {local && (
           <>
-            <p className="info-label">安装路径（{catalog[id][1]}）</p>
+            <p className="info-label">安装路径（{installChannel(id, local)}）</p>
             <pre className="log-block">{local.path}</pre>
           </>
         )}
@@ -499,7 +500,7 @@ function Page({
         {(local || !!r.history?.length) && (
           <div className="sheet-footnote">
             <button className="footnote-trigger" onClick={openInfo}>
-              <span>{local ? catalog[id][1] : "本机记录"}</span>
+              <span>{local ? installChannel(id, local) : "本机记录"}</span>
               <span className="sep">·</span>
               <span>安装位置与历史</span>
             </button>

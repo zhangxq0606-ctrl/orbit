@@ -21,15 +21,14 @@ pub fn acquire(dir: &Path) -> Result<File> {
 // Only a boolean leaves the process probe. Never log process arguments.
 #[cfg(windows)]
 pub fn in_use(tool: Tool, root: &Path) -> Result<bool> {
-    let script = match tool {
-        Tool::Kimi => {
-            r#"$ErrorActionPreference='Stop'; $m=Get-CimInstance Win32_Process -Filter "Name='node.exe'" | Where-Object { $_.CommandLine -and $_.CommandLine.Replace('/','\').IndexOf($env:LIBRARY_ENTRY,[StringComparison]::OrdinalIgnoreCase) -ge 0 }; if($m){exit 17};exit 0"#
-        }
-        _ => {
-            r#"$ErrorActionPreference='Stop'; $m=Get-Process -Name $env:LIBRARY_PROCESS -ErrorAction SilentlyContinue | Where-Object {$_.Path -eq $env:LIBRARY_ENTRY}; if($m){exit 17};exit 0"#
-        }
+    let package = crate::engine::package_for(tool, root);
+    let node_script = package.is_some() && matches!(tool, Tool::Kimi | Tool::Codex);
+    let script = if node_script {
+        r#"$ErrorActionPreference='Stop'; $m=Get-CimInstance Win32_Process -Filter "Name='node.exe'" | Where-Object { $_.CommandLine -and $_.CommandLine.Replace('/','\').IndexOf($env:LIBRARY_ENTRY,[StringComparison]::OrdinalIgnoreCase) -ge 0 }; if($m){exit 17};exit 0"#
+    } else {
+        r#"$ErrorActionPreference='Stop'; $m=Get-Process -Name $env:LIBRARY_PROCESS -ErrorAction SilentlyContinue | Where-Object {$_.Path -eq $env:LIBRARY_ENTRY}; if($m){exit 17};exit 0"#
     };
-    let entry = match tool.package() {
+    let entry = match package {
         Some((pkg, bin)) => root.join("node_modules").join(pkg).join(bin),
         None => root.join(format!("{}.exe", tool.name())),
     };
@@ -55,7 +54,7 @@ pub fn in_use(tool: Tool, root: &Path) -> Result<bool> {
 
 #[cfg(unix)]
 pub fn in_use(tool: Tool, root: &Path) -> Result<bool> {
-    let (entry, bin_link) = match tool.package() {
+    let (entry, bin_link) = match crate::engine::package_for(tool, root) {
         Some((pkg, bin)) => (
             root.join("lib/node_modules").join(pkg).join(bin),
             Some(root.join("bin").join(tool.name())),
@@ -64,7 +63,9 @@ pub fn in_use(tool: Tool, root: &Path) -> Result<bool> {
     };
     let mut proc = quiet(Path::new("/bin/ps"));
     proc.args(["-ax", "-o", "pid=", "-o", "command="]);
-    let exit = crate::engine::probe(&mut proc, 8).map_err(|e| format!("无法检查进程占用：{e}"))?;
+    // Real Macs easily exceed the 64 KB probe cap when many processes are running.
+    let exit = crate::engine::probe_with_limit(&mut proc, 8, 4 * 1024 * 1024)
+        .map_err(|e| format!("无法检查进程占用：{e}"))?;
     if !exit.status.success() {
         return Err("未能核对进程占用，已停止更新".into());
     }
@@ -104,15 +105,15 @@ fn matches_unix_ps(ps_out: &str, self_pid: u32, tool: Tool, needles: &[String]) 
         if cmd.is_empty() {
             continue;
         }
-        let matched = match tool {
-            Tool::Kimi => needles.iter().any(|n| !n.is_empty() && cmd.contains(n.as_str())),
-            _ => {
-                let first = cmd.split_whitespace().next().unwrap_or("");
-                needles
-                    .iter()
-                    .any(|n| !n.is_empty() && (first == n.as_str() || cmd.contains(n.as_str())))
-            }
-        };
+        let first = cmd.split_whitespace().next().unwrap_or("");
+        let script_runtime = matches!(
+            Path::new(first).file_name().and_then(|s| s.to_str()),
+            Some("node" | "node.exe" | "bun" | "deno")
+        );
+        let matched = needles.iter().any(|n| {
+            !n.is_empty()
+                && (first == n.as_str() || (script_runtime && cmd.contains(n.as_str())))
+        });
         if matched {
             return true;
         }
@@ -138,6 +139,26 @@ fn matches_unix_ps_filters_self_and_detects_target() {
     let claude_needles = vec!["/Users/dev/.local/bin/claude".into()];
     assert!(matches_unix_ps(sample, 999, Tool::Claude, &claude_needles));
     assert!(!matches_unix_ps(sample, 999, Tool::Codex, &["/opt/homebrew/bin/codex".into()]));
+}
+
+#[test]
+fn matches_unix_ps_requires_executable_or_script_runtime() {
+    let sample = "  303 /bin/zsh -c stat /opt/homebrew/bin/agy\n  404 /opt/homebrew/bin/node /Users/dev/.nvm/versions/node/v24/bin/codex --version\n";
+    assert!(!matches_unix_ps(
+        sample,
+        999,
+        Tool::Agy,
+        &["/opt/homebrew/bin/agy".into()]
+    ));
+    assert!(matches_unix_ps(
+        sample,
+        999,
+        Tool::Codex,
+        &[
+            "/Users/dev/.nvm/versions/node/v24/lib/node_modules/@openai/codex/bin/codex.js".into(),
+            "/Users/dev/.nvm/versions/node/v24/bin/codex".into(),
+        ]
+    ));
 }
 
 #[test]

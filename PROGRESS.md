@@ -12,12 +12,16 @@ last_verified: 2026-12-21
 ## 下一步
 
 1. **推送远端并跑通云端双端 CI 与线上摘要**：提交本轮改动并获准 `push` 后，核验 `ci.yml`（Web + Windows + macOS 26 三路全绿），并手动触发修复后的 `generate-summaries.yml`（启用 `force`）重刷五款线上中文摘要。
-2. **MacBook Pro M1 真机实测与出包**：在 M1 Mac 拉取最新 `main`，跑通离线单测与 `npm run tauri -- build` 产出 `.dmg`，实测五款 CLI 在 macOS 下的路径探测、系统代理与更新流程。
+2. **MacBook Pro M1 真机实测收尾**：已完成 M1 离线单测与 `npm run tauri -- build` 出包、访达最小 PATH 启动、识别/代理/摘要/上下文读写；已补 Codex 的 Windows npm 与 macOS Homebrew 应用内升级、Antigravity 的 Homebrew 应用内升级、Claude 的 Homebrew/WinGet、OpenCode/Kimi 官方脚本与 Homebrew 渠道，待真机与 Windows 侧验证各渠道实际升级。
 3. **合并 `feat/website` 并接通官网双端分发**：等官网分支收口后迁入 `main`，接上双端下载按钮、未签名放行指引、Cloudflare Pages 同域 `/dl/*` 转发与版本号联动脚本，部署至 `orbit.captainxq.me`。
 4. **内测发版收口**：「银河」页暂缓不插队；跑通公开仓安全体检并确定公开仓库名后，打 `v0.1.0` 标签由 `release.yml` 生成带 `SHA256SUMS.txt` 的双端内测 Release 草稿，抽检无误后发布宣发。
 5. **待外部条件就绪后验证**：三款原生 CLI 本机当前均已是最新（Codex 0.179.0、Claude Code 2.1.353、Antigravity 1.6.1），待发新版后实测真实升级与脱敏记录。
 
 ## 最近完成
+
+- 2026-12-21 完成双端多渠道更新优化：Codex 补 Windows npm 渠道、macOS Homebrew 应用内升级与 npm 阶段反馈/超时重试；Antigravity 接 Homebrew 应用内升级；Claude 补 Homebrew（stable/latest 渠道对齐）与 WinGet；OpenCode、Kimi 补官方脚本与 Homebrew 渠道并修正原生进程占用匹配，安装位置按实际渠道显示。离线单测与 arm64 打包通过，隔离 HOME 下 OpenCode/Kimi 脚本渠道更新与版本复核通过；Windows 侧（Codex npm、Claude WinGet、Kimi 脚本）与真实 Homebrew 升级待船长实测。
+
+- 2026-12-21 完成 M1 真机出包与首轮验收修复：产出 arm64 `Orbit.app`（15.30 MiB）与 `Orbit_0.1.0_aarch64.dmg`（6.43 MiB），离线单测全过；修复真实 Mac 进程列表超过 64 KB 导致占用检查失败、进程匹配误判，补齐 Codex npm 全局安装渠道与 Antigravity Homebrew cask 入口识别（更新时提示 `brew upgrade`）。访达最小 PATH 启动下三款已装 CLI 识别、版本、系统代理、中文摘要与隔离 HOME 上下文读写验证通过，真实自动升级待隔离环境补测，视觉/动效/银河页与官网目录未动。
 
 - 2026-12-21 完成 macOS Apple Silicon 跨平台代码准备与双端 CI/发版工作流前置：实现 Unix 进程组控制（`job.rs`）、macOS 系统代理读取（`scutil --proxy`）、`ps` 占用检测、macOS GUI 搜索路径与五款 CLI/Antigravity `darwin_arm64` 清单适配、`/usr/bin/open` 浏览器打开，新增 `tauri.macos.conf.json`、`ci.yml` 与 `release.yml`（双端 `.exe`/`.dmg` + `SHA256SUMS.txt` 草稿），并修复 `generate-summaries.yml` 的 `secrets` 条件语法缺陷。本机 3 份 YAML 校验、65 项离线单测与 Windows 正式包回归全通过；macOS 真机编译与 CLI 路径实测待切至 M1 Mac 验证。
 

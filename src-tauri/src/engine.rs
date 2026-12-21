@@ -113,6 +113,29 @@ impl Tool {
         }
     }
 }
+// Codex 与 macOS 上的 OpenCode / Kimi 既可能是 npm 全局安装，也可能是原生/脚本/Homebrew 安装；
+// 仅当根目录确实具备 npm 前缀布局时按 npm 渠道管理，其余保持原生逻辑。
+pub(crate) fn package_for(tool: Tool, root: &Path) -> Option<(&'static str, &'static str)> {
+    if let Some((pkg, bin)) = tool.package() {
+        let has_npm_layout = if cfg!(target_os = "macos") {
+            root.join("lib/node_modules").is_dir()
+        } else {
+            root.join("node_modules").is_dir()
+        };
+        return if has_npm_layout { Some((pkg, bin)) } else { None };
+    }
+    if tool == Codex {
+        let npm_entry = if cfg!(target_os = "macos") {
+            root.join("lib/node_modules/@openai/codex/bin/codex.js")
+        } else {
+            root.join("node_modules/@openai/codex/bin/codex.js")
+        };
+        if npm_entry.is_file() {
+            return Some(("@openai/codex", "bin/codex.js"));
+        }
+    }
+    None
+}
 #[derive(Deserialize)]
 struct Package {
     name: String,
@@ -127,6 +150,7 @@ pub struct Release {
 pub struct Local {
     pub version: String,
     pub path: String,
+    pub channel: &'static str,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub conflict: Option<String>,
 }
@@ -182,7 +206,25 @@ fn request(net: &Network, url: &str) -> Result<impl Read> {
 pub(crate) fn get<T: serde::de::DeserializeOwned>(net: &Network, url: &str) -> Result<T> {
     serde_json::from_reader(response(net, url)?).map_err(|_| "官方响应格式异常".into())
 }
+#[cfg(target_os = "macos")]
+fn claude_channel_for_real(real: &Path) -> Option<&'static str> {
+    let token = real.to_str()?.split("/Caskroom/").nth(1)?.split('/').next()?;
+    match token {
+        "claude-code@latest" => Some("latest"),
+        "claude-code" => Some("stable"),
+        _ => None,
+    }
+}
+#[cfg(target_os = "macos")]
+fn claude_homebrew_channel() -> Option<&'static str> {
+    let (root, _) = scan_entries(Claude).ok()?;
+    claude_channel_for_real(&root.join("claude").canonicalize().ok()?)
+}
 fn claude_channel() -> Result<&'static str> {
+    #[cfg(target_os = "macos")]
+    if let Some(channel) = claude_homebrew_channel() {
+        return Ok(channel);
+    }
     let p = user_home()?.join(".claude/settings.json");
     if !p.exists() {
         return Ok("latest");
@@ -330,14 +372,25 @@ fn scan_entries(t: Tool) -> Result<(PathBuf, Vec<PathBuf>)> {
     if !cfg!(all(windows, target_arch = "x86_64")) {
         return Err("当前仅验证 Windows x64".into());
     }
-    let root = match t {
-        Codex => home("LOCALAPPDATA")?.join("Programs/OpenAI/Codex/bin"),
-        Agy => home("LOCALAPPDATA")?.join("agy/bin"),
-        Claude => home("USERPROFILE")?.join(".local/bin"),
-        _ => home("APPDATA")?.join("npm"),
+    let native_root = match t {
+        Codex => Some(home("LOCALAPPDATA")?.join("Programs/OpenAI/Codex/bin")),
+        Agy => Some(home("LOCALAPPDATA")?.join("agy/bin")),
+        Claude => Some(home("USERPROFILE")?.join(".local/bin")),
+        Kimi => Some(home("USERPROFILE")?.join(".kimi-code/bin")),
+        _ => None,
     };
-    let mut found = false;
-    let mut conflicts = Vec::new();
+    let npm_root = if t.package().is_some() || t == Codex {
+        Some(home("APPDATA")?.join("npm"))
+    } else {
+        None
+    };
+    let winget_links = home("LOCALAPPDATA")?.join("Microsoft/WinGet/Links");
+    let winget_links_canon = winget_links.canonicalize().ok();
+    let native_canon = native_root.as_ref().and_then(|p| p.canonicalize().ok());
+    let npm_canon = npm_root.as_ref().and_then(|p| p.canonicalize().ok());
+    let mut chosen_root: Option<PathBuf> = None;
+    let mut chosen_canon: Option<PathBuf> = None;
+    let mut conflicts: Vec<PathBuf> = Vec::new();
     let names = if t == Opencode {
         vec!["opencode", "opencode2"]
     } else {
@@ -350,28 +403,58 @@ fn scan_entries(t: Tool) -> Result<(PathBuf, Vec<PathBuf>)> {
         {
             continue;
         }
+        let d_canon = d.canonicalize().ok();
         for n in &names {
             for ext in ["exe", "cmd", "ps1", "bat", "com"] {
                 let candidate = d.join(format!("{n}.{ext}"));
-                if candidate.is_file() {
-                    if d.canonicalize().ok() != root.canonicalize().ok()
-                        || !(if t.package().is_some() {
-                            matches!(ext, "cmd" | "ps1")
-                        } else {
-                            ext == "exe"
-                        })
+                if !candidate.is_file() {
+                    continue;
+                }
+                let mut matched_root: Option<PathBuf> = None;
+                if (t.package().is_some() || t == Codex)
+                    && matches!(ext, "cmd" | "ps1")
+                    && d_canon.is_some()
+                    && d_canon == npm_canon
+                {
+                    matched_root = npm_root.clone();
+                }
+                if matched_root.is_none()
+                    && t == Claude
+                    && ext == "exe"
+                    && d_canon.is_some()
+                    && d_canon == winget_links_canon
+                    && matches!(
+                        windows_winget_claude_entry(&winget_links),
+                        Ok(Some(_))
+                    )
+                {
+                    matched_root = Some(winget_links.clone());
+                }
+                if matched_root.is_none()
+                    && native_root.is_some()
+                    && ext == "exe"
+                    && d_canon.is_some()
+                    && d_canon == native_canon
+                {
+                    matched_root = native_root.clone();
+                }
+                if let Some(root) = matched_root {
+                    let canon = root.canonicalize().ok().unwrap_or_else(|| root.clone());
+                    if chosen_root.is_none() {
+                        chosen_root = Some(root);
+                        chosen_canon = Some(canon);
+                    } else if chosen_canon.as_ref() != Some(&canon)
+                        && !conflicts.contains(&candidate)
                     {
-                        if !conflicts.contains(&candidate) {
-                            conflicts.push(candidate);
-                        }
-                    } else {
-                        found = true;
+                        conflicts.push(candidate);
                     }
+                } else if !conflicts.contains(&candidate) {
+                    conflicts.push(candidate);
                 }
             }
         }
     }
-    if !found {
+    let Some(root) = chosen_root else {
         if let Some(first) = conflicts.first() {
             return Err(format!(
                 "未在支持目录找到安装，另检测到其他入口：{}",
@@ -379,7 +462,7 @@ fn scan_entries(t: Tool) -> Result<(PathBuf, Vec<PathBuf>)> {
             ));
         }
         return Err("未检测到支持的安装".into());
-    }
+    };
     Ok((root, conflicts))
 }
 
@@ -398,6 +481,8 @@ fn macos_search_dirs() -> Vec<PathBuf> {
     }
     if let Ok(h) = user_home() {
         push_unique(h.join(".local/bin"));
+        push_unique(h.join(".opencode/bin"));
+        push_unique(h.join(".kimi-code/bin"));
         push_unique(h.join(".antigravity/antigravity/bin"));
         push_unique(h.join(".npm-global/bin"));
         push_unique(h.join(".volta/bin"));
@@ -458,14 +543,34 @@ fn macos_npm_prefix_for(candidate: &Path, pkg: &str, bin: &str) -> Option<PathBu
 fn macos_supported_native_dirs(t: Tool) -> Result<Vec<PathBuf>> {
     let h = user_home()?;
     Ok(match t {
-        Claude => vec![h.join(".local/bin")],
-        Agy => vec![h.join(".local/bin"), h.join(".antigravity/antigravity/bin")],
+        Claude => vec![
+            h.join(".local/bin"),
+            PathBuf::from("/opt/homebrew/bin"),
+            PathBuf::from("/usr/local/bin"),
+        ],
+        Agy => vec![
+            h.join(".local/bin"),
+            h.join(".antigravity/antigravity/bin"),
+            PathBuf::from("/opt/homebrew/bin"),
+            PathBuf::from("/usr/local/bin"),
+        ],
         Codex => vec![
             PathBuf::from("/opt/homebrew/bin"),
             PathBuf::from("/usr/local/bin"),
             h.join(".local/bin"),
         ],
-        _ => Vec::new(),
+        Opencode => vec![
+            h.join(".opencode/bin"),
+            h.join(".local/bin"),
+            PathBuf::from("/opt/homebrew/bin"),
+            PathBuf::from("/usr/local/bin"),
+        ],
+        Kimi => vec![
+            h.join(".kimi-code/bin"),
+            h.join(".local/bin"),
+            PathBuf::from("/opt/homebrew/bin"),
+            PathBuf::from("/usr/local/bin"),
+        ],
     })
 }
 
@@ -476,14 +581,10 @@ fn scan_entries(t: Tool) -> Result<(PathBuf, Vec<PathBuf>)> {
     } else {
         vec![t.name()]
     };
-    let supported_native = if t.package().is_none() {
-        macos_supported_native_dirs(t)?
-            .into_iter()
-            .filter_map(|p| p.canonicalize().ok().or(Some(p)))
-            .collect::<Vec<_>>()
-    } else {
-        Vec::new()
-    };
+    let supported_native = macos_supported_native_dirs(t)?
+        .into_iter()
+        .filter_map(|p| p.canonicalize().ok().or(Some(p)))
+        .collect::<Vec<_>>();
 
     let mut chosen_root: Option<PathBuf> = None;
     let mut chosen_canon: Option<PathBuf> = None;
@@ -495,7 +596,12 @@ fn scan_entries(t: Tool) -> Result<(PathBuf, Vec<PathBuf>)> {
             if !is_executable_file(&candidate) {
                 continue;
             }
-            if let Some((pkg, bin)) = t.package() {
+            let npm_spec = t.package().or(if t == Codex {
+                Some(("@openai/codex", "bin/codex.js"))
+            } else {
+                None
+            });
+            if let Some((pkg, bin)) = npm_spec {
                 if let Some(prefix) = macos_npm_prefix_for(&candidate, pkg, bin) {
                     let prefix_canon = prefix.canonicalize().ok().unwrap_or_else(|| prefix.clone());
                     if chosen_root.is_none() {
@@ -506,20 +612,19 @@ fn scan_entries(t: Tool) -> Result<(PathBuf, Vec<PathBuf>)> {
                     {
                         conflicts.push(candidate);
                     }
-                } else if !conflicts.contains(&candidate) {
-                    conflicts.push(candidate);
+                    continue;
                 }
-            } else {
-                let d_canon = d.canonicalize().ok().unwrap_or_else(|| d.clone());
-                let is_supported = supported_native.iter().any(|s| s == &d_canon);
-                if is_supported && chosen_root.is_none() {
-                    chosen_root = Some(d.clone());
-                    chosen_canon = Some(d_canon);
-                } else if chosen_canon.as_ref() != Some(&d_canon)
-                    && !conflicts.contains(&candidate)
-                {
-                    conflicts.push(candidate);
-                }
+            }
+            // 不匹配 npm 前缀布局时按原生入口判断（脚本安装、Homebrew、独立二进制）。
+            let d_canon = d.canonicalize().ok().unwrap_or_else(|| d.clone());
+            let is_supported = supported_native.iter().any(|s| s == &d_canon);
+            if is_supported && chosen_root.is_none() {
+                chosen_root = Some(d.clone());
+                chosen_canon = Some(d_canon);
+            } else if chosen_canon.as_ref() != Some(&d_canon)
+                && !conflicts.contains(&candidate)
+            {
+                conflicts.push(candidate);
             }
         }
     }
@@ -589,9 +694,59 @@ fn node_dir() -> Result<PathBuf> {
     Ok(home("ProgramFiles")?.join("nodejs"))
 }
 
+// WinGet 的 portable 包通过 Links\claude.exe 指向 WinGet\Packages\Anthropic.ClaudeCode_*。
+#[cfg(windows)]
+fn windows_winget_claude_entry(root: &Path) -> Result<Option<PathBuf>> {
+    let exe = root.join("claude.exe");
+    if !exe.is_file() {
+        return Ok(None);
+    }
+    let real = exe.canonicalize().map_err(|_| "无法定位文件")?;
+    let local = home("LOCALAPPDATA")?;
+    let local_c = local.canonicalize().unwrap_or(local);
+    let prefix = format!(
+        "{}\\microsoft\\winget\\packages\\anthropic.claudecode_",
+        local_c
+            .to_string_lossy()
+            .trim_end_matches('\\')
+            .to_lowercase()
+    );
+    Ok(if real.to_string_lossy().to_lowercase().starts_with(&prefix) {
+        Some(exe)
+    } else {
+        None
+    })
+}
+
+#[cfg(windows)]
+fn windows_winget_exe() -> Result<PathBuf> {
+    if let Ok(local) = home("LOCALAPPDATA") {
+        let alias = local.join("Microsoft/WindowsApps/winget.exe");
+        if alias.is_file() {
+            return Ok(alias);
+        }
+    }
+    if let Some(raw) = env::var_os("PATH") {
+        for d in env::split_paths(&raw) {
+            let p = d.join("winget.exe");
+            if p.is_file() {
+                return Ok(p);
+            }
+        }
+    }
+    Err("未找到 WinGet，请在终端运行 winget upgrade Anthropic.ClaudeCode 更新".into())
+}
+
 #[cfg(windows)]
 pub fn inspect(tool: Tool, root: &Path) -> Result<Local> {
-    let (exe, mut command, expected) = if let Some((pkg, bin)) = tool.package() {
+    let package = package_for(tool, root);
+    let winget = if tool == Claude && package.is_none() {
+        windows_winget_claude_entry(root)?
+    } else {
+        None
+    };
+    let is_winget = winget.is_some();
+    let (exe, mut command, expected) = if let Some((pkg, bin)) = package {
         let base = format!("node_modules/{pkg}");
         let rel = format!("{base}/{bin}");
         let mut names = vec![tool.name()];
@@ -620,7 +775,7 @@ pub fn inspect(tool: Tool, root: &Path) -> Result<Local> {
             return Err("仅支持对应官方 npm 包，OpenCode 需为 2.x".into());
         }
         let exe = check_path(root, &rel)?;
-        let command = if tool == Kimi {
+        let command = if tool == Kimi || pkg == "@openai/codex" {
             let mut c = quiet(&check_path(&node_dir()?, "node.exe")?);
             c.arg(&exe);
             c
@@ -628,6 +783,8 @@ pub fn inspect(tool: Tool, root: &Path) -> Result<Local> {
             quiet(&exe)
         };
         (exe, command, Some(p.version))
+    } else if let Some(exe) = winget {
+        (exe.clone(), quiet(&exe), None)
     } else {
         let exe = check_path(root, &format!("{}.exe", tool.name()))?;
         (exe.clone(), quiet(&exe), None)
@@ -645,9 +802,17 @@ pub fn inspect(tool: Tool, root: &Path) -> Result<Local> {
     if !out.status.success() || expected.is_some_and(|s| s != version) {
         return Err("程序与安装记录版本不一致，请检查安装".into());
     }
+    let channel = if package.is_some() {
+        "npm"
+    } else if is_winget {
+        "winget"
+    } else {
+        "native"
+    };
     Ok(Local {
         version,
         path: exe.to_string_lossy().into_owned(),
+        channel,
         conflict: None,
     })
 }
@@ -701,11 +866,60 @@ fn macos_trusted_native_target(real: &Path) -> bool {
 }
 
 #[cfg(target_os = "macos")]
+fn macos_homebrew_managed(real: &Path) -> bool {
+    real.starts_with("/opt/homebrew/Caskroom/")
+        || real.starts_with("/opt/homebrew/Cellar/")
+        || real.starts_with("/usr/local/Caskroom/")
+        || real.starts_with("/usr/local/Cellar/")
+}
+
+#[cfg(target_os = "macos")]
+fn macos_brew(real: &Path) -> PathBuf {
+    let prefix = if real.starts_with("/opt/homebrew/") {
+        "/opt/homebrew"
+    } else {
+        "/usr/local"
+    };
+    PathBuf::from(prefix).join("bin/brew")
+}
+
+#[cfg(target_os = "macos")]
+fn macos_homebrew_cask(tool: Tool, real: &Path) -> Option<&'static str> {
+    let token = real.to_str()?.split("/Caskroom/").nth(1)?.split('/').next()?;
+    match (tool, token) {
+        (Codex, "codex") => Some("codex"),
+        (Agy, "antigravity-cli") => Some("antigravity-cli"),
+        (Claude, "claude-code") => Some("claude-code"),
+        (Claude, "claude-code@latest") => Some("claude-code@latest"),
+        _ => None,
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn macos_homebrew_formula(tool: Tool, real: &Path) -> Option<&'static str> {
+    let token = real.to_str()?.split("/Cellar/").nth(1)?.split('/').next()?;
+    match (tool, token) {
+        (Opencode, "opencode-v2") => Some("anomalyco/tap/opencode-v2"),
+        (Opencode, "opencode") => Some("opencode"),
+        (Kimi, "kimi-code") => Some("kimi-code"),
+        _ => None,
+    }
+}
+
+fn native_update_args(tool: Tool) -> &'static [&'static str] {
+    match tool {
+        Opencode => &["upgrade"],
+        Kimi => &["upgrade", "--yes"],
+        _ => &["update"],
+    }
+}
+
+#[cfg(target_os = "macos")]
 pub fn inspect(tool: Tool, root: &Path) -> Result<Local> {
     if !root.is_absolute() || !root.is_dir() {
         return Err("安装目录不可用".into());
     }
-    let (exe, mut command, expected) = if let Some((pkg, bin)) = tool.package() {
+    let (exe, mut command, expected) = if let Some((pkg, bin)) = package_for(tool, root) {
         let base = format!("lib/node_modules/{pkg}");
         let pkg_json = root.join(&base).join("package.json");
         if !pkg_json.is_file() {
@@ -740,7 +954,7 @@ pub fn inspect(tool: Tool, root: &Path) -> Result<Local> {
         if !matched_any {
             return Err("安装入口缺失".into());
         }
-        let command = if tool == Kimi {
+        let command = if tool == Kimi || pkg == "@openai/codex" {
             let (node, _) = macos_node_and_npm(root)?;
             let mut c = quiet(&node);
             c.arg(&target);
@@ -774,15 +988,25 @@ pub fn inspect(tool: Tool, root: &Path) -> Result<Local> {
     if !out.status.success() || expected.is_some_and(|s| s != version) {
         return Err("程序与安装记录版本不一致，请检查安装".into());
     }
+    let channel = if package_for(tool, root).is_some() {
+        "npm"
+    } else {
+        let real = root.join(tool.name()).canonicalize().ok();
+        match real.as_deref() {
+            Some(p) if macos_homebrew_managed(p) => "homebrew",
+            _ => "native",
+        }
+    };
     Ok(Local {
         version,
         path: exe.to_string_lossy().into_owned(),
+        channel,
         conflict: None,
     })
 }
 
 #[cfg(not(any(windows, target_os = "macos")))]
-pub fn inspect(_: Tool, _: &Path) -> Result<Local> {
+pub fn inspect(_: Tool, _: Path) -> Result<Local> {
     Err("当前仅支持 Windows x64 与 macOS".into())
 }
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1052,8 +1276,32 @@ pub(crate) struct StreamResult {
 const UPDATE_LIMIT: Duration = Duration::from_secs(15 * 60);
 const STOP_LIMIT: Duration = Duration::from_secs(4);
 
+const PROBE_OUTPUT_LIMIT: usize = 64 * 1024;
+
 pub(crate) fn probe(cmd: &mut Command, seconds: u64) -> Result<StreamResult> {
-    run_process(cmd, None, Duration::from_secs(seconds), false, &|_| {})
+    run_process(
+        cmd,
+        None,
+        Duration::from_secs(seconds),
+        false,
+        &|_| {},
+        PROBE_OUTPUT_LIMIT,
+    )
+}
+
+pub(crate) fn probe_with_limit(
+    cmd: &mut Command,
+    seconds: u64,
+    output_limit: usize,
+) -> Result<StreamResult> {
+    run_process(
+        cmd,
+        None,
+        Duration::from_secs(seconds),
+        false,
+        &|_| {},
+        output_limit,
+    )
 }
 
 fn run_process(
@@ -1062,6 +1310,7 @@ fn run_process(
     timeout: Duration,
     stream: bool,
     stage: &impl Fn(&str),
+    output_limit: usize,
 ) -> Result<StreamResult> {
     if task.is_some_and(Task::requested) {
         return Err("已中止，未启动命令".into());
@@ -1089,11 +1338,11 @@ fn run_process(
             } else {
                 let mut bytes = Vec::new();
                 pipe.by_ref()
-                    .take(65537)
+                    .take(output_limit as u64 + 1)
                     .read_to_end(&mut bytes)
                     .map_err(|_| "无法读取检查结果")
                     .and_then(|_| {
-                        if bytes.len() > 65536 {
+                        if bytes.len() > output_limit {
                             Err("检查输出过长")
                         } else {
                             Ok(bytes)
@@ -1211,8 +1460,7 @@ fn npm(
     stage: &impl Fn(&str),
 ) -> std::result::Result<(String, bool), (String, String, bool)> {
     stable(target).map_err(|e| (e, String::new(), false))?;
-    let (pkg, _) = tool
-        .package()
+    let (pkg, _) = package_for(tool, root)
         .ok_or_else(|| ("渠道不匹配".to_string(), String::new(), false))?;
     let scope = format!("{}:registry", pkg.split('/').next().unwrap());
     let (node, js) = resolve_node_and_npm(root).map_err(|e| (e, String::new(), false))?;
@@ -1229,6 +1477,7 @@ fn npm(
         Duration::from_secs(12),
         false,
         stage,
+        PROBE_OUTPUT_LIMIT,
     )
     .map_err(|e| (format!("npm 源检查失败：{e}"), String::new(), false))?;
     if config.cancelled || task.requested() {
@@ -1260,16 +1509,27 @@ fn npm(
             "--no-audit",
             "--no-fund",
             "--prefer-online",
-            "--fetch-retries=1",
-            "--fetch-timeout=60000",
+            "--loglevel=http",
+            "--fetch-retries=2",
+            "--fetch-timeout=120000",
             "--include=optional",
         ]);
     if reg_policy == RegistryPolicy::PublicMirror {
         cmd.arg("--registry=https://registry.npmjs.org/");
     }
     cmd.arg(format!("{pkg}@{target}"));
-    let res = run_process(&mut cmd, Some(task), UPDATE_LIMIT, true, stage)
-        .map_err(|e| (format!("npm 更新失败：{e}"), String::new(), false))?;
+    stage(&format!(
+        "info:正在通过 npm 安装 {pkg}@{target}（大型安装包下载可能较慢，可继续等待）"
+    ));
+    let res = run_process(
+        &mut cmd,
+        Some(task),
+        UPDATE_LIMIT,
+        true,
+        stage,
+        PROBE_OUTPUT_LIMIT,
+    )
+    .map_err(|e| (format!("npm 更新失败：{e}"), String::new(), false))?;
     let raw = if res.err.trim().is_empty() {
         res.out
     } else {
@@ -1328,16 +1588,38 @@ pub fn upgrade(
         return Err("检测到此安装正在运行。请保存工作并退出对应 CLI 后重试。".into());
     }
     check_cancel()?;
-    let (result, raw_output, cancelled) = if tool.package().is_some() {
+    let (result, raw_output, cancelled) = if package_for(tool, root).is_some() {
         match npm(task, tool, root, target, net, &stage) {
             Ok((raw, c)) => (Ok(()), raw, c),
             Err((msg, raw, c)) => (Err(msg), raw, c),
         }
     } else {
+        let update_args = native_update_args(tool);
         #[cfg(windows)]
-        let mut command = quiet(&check_path(root, &format!("{}.exe", tool.name()))?);
+        let (mut command, extra_args): (Command, &'static [&'static str]) = {
+            if tool == Claude && windows_winget_claude_entry(root)?.is_some() {
+                let winget = windows_winget_exe()?;
+                let mut c = quiet(&winget);
+                c.args([
+                    "upgrade",
+                    "--id",
+                    "Anthropic.ClaudeCode",
+                    "--exact",
+                    "--silent",
+                    "--accept-package-agreements",
+                    "--accept-source-agreements",
+                    "--disable-interactivity",
+                ]);
+                (c, &[])
+            } else {
+                (
+                    quiet(&check_path(root, &format!("{}.exe", tool.name()))?),
+                    update_args,
+                )
+            }
+        };
         #[cfg(target_os = "macos")]
-        let mut command = {
+        let (mut command, extra_args): (Command, &'static [&'static str]) = {
             let exe = root.join(tool.name());
             if !is_executable_file(&exe) {
                 return Err("安装文件缺失或不可执行，已停止操作".into());
@@ -1346,26 +1628,54 @@ pub fn upgrade(
             if !macos_trusted_native_target(&real) {
                 return Err("安装路径已重定向至不受信任目录，已停止操作".into());
             }
-            if tool == Codex
-                && (real.starts_with("/opt/homebrew/Caskroom/")
-                    || real.starts_with("/opt/homebrew/Cellar/")
-                    || real.starts_with("/usr/local/Caskroom/")
-                    || real.starts_with("/usr/local/Cellar/"))
-            {
-                return Err(
-                    "检测到 Codex 由 Homebrew 管理，请在终端运行 brew upgrade --cask codex 更新"
-                        .into(),
-                );
+            if macos_homebrew_managed(&real) {
+                if let Some(cask) = macos_homebrew_cask(tool, &real) {
+                    let brew = macos_brew(&real);
+                    if !is_executable_file(&brew) {
+                        return Err(format!(
+                            "未找到 Homebrew，请在终端运行 brew upgrade --cask {cask} 更新"
+                        ));
+                    }
+                    let mut c = quiet(&brew);
+                    c.args(["upgrade", "--cask", cask]);
+                    c.env("PATH", macos_path_env());
+                    (c, &[])
+                } else if let Some(formula) = macos_homebrew_formula(tool, &real) {
+                    let brew = macos_brew(&real);
+                    if !is_executable_file(&brew) {
+                        return Err(format!(
+                            "未找到 Homebrew，请在终端运行 brew upgrade {formula} 更新"
+                        ));
+                    }
+                    let mut c = quiet(&brew);
+                    c.args(["upgrade", formula]);
+                    c.env("PATH", macos_path_env());
+                    (c, &[])
+                } else {
+                    return Err(
+                        "检测到该工具由 Homebrew 管理，请在终端运行 brew upgrade 更新".into(),
+                    );
+                }
+            } else {
+                let mut c = quiet(&exe);
+                c.env("PATH", macos_path_env());
+                (c, update_args)
             }
-            let mut c = quiet(&exe);
-            c.env("PATH", macos_path_env());
-            c
         };
         #[cfg(not(any(windows, target_os = "macos")))]
-        let mut command: Command = return Err("当前仅支持 Windows x64 与 macOS".into());
+        let (mut command, extra_args): (Command, &'static [&'static str]) =
+            return Err("当前仅支持 Windows x64 与 macOS".into());
         net.apply(&mut command);
-        command.arg("update").current_dir(root);
-        match run_process(&mut command, Some(task), UPDATE_LIMIT, true, &stage) {
+        command.args(extra_args);
+        command.current_dir(root);
+        match run_process(
+            &mut command,
+            Some(task),
+            UPDATE_LIMIT,
+            true,
+            &stage,
+            PROBE_OUTPUT_LIMIT,
+        ) {
             Ok(res) => {
                 let raw = if res.err.trim().is_empty() {
                     res.out
@@ -1510,8 +1820,15 @@ mod tests {
             std::thread::sleep(Duration::from_millis(800));
             assert!(cancel_active("test-1").unwrap());
         });
-        let result =
-            run_process(&mut cmd, Some(&task), Duration::from_secs(6), true, &|_| {}).unwrap();
+        let result = run_process(
+            &mut cmd,
+            Some(&task),
+            Duration::from_secs(6),
+            true,
+            &|_| {},
+            PROBE_OUTPUT_LIMIT,
+        )
+        .unwrap();
         signal.join().unwrap();
         assert!(
             result.cancelled && result.out.contains("ready"),
@@ -1559,6 +1876,7 @@ mod tests {
                 Duration::from_secs(1),
                 false,
                 &|_| {},
+                PROBE_OUTPUT_LIMIT,
             );
             signal.join().unwrap();
             if cancel {
@@ -1609,10 +1927,87 @@ mod tests {
     }
 
     #[test]
+    #[cfg(target_os = "macos")]
+    fn macos_homebrew_channel_helpers() {
+        assert!(macos_homebrew_managed(Path::new(
+            "/opt/homebrew/Caskroom/codex/0.179.0/bin/codex"
+        )));
+        assert!(macos_homebrew_managed(Path::new(
+            "/usr/local/Cellar/codex/0.179.0/bin/codex"
+        )));
+        assert!(!macos_homebrew_managed(Path::new(
+            "/opt/homebrew/bin/codex"
+        )));
+        assert_eq!(
+            macos_homebrew_cask(Codex, Path::new("/opt/homebrew/Caskroom/codex/0.179.0/bin/codex")),
+            Some("codex")
+        );
+        assert_eq!(
+            macos_homebrew_cask(
+                Agy,
+                Path::new("/opt/homebrew/Caskroom/antigravity-cli/1.5.18/antigravity")
+            ),
+            Some("antigravity-cli")
+        );
+        assert_eq!(
+            macos_homebrew_cask(
+                Claude,
+                Path::new("/opt/homebrew/Caskroom/claude-code/2.1.352/bin/claude")
+            ),
+            Some("claude-code")
+        );
+        assert_eq!(
+            macos_homebrew_cask(
+                Claude,
+                Path::new("/opt/homebrew/Caskroom/claude-code@latest/2.1.353/bin/claude")
+            ),
+            Some("claude-code@latest")
+        );
+        assert_eq!(
+            macos_homebrew_formula(
+                Opencode,
+                Path::new("/opt/homebrew/Cellar/opencode-v2/2.6.6/bin/opencode")
+            ),
+            Some("anomalyco/tap/opencode-v2")
+        );
+        assert_eq!(
+            macos_homebrew_formula(
+                Kimi,
+                Path::new("/usr/local/Cellar/kimi-code/2.10.1/bin/kimi")
+            ),
+            Some("kimi-code")
+        );
+        assert_eq!(
+            macos_brew(Path::new("/opt/homebrew/Caskroom/codex/0.1/bin/codex")),
+            PathBuf::from("/opt/homebrew/bin/brew")
+        );
+        assert_eq!(
+            macos_brew(Path::new("/usr/local/Caskroom/codex/0.1/bin/codex")),
+            PathBuf::from("/usr/local/bin/brew")
+        );
+        assert_eq!(
+            claude_channel_for_real(Path::new(
+                "/opt/homebrew/Caskroom/claude-code/2.1.352/bin/claude"
+            )),
+            Some("stable")
+        );
+        assert_eq!(
+            claude_channel_for_real(Path::new(
+                "/opt/homebrew/Caskroom/claude-code@latest/2.1.353/bin/claude"
+            )),
+            Some("latest")
+        );
+        assert_eq!(
+            claude_channel_for_real(Path::new("/Users/mac/.local/bin/claude")),
+            None
+        );
+    }
+    #[test]
     fn exit_zero_is_insufficient() {
         let local = || Local {
             version: "2.6.5".into(),
             path: "test".into(),
+            channel: "native",
             conflict: None,
         };
         assert!(verify(Ok(()), local(), "2.6.6").is_err());

@@ -16,7 +16,12 @@ export const catalog = {
 };
 export type Id = keyof typeof catalog;
 export const ids = Object.keys(catalog) as Id[];
-type Local = { version: string; path: string; conflict?: string };
+type Local = {
+  version: string;
+  path: string;
+  channel?: "npm" | "homebrew" | "winget" | "native";
+  conflict?: string;
+};
 type Release = { version: string; checked: number };
 export type HistoryEntry = {
   time: number;
@@ -53,6 +58,13 @@ export function available(r: Item) {
     canUpdate(r.local?.version || "", r.remote?.version || "", r.fresh)
   );
 }
+export function installChannel(id: Id, local?: Item["local"]) {
+  if (local?.channel === "npm") return "npm · 用户级";
+  if (local?.channel === "homebrew") return "Homebrew";
+  if (local?.channel === "winget") return "WinGet";
+  if (local?.channel === "native") return "原生安装";
+  return catalog[id][1];
+}
 export function caution(r: Item) {
   if (r.id === "codex")
     return "官方更新可能重启后台服务，中断正在运行的任务。请先保存工作。";
@@ -74,9 +86,16 @@ export function status(r: Item) {
       checking: "正在检查",
       queued: "排队中",
       preparing: "正在核对安装",
-      updating: catalog[r.id][1].startsWith("npm")
-        ? "正在运行 npm 更新"
-        : "正在执行官方更新",
+      updating:
+        r.local?.channel === "npm"
+          ? "正在运行 npm 更新"
+          : r.local?.channel === "homebrew"
+            ? "正在运行 Homebrew 更新"
+            : r.local?.channel === "winget"
+              ? "正在运行 WinGet 更新"
+              : catalog[r.id][1].startsWith("npm")
+                ? "正在运行 npm 更新"
+                : "正在执行官方更新",
       verifying: "正在复核版本",
     }[r.phase];
   if (r.failure)
