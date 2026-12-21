@@ -1,0 +1,28 @@
+{
+  "schema": 1,
+  "tool": "kimi",
+  "version": "2.10.2",
+  "sourceUrl": "https://github.com/MoonshotAI/kimi-code/releases/tag/@moonshot-ai/kimi-code@2.10.2",
+  "sourcePublishedAt": "2026-12-21T13:53:11Z",
+  "tldr": "修复上下文临近上限时重试卡死与 Anthropic 思考块回传等问题",
+  "changes": [
+    {
+      "kind": "fix",
+      "text": "**上下文压缩** 接近模型上下文上限时，不再因空响应或纯思考响应反复重试卡住，改为压缩会话后继续"
+    },
+    {
+      "kind": "fix",
+      "text": "**思考块回传** Anthropic 工具调用轮次不再把 redacted thinking 作为普通 thinking 块发回 API"
+    },
+    {
+      "kind": "fix",
+      "text": "**首条消息闪屏** 新建会话首条消息不再因 MCP 服务器启动缓慢而短暂跳回创建页"
+    },
+    {
+      "kind": "fix",
+      "text": "**工具提醒** 工具仅修改描述时不再发送工具更新提醒"
+    }
+  ],
+  "riskNote": "",
+  "generatedAt": "2026-12-21T23:11:53.093Z"
+}
