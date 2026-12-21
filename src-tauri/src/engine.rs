@@ -6,8 +6,73 @@ use std::{
     io::Read,
     path::{Path, PathBuf},
     process::{Command, Stdio},
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        mpsc, Arc, Mutex,
+    },
     time::{Duration, Instant},
 };
+
+// The bridge never receives a PID. Only the owner of the current job can stop it.
+static ACTIVE: Mutex<Option<(String, Arc<AtomicBool>)>> = Mutex::new(None);
+
+pub struct Task(Arc<AtomicBool>);
+impl Task {
+    pub fn begin(id: String) -> Result<Self> {
+        if id.is_empty() || id.len() > 128 {
+            return Err("更新任务标识无效".into());
+        }
+        let mut active = ACTIVE.lock().map_err(|_| "更新状态不可用")?;
+        if active.is_some() {
+            return Err("已有任务执行中".into());
+        }
+        let flag = Arc::new(AtomicBool::new(false));
+        *active = Some((id, flag.clone()));
+        Ok(Self(flag))
+    }
+
+    fn requested(&self) -> bool {
+        self.0.load(Ordering::Acquire)
+    }
+
+    fn try_stop(&self, stop: impl FnOnce() -> std::io::Result<()>, stage: &impl Fn(&str)) -> bool {
+        if !self.requested() {
+            return false;
+        }
+        if stop().is_err() {
+            self.0.store(false, Ordering::Release);
+            stage("cancel_failed");
+            return false;
+        }
+        true
+    }
+
+    fn finish(&self) {
+        let mut active = ACTIVE.lock().unwrap_or_else(|e| e.into_inner());
+        if active
+            .as_ref()
+            .is_some_and(|(_, flag)| Arc::ptr_eq(flag, &self.0))
+        {
+            *active = None;
+        }
+    }
+}
+impl Drop for Task {
+    fn drop(&mut self) {
+        self.finish();
+    }
+}
+
+pub fn cancel_active(task_id: &str) -> Result<bool> {
+    let active = ACTIVE.lock().map_err(|_| "更新状态不可用")?;
+    if let Some((id, flag)) = active.as_ref() {
+        if id == task_id {
+            flag.store(true, Ordering::Release);
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
 
 pub type Result<T> = std::result::Result<T, String>;
 
@@ -371,25 +436,9 @@ pub fn inspect(tool: Tool, root: &Path) -> Result<Local> {
         let exe = check_path(root, &format!("{}.exe", tool.name()))?;
         (exe.clone(), quiet(&exe), None)
     };
-    let mut proc = command
-        .arg("--version")
-        .current_dir(root)
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .map_err(|_| "无法启动版本检查")?;
-    let start = Instant::now();
-    while proc.try_wait().map_err(|_| "检查进程异常")?.is_none() {
-        if start.elapsed() > Duration::from_secs(8) {
-            let _ = proc.kill();
-            let _ = proc.wait();
-            return Err("本机版本检查超时".into());
-        }
-        std::thread::sleep(Duration::from_millis(40));
-    }
-    let out = proc.wait_with_output().map_err(|_| "无法读取版本")?;
-    let msg = String::from_utf8_lossy(&out.stdout);
-
+    let out = probe(command.arg("--version").current_dir(root), 8)
+        .map_err(|e| format!("版本检查失败：{e}"))?;
+    let msg = out.out;
     let version = msg
         .split_whitespace()
         .find_map(|v| {
@@ -406,25 +455,58 @@ pub fn inspect(tool: Tool, root: &Path) -> Result<Local> {
         conflict: None,
     })
 }
-fn official(config: &str, scope: &str) -> bool {
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum RegistryPolicy {
+    Official,
+    PublicMirror,
+    Blocked,
+}
+
+fn is_public_npm_mirror(raw: &str) -> bool {
+    let trimmed = raw.trim().trim_end_matches('/');
+    matches!(
+        trimmed,
+        "https://registry.npmmirror.com"
+            | "https://registry.npm.taobao.org"
+            | "https://mirrors.cloud.tencent.com/npm"
+            | "https://repo.huaweicloud.com/repository/npm"
+            | "https://mirrors.huaweicloud.com/repository/npm"
+            | "https://mirrors.ustc.edu.cn/npm"
+    )
+}
+
+fn classify_registry(config: &str, scope: &str) -> RegistryPolicy {
     let mut global = None;
     let mut scoped = None;
     for line in config.lines() {
         if let Some(value) = line.strip_prefix("registry=") {
-            global = Some(value)
+            global = Some(value.trim());
         }
         if let Some(value) = line.strip_prefix(&format!("{scope}=")) {
-            scoped = Some(value)
+            scoped = Some(value.trim());
         }
     }
-    matches!(
+    let scope_ok = matches!(
         scoped,
         Some("undefined" | "https://registry.npmjs.org/" | "https://registry.npmjs.org")
-    ) && matches!(
-        global,
-        Some("https://registry.npmjs.org/" | "https://registry.npmjs.org")
-    )
+    );
+    if !scope_ok {
+        return RegistryPolicy::Blocked;
+    }
+    match global {
+        Some("https://registry.npmjs.org/" | "https://registry.npmjs.org") => {
+            RegistryPolicy::Official
+        }
+        Some(url) if is_public_npm_mirror(url) => RegistryPolicy::PublicMirror,
+        _ => RegistryPolicy::Blocked,
+    }
 }
+
+#[cfg(test)]
+fn official(config: &str, scope: &str) -> bool {
+    classify_registry(config, scope) == RegistryPolicy::Official
+}
+#[cfg(test)]
 fn read_tail(mut r: impl Read, limit: usize) -> Vec<u8> {
     let mut tail = Vec::new();
     let mut buf = [0u8; 4096];
@@ -440,6 +522,68 @@ fn read_tail(mut r: impl Read, limit: usize) -> Vec<u8> {
             }
         }
     }
+    tail
+}
+fn read_stream_tail(
+    mut r: impl Read,
+    limit: usize,
+    tx: mpsc::SyncSender<Option<String>>,
+    profile: Option<String>,
+) -> Vec<u8> {
+    let mut tail = Vec::new();
+    let mut line_buf = Vec::new();
+    let mut buf = [0u8; 4096];
+    let mut redactor = LogRedactor::default();
+    let mut flush_line =
+        |buf: &mut Vec<u8>, tx: &mpsc::SyncSender<Option<String>>, profile: Option<&str>| {
+            if buf.is_empty() {
+                return;
+            }
+            let raw = String::from_utf8_lossy(buf);
+            let cleaned = strip_ansi(&raw);
+            let mut redacted = redactor.line(&cleaned, profile);
+            if buf.len() > 4096 {
+                redacted = "[超长输出已隐藏]".into();
+            }
+            // Bound the retained diagnostics only after masking complete lines.
+            tail.extend_from_slice(redacted.as_bytes());
+            tail.push(b'\n');
+            if tail.len() > limit {
+                tail.drain(..tail.len() - limit);
+            }
+            let trimmed = redacted.trim();
+            if !trimmed.is_empty() {
+                let mut clipped: String = trimmed.chars().take(120).collect();
+                if trimmed.chars().count() > 120 {
+                    clipped.push('…');
+                }
+                let _ = tx.try_send(Some(clipped));
+            }
+            buf.clear();
+        };
+    loop {
+        match r.read(&mut buf) {
+            Ok(0) | Err(_) => break,
+            Ok(n) => {
+                let slice = &buf[..n];
+                let mut emitted_line = false;
+                for &b in slice {
+                    if b == b'\n' || b == b'\r' {
+                        if !line_buf.is_empty() {
+                            flush_line(&mut line_buf, &tx, profile.as_deref());
+                            emitted_line = true;
+                        }
+                    } else if line_buf.len() <= 4096 {
+                        line_buf.push(b);
+                    }
+                }
+                if !emitted_line {
+                    let _ = tx.try_send(None);
+                }
+            }
+        }
+    }
+    flush_line(&mut line_buf, &tx, profile.as_deref());
     tail
 }
 fn strip_ansi(s: &str) -> String {
@@ -463,79 +607,89 @@ fn strip_ansi(s: &str) -> String {
     }
     out
 }
-fn redact_line(line: &str, profile: Option<&str>) -> String {
-    let mut s = line.trim_end().to_owned();
-    if let Some(p) = profile.filter(|p| p.len() > 3) {
-        for needle in [p.to_owned(), p.replace('\\', "/")] {
-            let lower_needle = needle.to_ascii_lowercase();
-            loop {
-                let Some(pos) = s.to_ascii_lowercase().find(&lower_needle) else {
-                    break;
-                };
-                s.replace_range(pos..pos + needle.len(), "%USERPROFILE%");
-            }
-        }
-    }
-    // Redact URL userinfo (scheme://user:pass@host)
-    let mut cursor = 0;
-    while let Some(rel) = s[cursor..].find("://") {
-        let after = cursor + rel + 3;
-        let rest = &s[after..];
-        let end = rest
-            .find(|c: char| c.is_whitespace() || c == '/' || c == '?' || c == '#')
-            .unwrap_or(rest.len());
-        if let Some(at) = rest[..end].rfind('@') {
-            let replacement = "[已隐藏]@";
-            s.replace_range(after..after + at + 1, replacement);
-            cursor = after + replacement.len();
-        } else {
-            cursor = after + end;
-        }
-    }
-    // Redact common credential patterns and key=value secrets
-    let mut tokens: Vec<String> = Vec::new();
-    let mut hide_next = false;
-    for tok in s.split_whitespace() {
-        if hide_next {
-            tokens.push("[已隐藏]".into());
-            hide_next = false;
-            continue;
-        }
-        let lower = tok.to_ascii_lowercase();
-        if matches!(lower.as_str(), "bearer" | "basic") {
-            tokens.push(tok.to_owned());
-            hide_next = true;
-            continue;
-        }
-        if ["sk-", "ghp_", "gho_", "ghu_", "ghs_", "github_pat_", "npm_"]
-            .iter()
-            .any(|p| lower.starts_with(p))
-            && tok.len() >= 10
-        {
-            tokens.push("[已隐藏]".into());
-            continue;
-        }
-        if let Some((k, v)) = tok.split_once('=').or_else(|| tok.split_once(':')) {
-            let kl = k.trim_matches(|c: char| !c.is_alphanumeric() && c != '_').to_ascii_lowercase();
-            if ["token", "password", "passwd", "secret", "apikey", "api_key", "authorization"]
-                .iter()
-                .any(|s| kl == *s || kl.ends_with(s))
-                && !v.is_empty()
-            {
-                let sep = if tok.contains('=') { '=' } else { ':' };
-                tokens.push(format!("{k}{sep}[已隐藏]"));
-                continue;
-            }
-        }
-        tokens.push(tok.to_owned());
-    }
-    tokens.join(" ")
+#[derive(Default)]
+struct LogRedactor {
+    pending: bool,
+    private_key: bool,
 }
+
+impl LogRedactor {
+    fn line(&mut self, line: &str, profile: Option<&str>) -> String {
+        let lower = line.trim().to_ascii_lowercase();
+        if lower.is_empty() {
+            return String::new();
+        }
+        if lower.contains("-----begin") && lower.contains("private key") {
+            self.private_key = true;
+        }
+        if self.private_key {
+            self.private_key = !lower.contains("-----end");
+            return "[已隐藏]".into();
+        }
+        let key: String = lower.chars().filter(char::is_ascii_alphanumeric).collect();
+        let labeled = [
+            "password",
+            "passwd",
+            "token",
+            "secret",
+            "apikey",
+            "authorization",
+            "bearer",
+            "credential",
+            "cookie",
+            "privatekey",
+            "accesskey",
+            "proxyauth",
+        ]
+        .iter()
+        .any(|label| key.contains(label));
+        let hide = self.pending
+            || labeled
+            || lower.contains("://") && lower.contains(['@', '?', '#'])
+            || [
+                "basic ",
+                "sk-",
+                "ghp_",
+                "gho_",
+                "ghu_",
+                "ghs_",
+                "github_pat_",
+                "npm_",
+                "_auth",
+                "auth:",
+                "auth=",
+            ]
+            .iter()
+            .any(|prefix| lower.contains(prefix));
+        self.pending = hide
+            && (lower.ends_with([':', '='])
+                || lower.ends_with("bearer")
+                || lower.ends_with("basic"));
+        if hide {
+            return "[已隐藏]".into();
+        }
+        let mut s = line.trim_end().to_owned();
+        if let Some(p) = profile.filter(|p| p.len() > 3) {
+            for needle in [p.to_owned(), p.replace('\\', "/")] {
+                let lower_needle = needle.to_ascii_lowercase();
+                loop {
+                    let Some(pos) = s.to_ascii_lowercase().find(&lower_needle) else {
+                        break;
+                    };
+                    s.replace_range(pos..pos + needle.len(), "%USERPROFILE%");
+                }
+            }
+        }
+        s
+    }
+}
+
 pub(crate) fn sanitize_diag(raw: &str, profile: Option<&str>) -> String {
     let cleaned = strip_ansi(raw);
+    let mut redactor = LogRedactor::default();
     let mut lines: Vec<String> = cleaned
         .lines()
-        .map(|l| redact_line(l, profile))
+        .map(|l| redactor.line(l, profile))
         .filter(|l| !l.trim().is_empty())
         .collect();
     if lines.len() > 8 {
@@ -557,18 +711,150 @@ pub(crate) fn sanitize_diag(raw: &str, profile: Option<&str>) -> String {
     }
     out
 }
-fn run_captured(mut cmd: Command) -> std::io::Result<(std::process::ExitStatus, String, String)> {
-    cmd.stdout(Stdio::piped()).stderr(Stdio::piped());
-    let mut child = cmd.spawn()?;
-    let stdout = child.stdout.take();
-    let stderr = child.stderr.take();
-    let out_h = std::thread::spawn(move || stdout.map(|s| read_tail(s, 64 * 1024)).unwrap_or_default());
-    let err_h = std::thread::spawn(move || stderr.map(|s| read_tail(s, 64 * 1024)).unwrap_or_default());
-    let status = child.wait()?;
-    let out = String::from_utf8_lossy(&out_h.join().unwrap_or_default()).into_owned();
-    let err = String::from_utf8_lossy(&err_h.join().unwrap_or_default()).into_owned();
-    Ok((status, out, err))
+pub(crate) struct StreamResult {
+    pub status: std::process::ExitStatus,
+    pub out: String,
+    err: String,
+    cancelled: bool,
 }
+
+const UPDATE_LIMIT: Duration = Duration::from_secs(15 * 60);
+const STOP_LIMIT: Duration = Duration::from_secs(4);
+
+pub(crate) fn probe(cmd: &mut Command, seconds: u64) -> Result<StreamResult> {
+    run_process(cmd, None, Duration::from_secs(seconds), false, &|_| {})
+}
+
+#[cfg(not(windows))]
+fn run_process(
+    _: &mut Command,
+    _: Option<&Task>,
+    _: Duration,
+    _: bool,
+    _: &impl Fn(&str),
+) -> Result<StreamResult> {
+    Err("当前仅支持 Windows 更新进程".into())
+}
+
+#[cfg(windows)]
+fn run_process(
+    cmd: &mut Command,
+    task: Option<&Task>,
+    timeout: Duration,
+    stream: bool,
+    stage: &impl Fn(&str),
+) -> Result<StreamResult> {
+    if task.is_some_and(Task::requested) {
+        return Err("已中止，未启动命令".into());
+    }
+    cmd.stdout(Stdio::piped()).stderr(if stream {
+        Stdio::piped()
+    } else {
+        Stdio::null()
+    });
+    let (job, mut child) =
+        crate::job::Job::spawn(cmd).map_err(|_| "无法安全启动子进程，请检查系统权限")?;
+    let started = Instant::now();
+    if stream {
+        stage("updating");
+    }
+    let (tx, rx) = mpsc::sync_channel(128);
+    let (done, outputs) = mpsc::channel();
+    let profile = env::var("USERPROFILE").ok();
+    let read = |mut pipe: Box<dyn Read + Send>, stderr: bool| {
+        let (tx, done, profile) = (tx.clone(), done.clone(), profile.clone());
+        std::thread::spawn(move || {
+            // Probes use raw output internally only. Never expose it to the log channel.
+            let output = if stream {
+                Ok(read_stream_tail(pipe, 64 * 1024, tx, profile))
+            } else {
+                let mut bytes = Vec::new();
+                pipe.by_ref()
+                    .take(65537)
+                    .read_to_end(&mut bytes)
+                    .map_err(|_| "无法读取检查结果")
+                    .and_then(|_| {
+                        if bytes.len() > 65536 {
+                            Err("检查输出过长")
+                        } else {
+                            Ok(bytes)
+                        }
+                    })
+            };
+            let _ = done.send((stderr, output));
+        });
+    };
+    read(Box::new(child.stdout.take().unwrap()), false);
+    if let Some(pipe) = child.stderr.take() {
+        read(Box::new(pipe), true);
+    }
+    drop(done);
+    drop(tx);
+    let mut last_emit = started - Duration::from_secs(2);
+    let mut pending_line = None;
+    let mut saw_bytes = false;
+    let mut stopping: Option<Instant> = None;
+    let mut timed_out = false;
+    let status = loop {
+        for ev in rx.try_iter().take(128) {
+            saw_bytes = true;
+            if let Some(line) = ev {
+                pending_line = Some(line);
+            }
+        }
+        if saw_bytes && last_emit.elapsed() >= Duration::from_millis(900) {
+            if let Some(line) = pending_line.take() {
+                stage(&format!("live:{line}"));
+            } else {
+                stage("ping");
+            }
+            saw_bytes = false;
+            last_emit = Instant::now();
+        }
+        if let Some(status) = child.try_wait().map_err(|_| "无法确认命令退出状态")? {
+            if job.active().map_err(|_| "无法确认子进程退出状态")? == 0 {
+                break status;
+            }
+        }
+        if let Some(stop) = stopping {
+            if stop.elapsed() >= STOP_LIMIT {
+                return Err("未确认进程退出，请关闭对应 CLI 并重新检查安装".into());
+            }
+        } else {
+            timed_out = started.elapsed() >= timeout;
+            if timed_out {
+                job.stop()
+                    .map_err(|_| "命令超时且未确认退出，请关闭对应 CLI 并重新检查安装")?;
+                stopping = Some(Instant::now());
+            } else if task.is_some_and(|t| t.try_stop(|| job.stop(), stage)) {
+                stopping = Some(Instant::now());
+            }
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    };
+    if timed_out {
+        return Err("命令超时，已停止进程".into());
+    }
+    let mut result = StreamResult {
+        status,
+        out: String::new(),
+        err: String::new(),
+        cancelled: stopping.is_some(),
+    };
+    for _ in 0..if stream { 2 } else { 1 } {
+        let (stderr, bytes) = outputs
+            .recv_timeout(Duration::from_secs(1))
+            .map_err(|_| "命令已退出，但无法收齐输出")?;
+        let text = String::from_utf8_lossy(&bytes?).into_owned();
+        if stderr {
+            result.err = text;
+        } else {
+            result.out = text;
+        }
+    }
+    Ok(result)
+}
+
 fn emit_diag(raw: &str, stage: &impl Fn(&str)) {
     let profile = env::var("USERPROFILE").ok();
     let diag = sanitize_diag(raw, profile.as_deref());
@@ -576,21 +862,55 @@ fn emit_diag(raw: &str, stage: &impl Fn(&str)) {
         stage(&format!("diag:{diag}"));
     }
 }
-fn npm(tool: Tool, root: &Path, target: &str, net: &Network) -> std::result::Result<String, (String, String)> {
-    stable(target).map_err(|e| (e, String::new()))?;
-    let (pkg, _) = tool.package().ok_or_else(|| ("渠道不匹配".to_string(), String::new()))?;
+fn npm(
+    task: &Task,
+    tool: Tool,
+    root: &Path,
+    target: &str,
+    net: &Network,
+    stage: &impl Fn(&str),
+) -> std::result::Result<(String, bool), (String, String, bool)> {
+    stable(target).map_err(|e| (e, String::new(), false))?;
+    let (pkg, _) = tool
+        .package()
+        .ok_or_else(|| ("渠道不匹配".to_string(), String::new(), false))?;
     let scope = format!("{}:registry", pkg.split('/').next().unwrap());
-    let node_dir = PathBuf::from(env::var_os("ProgramFiles").ok_or_else(|| ("未找到 Node.js".to_string(), String::new()))?).join("nodejs");
-    let node = check_path(&node_dir, "node.exe").map_err(|e| (e, String::new()))?;
-    let js = check_path(&node_dir, "node_modules/npm/bin/npm-cli.js").map_err(|e| (e, String::new()))?;
-    let config = quiet(&node)
-        .arg(&js)
-        .current_dir(root)
-        .args(["config", "get", "registry", &scope, "--global"])
-        .output()
-        .map_err(|_| ("无法核对 npm 源".to_string(), String::new()))?;
-    if !config.status.success() || !official(&String::from_utf8_lossy(&config.stdout), &scope) {
-        return Err(("当前 npm 源与官方查询来源不一致，未切换源，请沿原渠道更新".into(), String::new()));
+    let node_dir = PathBuf::from(
+        env::var_os("ProgramFiles")
+            .ok_or_else(|| ("未找到 Node.js".to_string(), String::new(), false))?,
+    )
+    .join("nodejs");
+    let node = check_path(&node_dir, "node.exe").map_err(|e| (e, String::new(), false))?;
+    let js = check_path(&node_dir, "node_modules/npm/bin/npm-cli.js")
+        .map_err(|e| (e, String::new(), false))?;
+    stage("info:正在核对 npm 软件源");
+    let config = run_process(
+        quiet(&node)
+            .arg(&js)
+            .current_dir(root)
+            .args(["config", "get", "registry", &scope, "--global"]),
+        Some(task),
+        Duration::from_secs(12),
+        false,
+        stage,
+    )
+    .map_err(|e| (format!("npm 源检查失败：{e}"), String::new(), false))?;
+    if config.cancelled || task.requested() {
+        return Err(("已中止，未执行安装".into(), String::new(), true));
+    }
+    if !config.status.success() {
+        return Err(("无法核对 npm 源".into(), String::new(), false));
+    }
+    let reg_policy = classify_registry(&config.out, &scope);
+    if reg_policy == RegistryPolicy::Blocked {
+        return Err((
+            "当前 npm 源与官方查询来源不一致，未切换源，请沿原渠道更新".into(),
+            String::new(),
+            false,
+        ));
+    }
+    if reg_policy == RegistryPolicy::PublicMirror {
+        stage("info:检测到本机使用公共镜像源，本次更新临时使用官方 npm 源（未改动本机配置）");
     }
     let mut cmd = quiet(&node);
     net.apply(&mut cmd);
@@ -605,12 +925,23 @@ fn npm(tool: Tool, root: &Path, target: &str, net: &Network) -> std::result::Res
             "--fetch-retries=1",
             "--fetch-timeout=60000",
             "--include=optional",
-        ])
-        .arg(format!("{pkg}@{target}"));
-    let (status, out, err) = run_captured(cmd).map_err(|_| ("无法启动 npm".to_string(), String::new()))?;
-    let raw = if err.trim().is_empty() { out } else { err };
-    if status.success() {
-        return Ok(raw);
+        ]);
+    if reg_policy == RegistryPolicy::PublicMirror {
+        cmd.arg("--registry=https://registry.npmjs.org/");
+    }
+    cmd.arg(format!("{pkg}@{target}"));
+    let res = run_process(&mut cmd, Some(task), UPDATE_LIMIT, true, stage)
+        .map_err(|e| (format!("npm 更新失败：{e}"), String::new(), false))?;
+    let raw = if res.err.trim().is_empty() {
+        res.out
+    } else {
+        res.err
+    };
+    if res.cancelled {
+        return Err(("已中止本次更新".into(), raw, true));
+    }
+    if res.status.success() {
+        return Ok((raw, false));
     }
     let msg = if [
         "ETIMEDOUT",
@@ -628,9 +959,10 @@ fn npm(tool: Tool, root: &Path, target: &str, net: &Network) -> std::result::Res
     } else {
         "npm 未完成安装，请检查软件源和本机环境"
     };
-    Err((msg.into(), raw))
+    Err((msg.into(), raw, false))
 }
 pub fn upgrade(
+    task: &Task,
     tool: Tool,
     net: &Network,
     root: &Path,
@@ -638,45 +970,74 @@ pub fn upgrade(
     target: &str,
     stage: impl Fn(&str),
 ) -> Result<Local> {
-    if stable(target)? <= stable(from)?
-        || latest(tool, net)?.version != target
-        || inspect(tool, root)?.version != from
-    {
+    let check_cancel = || {
+        if task.requested() {
+            Err("已中止本次更新，本机安装未改动")
+        } else {
+            Ok(())
+        }
+    };
+    check_cancel()?;
+    if stable(target)? <= stable(from)? || latest(tool, net)?.version != target {
         return Err("安装状态或发布版本已变，请重新检查".into());
     }
+    check_cancel()?;
+    if inspect(tool, root)?.version != from {
+        return Err("安装状态或发布版本已变，请重新检查".into());
+    }
+    check_cancel()?;
     if crate::safety::in_use(tool, root)? {
         return Err("检测到此安装正在运行。请保存工作并退出对应 CLI 后重试。".into());
     }
-    stage("updating");
-    let (result, raw_output) = if tool.package().is_some() {
-        match npm(tool, root, target, net) {
-            Ok(raw) => (Ok(()), raw),
-            Err((msg, raw)) => (Err(msg), raw),
+    check_cancel()?;
+    let (result, raw_output, cancelled) = if tool.package().is_some() {
+        match npm(task, tool, root, target, net, &stage) {
+            Ok((raw, c)) => (Ok(()), raw, c),
+            Err((msg, raw, c)) => (Err(msg), raw, c),
         }
     } else {
         let mut command = quiet(&check_path(root, &format!("{}.exe", tool.name()))?);
         net.apply(&mut command);
         command.arg("update").current_dir(root);
-        match run_captured(command) {
-            Ok((status, out, err)) => {
-                let raw = if err.trim().is_empty() { out } else { err };
-                if status.success() {
-                    (Ok(()), raw)
+        match run_process(&mut command, Some(task), UPDATE_LIMIT, true, &stage) {
+            Ok(res) => {
+                let raw = if res.err.trim().is_empty() {
+                    res.out
+                } else {
+                    res.err
+                };
+                if res.cancelled {
+                    (Err("已中止本次更新".into()), raw, true)
+                } else if res.status.success() {
+                    (Ok(()), raw, false)
                 } else {
                     (
                         Err("官方更新命令未完成，请检查网络、权限与运行中任务".into()),
                         raw,
+                        false,
                     )
                 }
             }
-            Err(_) => (Err("无法启动官方更新程序".into()), String::new()),
+            Err(e) => (Err(e), String::new(), false),
         }
     };
+    task.finish();
+    if cancelled {
+        stage("stopped");
+    }
     stage("verifying");
     let now = inspect(tool, root).map_err(|_| {
         emit_diag(&raw_output, &stage);
-        "执行后无法确认版本，请重新检查安装".to_string()
+        if cancelled {
+            "已中止本次更新，且无法确认本机安装状态，请重新检查或按官方指引修复".to_string()
+        } else {
+            "执行后无法确认版本，请重新检查安装".to_string()
+        }
     })?;
+    if cancelled {
+        emit_diag(&raw_output, &stage);
+        return Err(format!("已中止本次更新。当前本机版本为 {}", now.version));
+    }
     let checked = verify(result, now, target);
     if checked.is_err() {
         emit_diag(&raw_output, &stage);
@@ -700,7 +1061,153 @@ mod tests {
         assert!(official(&format!("{base}undefined")));
         assert!(!official(&format!("{base}https://example.org")));
         assert!(!official(""));
+
+        /* 常见公共镜像仅在未覆写私有作用域时允许当次临时切官方源 */
+        assert_eq!(
+            classify_registry(
+                "registry=https://registry.npmmirror.com/\r\n@opencode:registry=undefined",
+                "@opencode:registry"
+            ),
+            RegistryPolicy::PublicMirror
+        );
+        assert_eq!(
+            classify_registry(
+                "registry=https://registry.npmmirror.com/\r\n@opencode:registry=https://corp.internal/npm/",
+                "@opencode:registry"
+            ),
+            RegistryPolicy::Blocked
+        );
+        assert_eq!(
+            classify_registry(
+                "registry=https://private.corp.local/\r\n@opencode:registry=undefined",
+                "@opencode:registry"
+            ),
+            RegistryPolicy::Blocked
+        );
     }
+    #[test]
+    fn stream_reader_sanitizes_and_emits_lines() {
+        let (tx, rx) = mpsc::sync_channel(128);
+        let data = "downloading \x1b[32mfile\x1b[0m\rprogress Bearer secret123\n";
+        let tail = read_stream_tail(std::io::Cursor::new(data), 1024, tx, None);
+        assert!(!String::from_utf8_lossy(&tail).contains("secret123"));
+        let lines: Vec<String> = rx.try_iter().flatten().collect();
+        assert_eq!(lines.len(), 2);
+        assert!(lines[0].contains("downloading file"));
+        assert!(!lines[1].contains("secret123"));
+        assert!(lines[1].contains("[已隐藏]"));
+    }
+    #[test]
+    #[cfg(windows)]
+    fn job_fixture() {
+        match env::var("ORBIT_JOB_FIXTURE").as_deref() {
+            Ok("parent") => {
+                quiet(&env::current_exe().unwrap())
+                    .args(["--exact", "engine::tests::job_fixture", "--nocapture"])
+                    .env("ORBIT_JOB_FIXTURE", "child")
+                    .spawn()
+                    .unwrap();
+                std::process::exit(0);
+            }
+            Ok("child") => {
+                println!("ready");
+                std::thread::sleep(Duration::from_secs(30));
+            }
+            _ => {}
+        }
+    }
+
+    #[test]
+    #[cfg(windows)]
+    fn cancels_hung_child_process_tree() {
+        let task = Task::begin("test-1".into()).unwrap();
+        assert!(!cancel_active("stale").unwrap());
+        let mut cmd = quiet(&env::current_exe().unwrap());
+        cmd.args(["--exact", "engine::tests::job_fixture", "--nocapture"])
+            .env("ORBIT_JOB_FIXTURE", "parent");
+        let start = Instant::now();
+        let signal = std::thread::spawn(|| {
+            std::thread::sleep(Duration::from_millis(800));
+            assert!(cancel_active("test-1").unwrap());
+        });
+        let result =
+            run_process(&mut cmd, Some(&task), Duration::from_secs(6), true, &|_| {}).unwrap();
+        signal.join().unwrap();
+        assert!(
+            result.cancelled && result.out.contains("ready"),
+            "{} {:?} {:?}",
+            result.cancelled,
+            result.out,
+            result.err
+        );
+        assert!(start.elapsed() < Duration::from_secs(5));
+        task.finish();
+        let next = Task::begin("test-2".into()).unwrap();
+        assert!(!cancel_active("test-1").unwrap());
+        assert!(!next.requested());
+        drop(task);
+        assert!(cancel_active("test-2").unwrap());
+        assert!(next.requested());
+    }
+
+    #[test]
+    #[cfg(windows)]
+    fn probe_timeout_and_cancel_are_bounded() {
+        let task = Task(Arc::new(AtomicBool::new(false)));
+        for cancel in [false, true] {
+            let mut cmd = quiet(&node_dir().unwrap().join("node.exe"));
+            cmd.args(["-e", "setTimeout(()=>{},30000)"]);
+            let flag = task.0.clone();
+            let signal = std::thread::spawn(move || {
+                std::thread::sleep(Duration::from_millis(200));
+                flag.store(cancel, Ordering::Release);
+            });
+            let start = Instant::now();
+            let result = run_process(
+                &mut cmd,
+                Some(&task),
+                Duration::from_secs(1),
+                false,
+                &|_| {},
+            );
+            signal.join().unwrap();
+            if cancel {
+                assert!(result.unwrap().cancelled);
+            } else {
+                assert!(result.is_err_and(|e| e.contains("超时")));
+            }
+            assert!(start.elapsed() < Duration::from_secs(5));
+        }
+    }
+    #[test]
+    fn failed_stop_is_retryable() {
+        let task = Task(Arc::new(AtomicBool::new(true)));
+        let event = std::cell::Cell::new(false);
+        assert!(
+            !task.try_stop(|| Err(std::io::ErrorKind::PermissionDenied.into()), &|e| {
+                event.set(e == "cancel_failed")
+            })
+        );
+        assert!(event.get() && !task.requested());
+        task.0.store(true, Ordering::Release);
+        assert!(task.try_stop(|| Ok(()), &|_| panic!()));
+    }
+
+    #[test]
+    #[cfg(windows)]
+    fn closing_owner_handle_stops_the_command() {
+        let mut cmd = quiet(&node_dir().unwrap().join("node.exe"));
+        cmd.args(["-e", "setTimeout(()=>{},30000)"]);
+        let (job, mut child) = crate::job::Job::spawn(&mut cmd).unwrap();
+        assert_eq!(job.active().unwrap(), 1);
+        drop(job);
+        let start = Instant::now();
+        while child.try_wait().unwrap().is_none() {
+            assert!(start.elapsed() < Duration::from_secs(4));
+            std::thread::sleep(Duration::from_millis(25));
+        }
+    }
+
     #[test]
     fn exit_zero_is_insufficient() {
         let local = || Local {
@@ -722,6 +1229,23 @@ mod tests {
         assert!(!out.contains("user:pass"));
         assert!(!out.contains("supersecret"));
         assert!(!out.contains("sk-1234567890abcd"));
+    }
+    #[test]
+    fn redacts_before_streaming_and_tail_truncation() {
+        let pem_begin = concat!("-----BEGIN ", "PRIVATE KEY-----");
+        let pem_end = concat!("-----END ", "PRIVATE KEY-----");
+        let raw = format!("ok\npassword: FAKE1\nAPI_KEY = FAKE2\n{{\"ToKeN\": \"FAKE3\"}}\nhttps://example.invalid/?q=FAKE4\nAuthorization: Bearer\r\nFAKE5\n{pem_begin}\nFAKE6\n{pem_end}\n{}pass\x1b[32mword: FAKE7\nend", " ".repeat(4080));
+        let (tx, rx) = mpsc::sync_channel(128);
+        let tail = read_stream_tail(std::io::Cursor::new(&raw), 40, tx, None);
+        let live = rx.try_iter().flatten().collect::<Vec<_>>().join("\n");
+        for output in [
+            live,
+            sanitize_diag(&raw, None),
+            String::from_utf8_lossy(&tail).into_owned(),
+        ] {
+            assert!(!output.contains("FAKE"));
+            assert!(output.contains("end"));
+        }
     }
     #[test]
     fn tail_caps_large_stream() {
@@ -755,7 +1279,10 @@ mod tests {
             "https://github.com/openai/codex/releases/tag/v0.179.0",
             "https://github.com/openai/codex/releases/tag/rust-v0.179.0?x=1",
         ] {
-            assert!(parse_codex_latest_location(bad).is_err(), "should reject {bad}");
+            assert!(
+                parse_codex_latest_location(bad).is_err(),
+                "should reject {bad}"
+            );
         }
     }
     #[test]
@@ -783,11 +1310,14 @@ mod tests {
             .unwrap()
             .body
             .is_empty());
-        npm(Opencode, &root, "2.6.5", &net).map_err(|(e, _)| e).unwrap();
+        let task = Task(Arc::new(AtomicBool::new(false)));
+        npm(&task, Opencode, &root, "2.6.5", &net, &|_| {})
+            .map_err(|(e, _, _)| e)
+            .unwrap();
         let old = inspect(Opencode, &root).unwrap();
         assert_eq!(old.version, "2.6.5");
-        assert!(upgrade(Opencode, &net, &root, "2.6.4", &target, |_| panic!()).is_err());
-        let new = upgrade(Opencode, &net, &root, &old.version, &target, |s| {
+        assert!(upgrade(&task, Opencode, &net, &root, "2.6.4", &target, |_| panic!()).is_err());
+        let new = upgrade(&task, Opencode, &net, &root, &old.version, &target, |s| {
             println!("{s}")
         })
         .unwrap();

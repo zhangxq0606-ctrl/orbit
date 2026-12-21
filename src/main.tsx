@@ -133,6 +133,7 @@ function Page({
   const b = remote?.version;
 
   const [confirm, setConfirm] = useState("");
+  const [abortConfirm, setAbortConfirm] = useState(false);
   const [seconds, setSeconds] = useState(0);
   const [linkError, setLinkError] = useState("");
   const [copied, setCopied] = useState(false);
@@ -140,6 +141,7 @@ function Page({
   useEffect(() => {
     if (!started) {
       setSeconds(0);
+      setAbortConfirm(false);
       return;
     }
     const update = () => setSeconds(Math.floor((Date.now() - started) / 1000));
@@ -155,6 +157,14 @@ function Page({
     return () => clearTimeout(t);
   }, [confirm]);
 
+  useEffect(() => {
+    if (!abortConfirm) return;
+    const t = setTimeout(() => setAbortConfirm(false), 6000);
+    return () => clearTimeout(t);
+  }, [abortConfirm]);
+
+  useEffect(() => setAbortConfirm(false), [r.taskId]);
+
   const skipped = available(r) && r.skip === b;
   const warning = caution(r);
   const token = a + "-" + b + "-" + remote?.checked;
@@ -163,7 +173,10 @@ function Page({
   const feedbackAge = started
     ? Math.max(0, seconds - Math.floor(((r.feedback || started) - started) / 1000))
     : 0;
-  const pulseLive = Boolean(started && feedbackAge <= 20);
+  const pulseLive = Boolean(started && feedbackAge <= 30);
+  const canOfferAbort = Boolean(
+    started && phase !== "verifying" && (r.cancelError || feedbackAge >= 45 || seconds >= 60),
+  );
 
   function action() {
     if (warning && confirm !== token) {
@@ -277,7 +290,9 @@ function Page({
             {started ? (
               <div className="pulse-box">
                 <div className="pulse-top">
-                  <span className="pulse-phase">{status(r)}</span>
+                  <span className="pulse-phase">
+                    {r.cancelling ? "已请求中止，等待退出…" : status(r)}
+                  </span>
                   <span className="pulse-sec">{seconds} 秒</span>
                 </div>
                 <div className="pulse-rail">
@@ -285,15 +300,52 @@ function Page({
                     className={"pulse-bar" + (pulseLive ? "" : " stalled")}
                   />
                 </div>
+                {r.live && (
+                  <p className="pulse-live" title={r.live}>
+                    {r.live}
+                  </p>
+                )}
                 <p className="pulse-sub">
-                  更新期间请保持窗口开启。
-                  {!pulseLive && `最近一次阶段反馈在 ${feedbackAge} 秒前。`}
+                  {r.cancelError || "更新期间请保持窗口开启。"}
+                  {!pulseLive && `已 ${feedbackAge} 秒无新输出。`}
                   {seconds > 25 && (
                     <>
                       {" "}
                       <button className="inline-link" onClick={network}>
                         检查网络
                       </button>
+                    </>
+                  )}
+                  {canOfferAbort && !r.cancelling && (
+                    <>
+                      {" · "}
+                      {abortConfirm ? (
+                        <>
+                          <button
+                            className="inline-link warn-link"
+                            onClick={() => {
+                              setAbortConfirm(false);
+                              void library.abort(id);
+                            }}
+                          >
+                            确认中止（将复核安装）
+                          </button>
+                          {" / "}
+                          <button
+                            className="inline-link"
+                            onClick={() => setAbortConfirm(false)}
+                          >
+                            继续等待
+                          </button>
+                        </>
+                      ) : (
+                        <button
+                          className="inline-link warn-link"
+                          onClick={() => setAbortConfirm(true)}
+                        >
+                          {r.cancelError ? "重试中止" : "中止本次更新"}
+                        </button>
+                      )}
                     </>
                   )}
                 </p>
@@ -402,7 +454,7 @@ function Page({
 
         {(b || a) && (
           <Notes
-            key={id + ":" + (b || a)}
+            key={[id, b || a, library.proxy(), cacheGen].join(":")}
             fresh={fresh}
             tool={id}
             version={(b || a)!}
@@ -485,6 +537,7 @@ function App() {
   const [scan, setScan] = useState(0);
 
   function refreshAll() {
+    setCacheGen(0);
     if (!still && !settingsOpen) setScan((n) => n + 1);
     void library.check(ids);
   }
@@ -524,17 +577,18 @@ function App() {
   const jobs = ids.filter(
     (id) => rows[id].phase && rows[id].phase !== "checking",
   );
+  const queued = jobs.filter((id) => rows[id].phase === "queued" && !rows[id].paused);
   const failed = ids.filter((id) => rows[id].failure);
   const completed = ids.filter((id) => rows[id].done);
 
   const headline = pending.length
     ? "正在检查 · " + pending.length
     : jobs.length
-      ? "更新中 " +
-        jobs.filter((id) => rows[id].started).length +
-        (jobs.some((id) => rows[id].phase === "queued")
-          ? " · 排队 " + jobs.filter((id) => rows[id].phase === "queued").length
-          : "")
+      ? [
+          jobs.some((id) => rows[id].started) && "更新中 1",
+          queued.length > 0 && "排队 " + queued.length,
+          paused.length > 0 && "等待网络 " + paused.length,
+        ].filter(Boolean).join(" · ")
       : failed.length
         ? failed.length + " 款未完成"
         : completed.length
@@ -660,7 +714,7 @@ function App() {
           <span className="hdr-status" aria-live="polite">
             {headline}
           </span>
-          {paused.length ? (
+          {paused.length && !busy ? (
             <button
               className="btn-primary"
               onClick={() => library.resume().catch((e) => notify(String(e)))}

@@ -1,12 +1,15 @@
-import React, { useEffect, useRef, useState } from "react";
+import React, { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { ChevronIcon } from "./Icons";
 import { type Id } from "./library";
+
+import { isFresh, noteKey, requestScope, retryDelay, summaryKey } from "./notesCache";
 
 type Note = { version: string; date: string; body: string };
 type ChangeKind = "feat" | "fix" | "perf" | "breaking" | "change";
 type ChangeEntry = { kind: ChangeKind; text: string };
 type Summary = {
+  checkedAt?: number;
   schema: number;
   tool: Id;
   version: string;
@@ -17,47 +20,6 @@ type Summary = {
   riskNote: string;
   generatedAt: string;
 };
-
-const noteKey = (tool: Id) => "notes:" + tool;
-const summaryKey = (tool: Id) => "summaries:" + tool;
-
-export function clearNotesCache(toolIds: readonly Id[]): number {
-  let removed = 0;
-  for (const id of toolIds) {
-    for (const key of [noteKey(id), summaryKey(id)]) {
-      try {
-        const raw = localStorage.getItem(key);
-        if (raw) {
-          const parsed = JSON.parse(raw);
-          removed += Array.isArray(parsed) ? parsed.length : 1;
-          localStorage.removeItem(key);
-        }
-      } catch {
-        try {
-          localStorage.removeItem(key);
-        } catch {
-          /* ignore */
-        }
-      }
-    }
-  }
-  return removed;
-}
-
-export function countNotesCache(toolIds: readonly Id[]): number {
-  let count = 0;
-  for (const id of toolIds) {
-    for (const key of [noteKey(id), summaryKey(id)]) {
-      try {
-        const parsed = JSON.parse(localStorage.getItem(key) || "[]");
-        if (Array.isArray(parsed)) count += parsed.length;
-      } catch {
-        /* ignore */
-      }
-    }
-  }
-  return count;
-}
 
 function readNotes(tool: Id): Note[] {
   try {
@@ -295,144 +257,121 @@ export function Notes({
   const [latestSummary, setLatestSummary] = useState<Summary | null>(null);
   const [latestNote, setLatestNote] = useState<Note | null>(null);
   const [showLatest, setShowLatest] = useState(false);
-  const tried = useRef<Set<string>>(new Set());
-  const inflight = useRef<Map<string, Promise<Summary | null>>>(new Map());
-  const lastGen = useRef(cacheGen);
+  const retryAt = useRef(new Map<string, number>());
+  const inflight = useRef(new Map<string, Promise<Summary | null>>());
+  const scope = useRef(requestScope());
+  const summaryRows = useRef(summaries);
+  const noteRows = useRef(notes);
 
   const active = current === selected ? current : version;
   const note = notes.find((n) => n.version === active);
   const summary = summaries.find((s) => s.version === active);
 
-  useEffect(() => {
-    if (cacheGen === lastGen.current) return;
-    lastGen.current = cacheGen;
-    setNotes(readNotes(tool));
-    setSummaries(readSummaries(tool));
-    setLatestSummary(null);
-    setLatestNote(null);
-    setShowLatest(false);
-    tried.current.clear();
-    inflight.current.clear();
-    setError("");
-  }, [cacheGen, tool]);
+  useLayoutEffect(() => {
+    const lifetime = requestScope();
+    scope.current = lifetime;
+    return lifetime.close;
+  }, []);
 
   async function fetchSummary(v: string): Promise<Summary | null> {
-    const cached = summaries.find((s) => s.version === v);
-    if (cached) return cached;
+    const cached = summaryRows.current.find((s) => s.version === v);
+    if (cached && isFresh(cached.checkedAt)) return cached;
     const existing = inflight.current.get(v);
     if (existing) return existing;
-    tried.current.add(v);
+    if ((retryAt.current.get(v) ?? 0) > Date.now()) return cached ?? null;
+    const owner = scope.current;
     const req = (async () => {
       try {
-        const found = await invoke<Summary | null>("summary", {
-          tool,
-          version: v,
-          proxy,
-        });
-        if (found) {
-          setSummaries((prev) => {
-            const next = [
-              found,
-              ...prev.filter(
-                (s) =>
-                  s.version !== v &&
-                  (s.version === current || s.version === version),
-              ),
-            ];
-            try {
-              localStorage.setItem(summaryKey(tool), JSON.stringify(next));
-            } catch {
-              /* 仅本次保留 */
-            }
-            return next;
-          });
+        const found = await invoke<Summary | null>("summary", { tool, version: v, proxy });
+        if (!owner.valid()) return null;
+        if (found && found.version === v && found.tool === tool) {
+          const updated = { ...found, checkedAt: Date.now() };
+          const next = [
+            updated,
+            ...summaryRows.current.filter((s) =>
+              s.version !== v && (s.version === current || s.version === version)),
+          ];
+          summaryRows.current = next;
+          setSummaries(next);
+          if (!owner.save(summaryKey(tool), next)) setError("仅本次保留，无法写入缓存");
+          return updated;
         }
-        return found;
       } catch {
-        return null;
-      } finally {
-        inflight.current.delete(v);
+        // Offline: retain the last good summary or fall back to official notes.
       }
+      if (owner.valid()) retryAt.current.set(v, Date.now() + retryDelay);
+      return cached ?? null;
     })();
     inflight.current.set(v, req);
-    return req;
+    try {
+      return await req;
+    } finally {
+      if (inflight.current.get(v) === req) inflight.current.delete(v);
+    }
   }
 
-  /* 静默预热默认版本中文摘要，避免展开时先闪英文再硬切中文 */
   useEffect(() => {
-    if (summaries.some((s) => s.version === version)) return;
-    if (tried.current.has(version)) return;
-    void fetchSummary(version);
-  }, [tool, version, proxy, cacheGen]);
+    if (!cacheGen) void fetchSummary(version);
+  }, [tool, version, proxy, cacheGen, fresh]);
 
   async function probeAgyLatest() {
     if (tool !== "agy") return;
-    const foundSum = await invoke<Summary | null>("summary_latest", {
-      tool,
-      proxy,
-    }).catch(() => null);
-    if (foundSum) {
-      setLatestSummary(foundSum);
+    const owner = scope.current;
+    const found = await invoke<Summary | null>("summary_latest", { tool, proxy }).catch(() => null);
+    if (!owner.valid()) return;
+    if (found) {
+      setLatestSummary(found);
       return;
     }
-    const foundNote = await invoke<Note | null>("notes_latest", {
-      tool,
-      proxy,
-    }).catch(() => null);
-    if (foundNote) {
-      setLatestNote(foundNote);
-    }
+    const fallback = await invoke<Note | null>("notes_latest", { tool, proxy }).catch(() => null);
+    if (owner.valid() && fallback) setLatestNote(fallback);
   }
 
   async function loadNote(v: string) {
-    if (notes.some((n) => n.version === v)) return;
+    if (noteRows.current.some((n) => n.version === v)) return;
+    const owner = scope.current;
     setBusy(true);
     setError("");
     try {
       const record = await invoke<Note>("notes", { tool, version: v, proxy });
-      setNotes((prev) => {
-        const result = [
-          record,
-          ...prev.filter(
-            (n) =>
-              n.version !== v &&
-              (n.version === current || n.version === version),
-          ),
-        ];
-        try {
-          localStorage.setItem(noteKey(tool), JSON.stringify(result));
-        } catch {
-          setError("仅本次保留，无法写入缓存");
-        }
-        return result;
-      });
+      if (!owner.valid()) return;
+      const result = [
+        record,
+        ...noteRows.current.filter((n) =>
+          n.version !== v && (n.version === current || n.version === version)),
+      ];
+      noteRows.current = result;
+      setNotes(result);
+      if (!owner.save(noteKey(tool), result)) setError("仅本次保留，无法写入缓存");
     } catch (e) {
+      if (!owner.valid()) return;
       const msg = String(e);
       if (tool === "agy" && msg.includes("尚未收录")) {
         await probeAgyLatest();
-        setError("");
       } else {
         setError(msg);
       }
     } finally {
-      setBusy(false);
+      if (owner.valid()) setBusy(false);
     }
   }
 
   async function load(v: string) {
     if (busy || probing) return;
+    const owner = scope.current;
     setSelected(v);
     setError("");
     setShowLatest(false);
-    if (summaries.some((s) => s.version === v)) return;
-    const cachedNote = notes.find((n) => n.version === v);
-    if (!tried.current.has(v) || inflight.current.has(v)) {
-      setProbing(true);
-      const found = await fetchSummary(v);
-      setProbing(false);
-      if (found) return;
+    if (summaryRows.current.some((s) => s.version === v) ||
+        noteRows.current.some((n) => n.version === v)) {
+      void fetchSummary(v);
+      return;
     }
-    if (!cachedNote) await loadNote(v);
+    setProbing(true);
+    const found = await fetchSummary(v);
+    if (!owner.valid()) return;
+    setProbing(false);
+    if (!found) await loadNote(v);
   }
 
   const latestFallbackVer = latestSummary?.version || latestNote?.version;
@@ -458,13 +397,7 @@ export function Notes({
     <details
       className="fold-sec"
       onToggle={(e) => {
-        if (!e.currentTarget.open) return;
-        if (
-          !summary &&
-          (!note || !tried.current.has(active) || inflight.current.has(active))
-        ) {
-          void load(active);
-        }
+        if (e.currentTarget.open) void load(active);
       }}
     >
       <summary>

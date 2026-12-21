@@ -1,6 +1,8 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 mod context;
 mod engine;
+#[cfg(windows)]
+mod job;
 mod releases;
 mod safety;
 mod summaries;
@@ -73,8 +75,8 @@ async fn summary_latest(tool: Tool, proxy: String) -> Result<Option<summaries::S
     worker(move || summaries::latest(tool, &Network::new(&proxy)?)).await
 }
 #[tauri::command]
-async fn proxy_down(proxy: String) -> Result<bool> {
-    worker(move || Ok(Network::new(&proxy)?.disconnected())).await
+async fn proxy_down(proxy: String, tool: Tool) -> Result<bool> {
+    worker(move || Ok(Network::new(&proxy)?.disconnected(tool))).await
 }
 #[tauri::command]
 fn release_page(tool: Tool, version: String) -> Result<()> {
@@ -87,15 +89,18 @@ async fn update(
     proxy: String,
     from: String,
     target: String,
+    task_id: String,
     progress: Channel<String>,
 ) -> Result<Local> {
     BUSY.compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
         .map_err(|_| "已有任务执行中")?;
     let guard = Guard;
+    let task = engine::Task::begin(task_id)?;
     worker(move || {
         let _hold = guard;
         let _lock = safety::acquire(&cache(&app)?)?;
         engine::upgrade(
+            &task,
             tool,
             &Network::new(&proxy)?,
             &engine::prefix(tool)?,
@@ -109,6 +114,10 @@ async fn update(
         )
     })
     .await
+}
+#[tauri::command]
+fn cancel_update(task_id: String) -> Result<bool> {
+    engine::cancel_active(&task_id)
 }
 #[tauri::command]
 async fn diagnose(tool: Tool, proxy: String) -> Result<String> {
@@ -147,6 +156,10 @@ async fn diagnose(tool: Tool, proxy: String) -> Result<String> {
 #[tauri::command]
 fn official_page(tool: Tool) -> Result<()> {
     open_url(tool.manual())
+}
+#[tauri::command]
+async fn restore_context(tool: Tool, revision: String) -> Result<()> {
+    worker(move || context::restore(tool, &revision)).await
 }
 #[tauri::command]
 async fn codex_context_get() -> Result<context::CodexContextState> {
@@ -209,10 +222,12 @@ fn main() {
             summary,
             summary_latest,
             update,
+            cancel_update,
             diagnose,
             release_page,
             proxy_down,
             official_page,
+            restore_context,
             codex_context_get,
             codex_context_sync,
             codex_context_set,

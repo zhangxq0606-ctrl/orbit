@@ -1,4 +1,4 @@
-import { mkdirSync, existsSync, readFileSync, writeFileSync } from "node:fs";
+import { openSync, closeSync, renameSync, rmSync, mkdirSync, existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 
@@ -269,58 +269,93 @@ export function parseArgs(argv) {
   return args;
 }
 
+// Never truncate a previously valid summary if writing its replacement fails.
+function replaceJson(path, content) {
+  const temporary = path + "." + process.pid + ".tmp";
+  const fd = openSync(temporary, "wx");
+  try {
+    try {
+      writeFileSync(fd, content, "utf8");
+    } finally {
+      closeSync(fd);
+    }
+    renameSync(temporary, path);
+  } catch (error) {
+    rmSync(temporary, { force: true });
+    throw error;
+  }
+}
+
+export async function generateBatch(args, latest, summarize) {
+  const tools = args.tool ? [args.tool] : Object.keys(REPOS);
+  const outRoot = resolve(args.out);
+  const failed = [];
+  let completed = 0;
+  for (const tool of tools) {
+    if (!Object.hasOwn(REPOS, tool)) throw new Error(`Unsupported tool: ${tool}`);
+    let stage = "source";
+    try {
+      const release = await latest(tool);
+      if (!release) {
+        console.log(`[skip] ${tool}: no matching stable release found`);
+        continue;
+      }
+      if (!STABLE_RE.test(release.version)) throw new Error("Invalid release version");
+      const dir = join(outRoot, tool);
+      const target = join(dir, `${release.version}.json`);
+      stage = "cache";
+      let existing;
+      if (!args.force && existsSync(target)) {
+        try {
+          existing = JSON.parse(readFileSync(target, "utf8"));
+        } catch (error) {
+          if (!(error instanceof SyntaxError)) throw error;
+          // Regenerate malformed JSON only after a new draft passes validation.
+        }
+      }
+      if (validateSummary(existing, tool, release.version)) {
+        if (tool === "agy" && !args.dryRun)
+          replaceJson(join(dir, "latest.json"), JSON.stringify(existing, null, 2) + "\n");
+        console.log(`[cached] ${tool} ${release.version}`);
+      } else if (args.dryRun) {
+        console.log(`[plan] ${tool} ${release.version} -> ${target}${args.force ? " (force)" : ""}`);
+      } else {
+        stage = "model";
+        const draft = await summarize(tool, release);
+        stage = "validation";
+        const summary = normalizeDraft(draft, { ...release, tool });
+        if (!validateSummary(summary, tool, release.version)) throw new Error("Invalid summary");
+        const serialized = JSON.stringify(summary, null, 2) + "\n";
+        stage = "write";
+        mkdirSync(dir, { recursive: true });
+        replaceJson(target, serialized);
+        if (tool === "agy") replaceJson(join(dir, "latest.json"), serialized);
+        console.log(`[wrote] ${tool} ${release.version}`);
+      }
+      completed++;
+    } catch {
+      // Upstream responses may contain private text. Report only the tool and stage.
+      failed.push(`${tool} (${stage})`);
+    }
+  }
+  if (failed.length) {
+    const report = `Summary failures: ${failed.join(", ")}. Completed: ${completed}.`;
+    if (!completed) throw new Error(report);
+    console.warn(`::warning::${report}`);
+  }
+  return { completed, failed };
+}
+
 async function main() {
   const args = parseArgs(process.argv.slice(2));
-  const targetTools = args.tool ? [args.tool] : Object.keys(REPOS);
-  for (const t of targetTools) {
-    if (!REPOS[t]) throw new Error(`Unsupported tool: ${t}`);
-  }
   const apiBase = process.env.SUMMARY_API_BASE || "https://api.openai.com/v1";
   const apiKey = process.env.SUMMARY_API_KEY || "";
   const model = process.env.SUMMARY_MODEL || "";
   if (!args.dryRun && (!apiKey || !model)) {
     throw new Error("SUMMARY_API_KEY and SUMMARY_MODEL are required (or use --dry-run)");
   }
-  const outRoot = resolve(args.out);
-  for (const tool of targetTools) {
-    const release = await fetchLatestRelease(tool);
-    if (!release) {
-      console.log(`[skip] ${tool}: no matching stable release found`);
-      continue;
-    }
-    const targetPath = join(outRoot, tool, `${release.version}.json`);
-    if (!args.force && existsSync(targetPath)) {
-      try {
-        const existingRaw = readFileSync(targetPath, "utf8");
-        const existing = JSON.parse(existingRaw);
-        if (validateSummary(existing, tool, release.version)) {
-          if (tool === "agy") {
-            writeFileSync(join(outRoot, tool, "latest.json"), existingRaw, "utf8");
-          }
-          console.log(`[cached] ${tool} ${release.version} already valid`);
-          continue;
-        }
-      } catch {
-        // Invalid existing file will be regenerated below.
-      }
-    }
-    if (args.dryRun) {
-      console.log(`[plan] ${tool} ${release.version} -> ${targetPath}${args.force ? " (force)" : ""}`);
-      continue;
-    }
-    const draft = await callModel({ apiBase, apiKey, model, tool, release });
-    const summary = normalizeDraft(draft, { tool, ...release });
-    if (!validateSummary(summary, tool, release.version)) {
-      throw new Error(`Generated summary failed validation for ${tool} ${release.version}`);
-    }
-    const serialized = JSON.stringify(summary, null, 2) + "\n";
-    mkdirSync(join(outRoot, tool), { recursive: true });
-    writeFileSync(targetPath, serialized, "utf8");
-    if (tool === "agy") {
-      writeFileSync(join(outRoot, tool, "latest.json"), serialized, "utf8");
-    }
-    console.log(`[wrote] ${tool} ${release.version}`);
-  }
+  await generateBatch(args, fetchLatestRelease, (tool, release) =>
+    callModel({ apiBase, apiKey, model, tool, release }));
 }
 
 const isMain = process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href;

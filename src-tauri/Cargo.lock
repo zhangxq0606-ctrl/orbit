@@ -307,6 +307,7 @@ dependencies = [
  "serde_json",
  "tauri",
  "tauri-build",
+ "toml_edit",
 ]
 
 [[package]]
@@ -3499,6 +3500,7 @@ dependencies = [
  "indexmap",
  "toml_datetime",
  "toml_parser",
+ "toml_writer",
  "winnow",
 ]
 

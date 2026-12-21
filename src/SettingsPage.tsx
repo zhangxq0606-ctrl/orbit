@@ -1,7 +1,8 @@
 import React, { useEffect, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { OrbitMark } from "./Icons";
-import { OrbitalTrack, clearNotesCache, countNotesCache } from "./Notes";
+import { OrbitalTrack } from "./Notes";
+import { clearNotesCache, countNotesCache, observeNotes } from "./notesCache";
 import { catalog, ids, type Id } from "./library";
 
 const APP_VERSION = "0.1.0";
@@ -144,7 +145,15 @@ export function SettingsPage({
   const [ok, setOk] = useState(true);
   const [testing, setTesting] = useState(false);
   const [cacheCount, setCacheCount] = useState(() => countNotesCache(ids));
-  const [cleared, setCleared] = useState(false);
+  const [cacheMessage, setCacheMessage] = useState("");
+  useEffect(() => {
+    const sync = () => {
+      setCacheCount(countNotesCache(ids));
+      setCacheMessage("");
+    };
+    sync();
+    return observeNotes(sync);
+  }, []);
 
   useEffect(() => {
     setMode(currentProxy.startsWith("http") ? "manual" : currentProxy);
@@ -358,8 +367,8 @@ export function SettingsPage({
               <div className="kv-label">
                 <span className="kv-name">摘要缓存</span>
                 <span className="kv-meta">
-                  {cleared
-                    ? "已清空"
+                  {cacheMessage
+                    ? cacheMessage
                     : cacheCount > 0
                       ? `${cacheCount} 条`
                       : "空"}
@@ -370,9 +379,8 @@ export function SettingsPage({
                 className="btn-quiet-sm"
                 disabled={cacheCount === 0}
                 onClick={() => {
-                  clearNotesCache(ids);
-                  setCacheCount(0);
-                  setCleared(true);
+                  const cleared = clearNotesCache(ids);
+                  setCacheMessage(cleared ? "已清空" : "部分缓存未清除，请重试");
                   onClearCache();
                 }}
               >

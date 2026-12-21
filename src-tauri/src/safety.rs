@@ -44,26 +44,11 @@ pub fn in_use(tool: Tool, root: &Path) -> Result<bool> {
     ])
     .env("LIBRARY_ENTRY", entry.to_string_lossy().replace('/', "\\"))
     .env("LIBRARY_PROCESS", tool.name());
-    let mut child = proc
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .spawn()
-        .map_err(|_| "无法检查运行中的任务")?;
-    let start = std::time::Instant::now();
-    loop {
-        if let Some(exit) = child.try_wait().map_err(|_| "进程检查失败")? {
-            return match exit.code() {
-                Some(0) => Ok(false),
-                Some(17) => Ok(true),
-                _ => Err("未能核对进程占用，已停止更新".into()),
-            };
-        }
-        if start.elapsed().as_secs() >= 8 {
-            let _ = child.kill();
-            let _ = child.wait();
-            return Err("进程检查超时，未启动更新".into());
-        }
-        std::thread::sleep(std::time::Duration::from_millis(60))
+    let exit = crate::engine::probe(&mut proc, 8).map_err(|e| format!("无法检查进程占用：{e}"))?;
+    match exit.status.code() {
+        Some(0) => Ok(false),
+        Some(17) => Ok(true),
+        _ => Err("未能核对进程占用，已停止更新".into()),
     }
 }
 

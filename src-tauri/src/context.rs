@@ -4,6 +4,8 @@ use serde_json::Value;
 use std::{
     collections::HashMap,
     env, fs,
+    fs::OpenOptions,
+    io::Write,
     path::{Path, PathBuf},
     time::{SystemTime, UNIX_EPOCH},
 };
@@ -17,6 +19,7 @@ pub struct CodexModelItem {
     pub current_window: u64,
     pub compact_limit: Option<u64>,
     pub default_window: u64,
+    pub has_default: bool,
     pub max_window: u64,
     pub preset: String,
 }
@@ -24,6 +27,7 @@ pub struct CodexModelItem {
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CodexContextState {
+    pub undo_revision: Option<String>,
     pub cache_exists: bool,
     pub catalog_exists: bool,
     pub config_exists: bool,
@@ -52,6 +56,7 @@ pub struct OpenCodeModelItem {
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct OpenCodeContextState {
+    pub undo_revision: Option<String>,
     pub exists: bool,
     pub config_path: String,
     pub compaction_auto: bool,
@@ -63,6 +68,7 @@ pub struct OpenCodeContextState {
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct KimiContextState {
+    pub undo_revision: Option<String>,
     pub exists: bool,
     pub config_path: String,
     pub compaction_trigger_ratio: Option<f64>,
@@ -77,24 +83,166 @@ fn home_dir() -> Result<PathBuf> {
         .ok_or_else(|| "无法定位用户主目录".into())
 }
 
-fn write_atomic(path: &Path, content: &str) -> Result<()> {
-    let parent = path.parent().ok_or("无效的目标路径")?;
-    fs::create_dir_all(parent).map_err(|_| "无法创建配置目录")?;
+#[derive(serde::Deserialize, Serialize)]
+struct Undo {
+    revision: String,
+    before: String,
+    after: String,
+}
+
+fn read_optional(path: &Path) -> Result<Option<String>> {
+    match fs::symlink_metadata(path) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Ok(meta) if meta.file_type().is_file() => fs::read_to_string(path)
+            .map(Some)
+            .map_err(|_| "无法读取原文件，未覆盖配置".into()),
+        _ => Err("配置或备份路径不可用，已停止写入".into()),
+    }
+}
+
+fn replace_file(path: &Path, content: &str, verify: impl FnOnce() -> Result<()>) -> Result<()> {
     let stamp = SystemTime::now()
         .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_nanos())
-        .unwrap_or(0);
-    let name = path
-        .file_name()
-        .and_then(|n| n.to_str())
-        .unwrap_or("config");
-    let tmp = parent.join(format!(".{name}.orbit-{}-{stamp}.tmp", std::process::id()));
-    fs::write(&tmp, content.as_bytes()).map_err(|_| "写入临时配置文件失败")?;
-    if fs::rename(&tmp, path).is_err() {
-        let _ = fs::remove_file(&tmp);
-        return Err("原子替换配置文件失败，请检查文件是否被占用".into());
+        .map_err(|_| "系统时间异常")?
+        .as_nanos();
+    let tmp = path.with_extension(format!("orbit-{}-{stamp}.tmp", std::process::id()));
+    let mut file = OpenOptions::new()
+        .create_new(true)
+        .write(true)
+        .open(&tmp)
+        .map_err(|_| "无法创建临时文件")?;
+    let result = file
+        .write_all(content.as_bytes())
+        .and_then(|_| file.sync_all());
+    drop(file);
+    // Check after syncing the temporary file, immediately before replacement.
+    let result = result
+        .map_err(|_| "临时文件写入失败".to_string())
+        .and_then(|_| verify())
+        .and_then(|_| {
+            fs::rename(&tmp, path)
+                .map_err(|_| "保存失败，请检查文件占用、权限和可用空间".to_string())
+        });
+    if let Err(error) = result {
+        if let Err(e) = fs::remove_file(&tmp) {
+            eprintln!("清理临时配置失败：{:?}", e.kind());
+        }
+        return Err(error);
     }
     Ok(())
+}
+
+fn undo_path(path: &Path) -> PathBuf {
+    let name = path
+        .file_name()
+        .expect("fixed config path")
+        .to_string_lossy();
+    path.with_file_name(format!(".{name}.orbit-undo"))
+}
+
+fn read_undo(path: &Path) -> Result<Option<Undo>> {
+    read_optional(&undo_path(path))?
+        .map(|s| serde_json::from_str(&s).map_err(|_| "已有备份损坏，已停止覆盖".into()))
+        .transpose()
+}
+
+fn undo_revision(path: &Path) -> Option<String> {
+    match read_undo(path) {
+        Ok(Some(entry)) if fs::read_to_string(path).is_ok_and(|s| s == entry.after) => {
+            Some(entry.revision)
+        }
+        Err(e) => {
+            eprintln!("{e}");
+            None
+        }
+        _ => None,
+    }
+}
+
+// Serialize Orbit writers across processes. Re-read under the lock before replacing.
+fn save_config(path: &Path, expected: Option<&str>, next: &str) -> Result<()> {
+    let dir = path.parent().ok_or("配置路径无效")?;
+    fs::create_dir_all(dir).map_err(|_| "无法创建配置目录")?;
+    let lock = OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .read(true)
+        .write(true)
+        .open(dir.join(".orbit-write.lock"))
+        .map_err(|_| "不能创建配置写入锁")?;
+    lock.try_lock()
+        .map_err(|_| "另一个窗口正在保存，请重新检测")?;
+    let check = || -> Result<()> {
+        if read_optional(path)?.as_deref() != expected {
+            return Err("文件已被其他程序修改，请重新检测后再操作".into());
+        }
+        Ok(())
+    };
+    check()?;
+    if expected == Some(next) {
+        return Ok(());
+    }
+    if let Some(before) = expected {
+        let previous = read_undo(path)?;
+        let entry = Undo {
+            revision: SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map_err(|_| "系统时间异常")?
+                .as_nanos()
+                .to_string(),
+            before: before.to_owned(),
+            after: next.to_owned(),
+        };
+        replace_file(
+            &undo_path(path),
+            &serde_json::to_string(&entry).map_err(|_| "无法生成恢复记录")?,
+            || Ok(()),
+        )?;
+        if let Err(error) = replace_file(path, next, check) {
+            if let Some(old) = previous {
+                let raw = serde_json::to_string(&old).map_err(|_| "无法还原上次备份")?;
+                replace_file(&undo_path(path), &raw, || Ok(()))
+                    .map_err(|_| "未保存，且无法还原上次备份")?;
+            }
+            return Err(error);
+        }
+        return Ok(());
+    }
+    if read_undo(path)?.is_some_and(|old| old.after == next) {
+        return Err("检测到同名文件的旧备份，请先移走备份再创建".into());
+    }
+    replace_file(path, next, check)
+}
+
+fn restore_in(home: &Path, tool: crate::engine::Tool, revision: &str) -> Result<()> {
+    use crate::engine::Tool;
+    let path = match tool {
+        Tool::Codex => home.join(".codex/model-catalog.json"),
+        Tool::Opencode => opencode_config_path(home),
+        Tool::Kimi => home.join(".kimi-code/config.toml"),
+        _ => return Err("该工具不支持配置恢复".into()),
+    };
+    let entry = read_undo(&path)?.ok_or("没有可用备份")?;
+    if entry.revision != revision {
+        return Err("备份已变化，请重新检测后再操作".into());
+    }
+    match tool {
+        Tool::Codex => {
+            parse_catalog(&entry.before)?;
+        }
+        Tool::Opencode => {
+            validate_opencode(&entry.before)?;
+        }
+        Tool::Kimi => {
+            validate_kimi(&entry.before)?;
+        }
+        _ => unreachable!(),
+    }
+    save_config(&path, Some(&entry.after), &entry.before)
+}
+
+pub fn restore(tool: crate::engine::Tool, revision: &str) -> Result<()> {
+    restore_in(&home_dir()?, tool, revision)
 }
 
 /* ==================== Codex ==================== */
@@ -219,18 +367,11 @@ fn inspect_codex_toml(raw: &str) -> CodexTomlMeta {
     meta
 }
 
-fn read_json_value(path: &Path) -> Result<Value> {
-    let raw = fs::read_to_string(path).map_err(|_| "读取配置文件失败")?;
-    serde_json::from_str(&raw).map_err(|_| "JSON 配置文件格式异常".into())
-}
-
 fn codex_inspect_in(home: &Path) -> Result<CodexContextState> {
     let codex_dir = home.join(".codex");
-    let cache_path = codex_dir.join("models_cache.json");
     let catalog_path = codex_dir.join("model-catalog.json");
     let config_path = codex_dir.join("config.toml");
 
-    let cache_exists = cache_path.is_file();
     let catalog_exists = catalog_path.is_file();
     let config_exists = config_path.is_file();
 
@@ -262,22 +403,10 @@ fn codex_inspect_in(home: &Path) -> Result<CodexContextState> {
         None => (false, None),
     };
 
-    let cache_models: Vec<Value> = if cache_exists {
-        read_json_value(&cache_path)
-            .ok()
-            .and_then(|v| v.get("models").and_then(|m| m.as_array()).cloned())
-            .unwrap_or_default()
-    } else {
-        Vec::new()
-    };
-
-    let catalog_models: Vec<Value> = if catalog_exists {
-        read_json_value(&catalog_path)
-            .ok()
-            .and_then(|v| v.get("models").and_then(|m| m.as_array()).cloned())
-            .unwrap_or_default()
-    } else {
-        Vec::new()
+    let cache_models = model_cache(home).unwrap_or_default();
+    let catalog_models = match read_optional(&catalog_path)? {
+        Some(raw) => parse_catalog(&raw)?["models"].as_array().unwrap().clone(),
+        None => Vec::new(),
     };
 
     let mut catalog_map: HashMap<String, &Value> = HashMap::new();
@@ -287,11 +416,12 @@ fn codex_inspect_in(home: &Path) -> Result<CodexContextState> {
         }
     }
 
-    let source_list = if !cache_models.is_empty() {
-        &cache_models
-    } else {
-        &catalog_models
-    };
+    let usable_cache = !cache_models.is_empty();
+    let source_list = cache_models.iter().chain(
+        catalog_models
+            .iter()
+            .filter(|m| !cache_models.iter().any(|c| c["slug"] == m["slug"])),
+    );
 
     let mut stale_count = 0usize;
     let mut rows: Vec<(u64, CodexModelItem)> = Vec::new();
@@ -311,6 +441,7 @@ fn codex_inspect_in(home: &Path) -> Result<CodexContextState> {
         if catalog_exists && !catalog_map.contains_key(slug) {
             stale_count += 1;
         }
+        let has_default = usable_cache && cache_models.iter().any(|c| c["slug"] == slug);
         let default_window = m
             .get("context_window")
             .and_then(|v| v.as_u64())
@@ -324,23 +455,20 @@ fn codex_inspect_in(home: &Path) -> Result<CodexContextState> {
             .and_then(|v| v.as_str())
             .unwrap_or(slug)
             .to_string();
-        let priority = m
-            .get("priority")
-            .and_then(|v| v.as_u64())
-            .unwrap_or(999);
+        let priority = m.get("priority").and_then(|v| v.as_u64()).unwrap_or(999);
 
         let cat_entry = catalog_map.get(slug).copied();
         let current_window = cat_entry
             .and_then(|c| c.get("context_window").and_then(|v| v.as_u64()))
             .unwrap_or(default_window);
-        let compact_limit = cat_entry
-            .and_then(|c| c.get("auto_compact_token_limit").and_then(|v| v.as_u64()));
+        let compact_limit =
+            cat_entry.and_then(|c| c.get("auto_compact_token_limit").and_then(|v| v.as_u64()));
 
         let preset = if current_window == 256_000 && compact_limit == Some(220_000) {
             "256"
         } else if current_window == 512_000 && compact_limit == Some(440_000) {
             "512"
-        } else if current_window == default_window && compact_limit.is_none() {
+        } else if has_default && current_window == default_window && compact_limit.is_none() {
             "default"
         } else {
             "custom"
@@ -356,6 +484,7 @@ fn codex_inspect_in(home: &Path) -> Result<CodexContextState> {
                 current_window,
                 compact_limit,
                 default_window,
+                has_default,
                 max_window,
                 preset,
             },
@@ -370,7 +499,8 @@ fn codex_inspect_in(home: &Path) -> Result<CodexContextState> {
     });
 
     Ok(CodexContextState {
-        cache_exists,
+        undo_revision: undo_revision(&catalog_path),
+        cache_exists: usable_cache,
         catalog_exists,
         config_exists,
         catalog_path: catalog_path.to_string_lossy().into_owned(),
@@ -384,59 +514,63 @@ fn codex_inspect_in(home: &Path) -> Result<CodexContextState> {
     })
 }
 
+fn parse_catalog(raw: &str) -> Result<Value> {
+    let val: Value = serde_json::from_str(raw).map_err(|_| "模型文件格式异常，未写入")?;
+    let models = val["models"].as_array().ok_or("缺少模型列表，未写入")?;
+    if models.is_empty() {
+        return Err("模型列表为空，未写入".into());
+    }
+    let mut seen = std::collections::HashSet::new();
+    for model in models {
+        let slug = model["slug"]
+            .as_str()
+            .filter(|s| !s.trim().is_empty())
+            .ok_or("缺少模型标识，未写入")?;
+        if model["context_window"].as_u64().unwrap_or(0) == 0 {
+            return Err("模型窗口缺失或无效，未写入".into());
+        }
+        if !seen.insert(slug) {
+            return Err("模型标识重复，未写入".into());
+        }
+    }
+    Ok(val)
+}
+
+fn model_cache(home: &Path) -> Result<Vec<Value>> {
+    let raw = read_optional(&home.join(".codex/models_cache.json"))?
+        .ok_or("请先启动 Codex 生成模型缓存")?;
+    let cache = parse_catalog(&raw)?;
+    let models = cache["models"].as_array().unwrap();
+    Ok(models.clone())
+}
+
 fn codex_sync_in(home: &Path) -> Result<CodexContextState> {
-    let codex_dir = home.join(".codex");
-    let cache_path = codex_dir.join("models_cache.json");
-    let catalog_path = codex_dir.join("model-catalog.json");
-    if !cache_path.is_file() {
-        return Err("未找到 Codex 模型缓存 models_cache.json，请先启动一次 Codex".into());
-    }
-    let cache_val = read_json_value(&cache_path)?;
-    let mut cache_models = cache_val
-        .get("models")
-        .and_then(|m| m.as_array())
-        .cloned()
-        .ok_or("models_cache.json 缺少 models 字段")?;
-
-    let mut old_overrides: HashMap<String, (u64, Option<u64>)> = HashMap::new();
-    if catalog_path.is_file() {
-        if let Ok(old_val) = read_json_value(&catalog_path) {
-            if let Some(arr) = old_val.get("models").and_then(|m| m.as_array()) {
-                for m in arr {
-                    if let (Some(slug), Some(win)) = (
-                        m.get("slug").and_then(|s| s.as_str()),
-                        m.get("context_window").and_then(|v| v.as_u64()),
-                    ) {
-                        let ac = m.get("auto_compact_token_limit").and_then(|v| v.as_u64());
-                        old_overrides.insert(slug.to_string(), (win, ac));
-                    }
+    let path = home.join(".codex/model-catalog.json");
+    let before = read_optional(&path)?;
+    let mut catalog = match &before {
+        Some(s) => parse_catalog(s)?,
+        None => serde_json::json!({"models":[]}),
+    };
+    let mut changed = false;
+    // Add missing models and fields without discarding local-only entries or overrides.
+    let models = catalog["models"].as_array_mut().unwrap();
+    for cached in model_cache(home)? {
+        if let Some(existing) = models.iter_mut().find(|m| m["slug"] == cached["slug"]) {
+            let fields = existing.as_object_mut().unwrap();
+            for (key, value) in cached.as_object().unwrap() {
+                if key != "auto_compact_token_limit" && !fields.contains_key(key) {
+                    changed = true;
+                    fields.insert(key.clone(), value.clone());
                 }
             }
+        } else {
+            changed = true;
+            models.push(cached);
         }
     }
-
-    for item in &mut cache_models {
-        let Some(obj) = item.as_object_mut() else {
-            continue;
-        };
-        let Some(slug) = obj.get("slug").and_then(|s| s.as_str()).map(str::to_string) else {
-            continue;
-        };
-        let default_win = obj.get("context_window").and_then(|v| v.as_u64());
-        if let Some((prev_win, prev_ac)) = old_overrides.get(&slug) {
-            let customized = prev_ac.is_some() || default_win != Some(*prev_win);
-            if customized {
-                obj.insert("context_window".into(), Value::from(*prev_win));
-                if let Some(ac) = prev_ac {
-                    obj.insert("auto_compact_token_limit".into(), Value::from(*ac));
-                }
-            }
-        }
+    if changed {
+        save_config(&path, before.as_deref(), &catalog.to_string())?;
     }
-
-    let payload = serde_json::json!({ "models": cache_models });
-    let serialized = serde_json::to_string(&payload).map_err(|_| "序列化模型目录失败")?;
-    write_atomic(&catalog_path, &serialized)?;
     codex_inspect_in(home)
 }
 
@@ -444,46 +578,31 @@ fn codex_set_model_in(home: &Path, slug: &str, preset: &str) -> Result<CodexCont
     if !matches!(preset, "256" | "512" | "default") {
         return Err("不支持的档位，可选 256 / 512 / default".into());
     }
-    let codex_dir = home.join(".codex");
-    let cache_path = codex_dir.join("models_cache.json");
-    let catalog_path = codex_dir.join("model-catalog.json");
-
-    if !catalog_path.is_file() {
-        codex_sync_in(home)?;
-    }
-
-    let cache_defaults: HashMap<String, Value> = if cache_path.is_file() {
-        read_json_value(&cache_path)
-            .ok()
-            .and_then(|v| v.get("models").and_then(|m| m.as_array()).cloned())
-            .unwrap_or_default()
-            .into_iter()
-            .filter_map(|m| {
-                let s = m.get("slug").and_then(|v| v.as_str())?.to_string();
-                Some((s, m))
-            })
-            .collect()
+    let catalog_path = home.join(".codex/model-catalog.json");
+    let before = read_optional(&catalog_path)?;
+    let local = before.as_deref().map(parse_catalog).transpose()?;
+    let needs_cache = preset == "default"
+        || !local.as_ref().is_some_and(|v| {
+            v["models"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|m| m["slug"] == slug)
+        });
+    let cache = if needs_cache {
+        model_cache(home)?
     } else {
-        HashMap::new()
+        Vec::new()
     };
-
-    let mut catalog = read_json_value(&catalog_path)?;
-    let models = catalog
-        .get_mut("models")
-        .and_then(|m| m.as_array_mut())
-        .ok_or("model-catalog.json 格式异常")?;
-
-    if !models
-        .iter()
-        .any(|m| m.get("slug").and_then(|s| s.as_str()) == Some(slug))
-    {
-        if let Some(from_cache) = cache_defaults.get(slug) {
-            models.push(from_cache.clone());
-        } else {
-            return Err(format!("模型目录中未找到 {slug}").into());
-        }
+    let cached = cache.iter().find(|m| m["slug"] == slug);
+    let mut catalog = match local {
+        Some(v) => v,
+        None => serde_json::json!({"models":cache}),
+    };
+    let models = catalog["models"].as_array_mut().unwrap();
+    if !models.iter().any(|m| m["slug"] == slug) {
+        models.push(cached.ok_or("缓存中没有该模型，未写入")?.clone());
     }
-
     let target = models
         .iter_mut()
         .find(|m| m.get("slug").and_then(|s| s.as_str()) == Some(slug))
@@ -511,20 +630,17 @@ fn codex_set_model_in(home: &Path, slug: &str, preset: &str) -> Result<CodexCont
             target.insert("auto_compact_token_limit".into(), Value::from(440_000u64));
         }
         "default" => {
-            if let Some(def_win) = cache_defaults
-                .get(slug)
-                .and_then(|m| m.get("context_window"))
-                .and_then(|v| v.as_u64())
-            {
-                target.insert("context_window".into(), Value::from(def_win));
-            }
+            let def_win = cached
+                .and_then(|m| m["context_window"].as_u64())
+                .ok_or("缓存中没有该模型的默认窗口，未修改")?;
+            target.insert("context_window".into(), Value::from(def_win));
             target.remove("auto_compact_token_limit");
         }
         _ => unreachable!(),
     }
 
     let serialized = serde_json::to_string(&catalog).map_err(|_| "序列化模型目录失败")?;
-    write_atomic(&catalog_path, &serialized)?;
+    save_config(&catalog_path, before.as_deref(), &serialized)?;
     codex_inspect_in(home)
 }
 
@@ -819,7 +935,7 @@ fn jsonc_set_path(raw: &str, path: &[&str], val_literal: &str) -> Result<String>
             } else {
                 format!(
                     "{}{nl}{fragment}{nl}{parent_indent}{}",
-                    &raw[..cur_start + 1],
+                    &raw[..close_pos],
                     &raw[close_pos..]
                 )
             };
@@ -830,6 +946,15 @@ fn jsonc_set_path(raw: &str, path: &[&str], val_literal: &str) -> Result<String>
         }
     }
     Err("未能定位目标配置节点".into())
+}
+
+fn validate_opencode(raw: &str) -> Result<()> {
+    let v: Value =
+        serde_json::from_str(&strip_jsonc(raw)).map_err(|_| "OpenCode 配置格式异常，未写入")?;
+    if !v.is_object() {
+        return Err("OpenCode 配置必须是对象".into());
+    }
+    Ok(())
 }
 
 fn opencode_config_path(home: &Path) -> PathBuf {
@@ -849,6 +974,7 @@ fn opencode_inspect_in(home: &Path) -> Result<OpenCodeContextState> {
     let path = opencode_config_path(home);
     if !path.is_file() {
         return Ok(OpenCodeContextState {
+            undo_revision: undo_revision(&path),
             exists: false,
             config_path: path.to_string_lossy().into_owned(),
             compaction_auto: true,
@@ -916,6 +1042,7 @@ fn opencode_inspect_in(home: &Path) -> Result<OpenCodeContextState> {
     });
 
     Ok(OpenCodeContextState {
+        undo_revision: undo_revision(&path),
         exists: true,
         config_path: path.to_string_lossy().into_owned(),
         compaction_auto,
@@ -931,13 +1058,21 @@ fn opencode_set_compaction_in(
     keep_tokens: Option<u64>,
 ) -> Result<OpenCodeContextState> {
     let path = opencode_config_path(home);
-    let mut raw = if path.is_file() {
-        fs::read_to_string(&path).map_err(|_| "无法读取 OpenCode 配置文件")?
-    } else {
-        "{\n  \"$schema\": \"https://opencode.ai/config.json\"\n}\n".to_string()
-    };
+    let before = read_optional(&path)?;
+    let mut raw = before.clone().unwrap_or_else(|| {
+        r#"{
+  "$schema": "https://opencode.ai/config.json"
+}
+"#
+        .to_owned()
+    });
+    validate_opencode(&raw)?;
     if let Some(a) = auto {
-        raw = jsonc_set_path(&raw, &["compaction", "auto"], if a { "true" } else { "false" })?;
+        raw = jsonc_set_path(
+            &raw,
+            &["compaction", "auto"],
+            if a { "true" } else { "false" },
+        )?;
     }
     if let Some(tokens) = keep_tokens {
         if !(1_000..=500_000).contains(&tokens) {
@@ -945,7 +1080,7 @@ fn opencode_set_compaction_in(
         }
         raw = jsonc_set_path(&raw, &["compaction", "keep", "tokens"], &tokens.to_string())?;
     }
-    write_atomic(&path, &raw)?;
+    save_config(&path, before.as_deref(), &raw)?;
     opencode_inspect_in(home)
 }
 
@@ -965,183 +1100,99 @@ fn opencode_set_model_context_in(
     let raw = fs::read_to_string(&path).map_err(|_| "无法读取 OpenCode 配置文件")?;
     let updated = jsonc_set_path(
         &raw,
-        &["provider", provider_id, "models", model_id, "limit", "context"],
+        &[
+            "provider",
+            provider_id,
+            "models",
+            model_id,
+            "limit",
+            "context",
+        ],
         &context_limit.to_string(),
     )?;
-    write_atomic(&path, &updated)?;
+    validate_opencode(&raw)?;
+    save_config(&path, Some(&raw), &updated)?;
     opencode_inspect_in(home)
 }
 
 /* ==================== Kimi Code (Lossless TOML) ==================== */
 
-fn is_toml_section_header(trimmed: &str) -> bool {
-    trimmed.starts_with('[') && !trimmed.starts_with("[[") && trimmed.ends_with(']')
-}
-
-fn is_toml_any_table(trimmed: &str) -> bool {
-    trimmed.starts_with('[')
-}
-
-fn parse_kimi_loop_control(raw: &str) -> (Option<f64>, Option<u64>) {
-    let mut in_loop = false;
-    let mut ratio = None;
-    let mut reserved = None;
-    for line in raw.lines() {
-        let trimmed = line.trim();
-        if trimmed.is_empty() || trimmed.starts_with('#') {
-            continue;
-        }
-        if is_toml_any_table(trimmed) {
-            in_loop = is_toml_section_header(trimmed)
-                && trimmed[1..trimmed.len() - 1].trim() == "loop_control";
-            continue;
-        }
-        if !in_loop {
-            continue;
-        }
-        let Some((k, v)) = trimmed.split_once('=') else {
-            continue;
-        };
-        let val = strip_toml_inline_comment(v).replace('_', "");
-        match k.trim() {
-            "compaction_trigger_ratio" => {
-                if let Ok(parsed) = val.parse::<f64>() {
-                    ratio = Some(parsed);
-                }
-            }
-            "reserved_context_size" => {
-                if let Ok(parsed) = val.parse::<u64>() {
-                    reserved = Some(parsed);
-                }
-            }
-            _ => {}
+fn validate_kimi(raw: &str) -> Result<toml_edit::DocumentMut> {
+    let doc = raw
+        .parse::<toml_edit::DocumentMut>()
+        .map_err(|_| "Kimi 配置不是有效的 TOML，未写入")?;
+    if let Some(item) = doc.get("loop_control") {
+        let table = item
+            .as_table_like()
+            .ok_or("loop_control 格式异常，未写入")?;
+        if table.get("compaction_trigger_ratio").is_some_and(|v| {
+            !v.is_integer() && !v.is_float() || v.as_float().is_some_and(|n| !n.is_finite())
+        }) || table
+            .get("reserved_context_size")
+            .is_some_and(|v| v.as_integer().is_none_or(|n| n < 0))
+        {
+            return Err("Kimi 压缩参数格式异常，未写入".into());
         }
     }
-    (ratio, reserved)
-}
-
-fn toml_set_table_key(raw: &str, table: &str, key: &str, val_literal: &str) -> String {
-    let nl = if raw.contains("\r\n") { "\r\n" } else { "\n" };
-    let ends_nl = raw.ends_with('\n');
-    let mut lines: Vec<String> = if raw.is_empty() {
-        Vec::new()
-    } else {
-        raw.lines().map(|l| l.to_string()).collect()
-    };
-
-    let mut section_start: Option<usize> = None;
-    let mut section_end: usize = lines.len();
-
-    for (idx, line) in lines.iter().enumerate() {
-        let trimmed = line.trim();
-        if trimmed.is_empty() || trimmed.starts_with('#') {
-            continue;
-        }
-        if is_toml_any_table(trimmed) {
-            if section_start.is_some() {
-                section_end = idx;
-                break;
-            }
-            if is_toml_section_header(trimmed) && trimmed[1..trimmed.len() - 1].trim() == table {
-                section_start = Some(idx);
-            }
-        }
-    }
-
-    if let Some(start) = section_start {
-        for line in &mut lines[start + 1..section_end] {
-            let trimmed = line.trim();
-            if trimmed.is_empty() || trimmed.starts_with('#') {
-                continue;
-            }
-            if let Some((k, rest)) = line.split_once('=') {
-                if k.trim() == key {
-                    let comment = rest
-                        .find('#')
-                        .map(|ci| format!(" {}", rest[ci..].trim()))
-                        .unwrap_or_default();
-                    *line = format!("{key} = {val_literal}{comment}");
-                    let mut joined = lines.join(nl);
-                    if ends_nl || !joined.is_empty() {
-                        joined.push_str(nl);
-                    }
-                    return joined;
-                }
-            }
-        }
-        let mut insert_pos = section_end;
-        while insert_pos > start + 1 && lines[insert_pos - 1].trim().is_empty() {
-            insert_pos -= 1;
-        }
-        lines.insert(insert_pos, format!("{key} = {val_literal}"));
-    } else {
-        if !lines.is_empty() && !lines.last().unwrap().trim().is_empty() {
-            lines.push(String::new());
-        }
-        lines.push(format!("[{table}]"));
-        lines.push(format!("{key} = {val_literal}"));
-    }
-
-    let mut joined = lines.join(nl);
-    if ends_nl || !joined.is_empty() {
-        joined.push_str(nl);
-    }
-    joined
+    Ok(doc)
 }
 
 fn kimi_inspect_in(home: &Path) -> Result<KimiContextState> {
-    let path = home.join(".kimi-code").join("config.toml");
-    if !path.is_file() {
-        return Ok(KimiContextState {
-            exists: false,
-            config_path: path.to_string_lossy().into_owned(),
-            compaction_trigger_ratio: None,
-            reserved_context_size: None,
-        });
-    }
-    let raw = fs::read_to_string(&path).map_err(|_| "无法读取 Kimi Code 配置文件")?;
-    let (ratio, reserved) = parse_kimi_loop_control(&raw);
+    let path = home.join(".kimi-code/config.toml");
+    let raw = read_optional(&path)?;
+    let doc = validate_kimi(raw.as_deref().unwrap_or_default())?;
+    let get = |key: &str| doc.get("loop_control")?.get(key);
     Ok(KimiContextState {
-        exists: true,
+        undo_revision: undo_revision(&path),
+        exists: raw.is_some(),
         config_path: path.to_string_lossy().into_owned(),
-        compaction_trigger_ratio: ratio,
-        reserved_context_size: reserved,
+        compaction_trigger_ratio: get("compaction_trigger_ratio")
+            .and_then(|v| v.as_float().or_else(|| v.as_integer().map(|n| n as f64))),
+        reserved_context_size: get("reserved_context_size")
+            .and_then(|v| v.as_integer())
+            .map(|n| n as u64),
     })
 }
 
-fn kimi_set_in(
-    home: &Path,
-    ratio: Option<f64>,
-    reserved: Option<u64>,
-) -> Result<KimiContextState> {
-    let path = home.join(".kimi-code").join("config.toml");
-    let mut raw = if path.is_file() {
-        fs::read_to_string(&path).map_err(|_| "无法读取 Kimi Code 配置文件")?
-    } else {
-        String::new()
+fn kimi_set_in(home: &Path, ratio: Option<f64>, reserved: Option<u64>) -> Result<KimiContextState> {
+    use toml_edit::{Item, Table, Value};
+    let path = home.join(".kimi-code/config.toml");
+    let raw = read_optional(&path)?;
+    let mut doc = validate_kimi(raw.as_deref().unwrap_or_default())?;
+    if ratio.is_none() && reserved.is_none() {
+        return Err("未指定修改项".into());
+    }
+    let table = doc
+        .entry("loop_control")
+        .or_insert(Item::Table(Table::new()))
+        .as_table_like_mut()
+        .ok_or("压缩设置格式异常")?;
+    let mut set = |key: &str, mut value: Value| {
+        if let Some(old) = table.get_mut(key).and_then(Item::as_value_mut) {
+            *value.decor_mut() = old.decor().clone();
+            *old = value;
+        } else {
+            table.insert(key, Item::Value(value));
+        }
     };
     if let Some(r) = ratio {
         if !(0.5..=0.98).contains(&r) {
             return Err("压缩触发比例须在 50%–98% 之间".into());
         }
-        let lit = format!("{r:.2}")
-            .trim_end_matches('0')
-            .trim_end_matches('.')
-            .to_string();
-        raw = toml_set_table_key(&raw, "loop_control", "compaction_trigger_ratio", &lit);
+        set("compaction_trigger_ratio", Value::from(r));
     }
-    if let Some(res) = reserved {
-        if !(8_000..=200_000).contains(&res) {
+    if let Some(n) = reserved {
+        if !(8_000..=200_000).contains(&n) {
             return Err("预留输出空间须在 8k–200k 之间".into());
         }
-        raw = toml_set_table_key(
-            &raw,
-            "loop_control",
-            "reserved_context_size",
-            &res.to_string(),
-        );
+        set("reserved_context_size", Value::from(n as i64));
     }
-    write_atomic(&path, &raw)?;
+    let mut next = doc.to_string();
+    if raw.as_ref().is_some_and(|s| s.contains("\r\n")) {
+        next = next.replace("\r\n", "\n").replace('\n', "\r\n");
+    }
+    validate_kimi(&next)?;
+    save_config(&path, raw.as_deref(), &next)?;
     kimi_inspect_in(home)
 }
 
@@ -1209,7 +1260,8 @@ mod tests {
         let codex = home.join(".codex");
         fs::create_dir_all(&codex).unwrap();
 
-        let cfg_raw = "model = \"gpt-6.3-astra\"\nmodel_context_window = 272000\n[tui]\nfoo = true\n";
+        let cfg_raw =
+            "model = \"gpt-6.3-astra\"\nmodel_context_window = 272000\n[tui]\nfoo = true\n";
         fs::write(codex.join("config.toml"), cfg_raw).unwrap();
         fs::write(
             codex.join("models_cache.json"),
@@ -1242,10 +1294,16 @@ mod tests {
         assert_eq!(after_def.models[0].compact_limit, None);
 
         /* 绝不修改 config.toml */
-        assert_eq!(fs::read_to_string(codex.join("config.toml")).unwrap(), cfg_raw);
+        assert_eq!(
+            fs::read_to_string(codex.join("config.toml")).unwrap(),
+            cfg_raw
+        );
 
         /* 模拟 Agent 写入挂载行后立即识别为已挂载 */
-        let catalog_str = codex.join("model-catalog.json").to_string_lossy().into_owned();
+        let catalog_str = codex
+            .join("model-catalog.json")
+            .to_string_lossy()
+            .into_owned();
         fs::write(
             codex.join("config.toml"),
             format!("model = \"gpt-6.3-astra\"\nmodel_catalog_json = '{catalog_str}'\n[tui]\n"),
@@ -1336,5 +1394,107 @@ mod tests {
         assert_eq!(final_raw.matches("[loop_control]").count(), 1);
 
         let _ = fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn kimi_guarded_restore() {
+        use crate::engine::Tool::Kimi;
+        let home = temp_home("undo");
+        let path = home.join(".kimi-code/config.toml");
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let original="note = \"\"\"\n[loop_control]\n\"\"\"\n[\"loop_control\"] # custom\ncompaction_trigger_ratio = 0.85 # retained\n[[hooks]]\ncommand = 'hello'\n";
+        fs::write(&path, original).unwrap();
+        let rev = kimi_set_in(&home, Some(0.75), None)
+            .unwrap()
+            .undo_revision
+            .unwrap();
+        let next = fs::read_to_string(&path).unwrap();
+        assert!(next.contains("0.75 # retained") && next.contains("# custom"));
+        assert_eq!(
+            validate_kimi(&next).unwrap()["note"].as_str(),
+            Some("[loop_control]\n")
+        );
+        assert_eq!(
+            kimi_set_in(&home, Some(0.75), None)
+                .unwrap()
+                .undo_revision
+                .as_ref(),
+            Some(&rev)
+        );
+        restore_in(&home, Kimi, &rev).unwrap();
+        assert_eq!(fs::read_to_string(&path).unwrap(), original);
+        assert!(restore_in(&home, Kimi, &rev).is_err());
+        restore_in(&home, Kimi, &undo_revision(&path).unwrap()).unwrap();
+        assert_eq!(fs::read_to_string(&path).unwrap(), next);
+        let rev = undo_revision(&path).unwrap();
+        fs::write(&path, "# external").unwrap();
+        assert!(restore_in(&home, Kimi, &rev).is_err());
+        assert!(save_config(&path, Some(&next), "").is_err());
+        assert_eq!(fs::read_to_string(&path).unwrap(), "# external");
+        fs::write(&path, "[broken").unwrap();
+        assert!(kimi_set_in(&home, Some(0.85), None).is_err());
+        assert_eq!(fs::read_to_string(&path).unwrap(), "[broken");
+        fs::remove_dir_all(home).unwrap();
+    }
+
+    #[test]
+    fn codex_additive_sync() {
+        let home = temp_home("sync");
+        let dir = home.join(".codex");
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("model-catalog.json");
+        let cache = dir.join("models_cache.json");
+        let original = r#"{"unknown":true,"models":[{"slug":"local","context_window":512000},{"slug":"a","context_window":256000,"custom":2}]}"#;
+        fs::write(&path, original).unwrap();
+        assert!(codex_set_model_in(&home, "local", "default").is_err());
+        let bad = [
+            "{",
+            r#"{"models":[]}"#,
+            r#"{"models":[{}]}"#,
+            r#"{"models":[{"slug":"a","context_window":1},{"slug":"a","context_window":2}]}"#,
+        ];
+        for value in bad.into_iter().chain([r#"{"models":[{"slug":"a"}]}"#]) {
+            fs::write(&cache, value).unwrap();
+            assert!(codex_sync_in(&home).is_err());
+            assert_eq!(fs::read_to_string(&path).unwrap(), original);
+        }
+        fs::write(&cache,r#"{"models":[{"slug":"a","context_window":500000},{"slug":"b","context_window":256000}]}"#).unwrap();
+        let rev = codex_sync_in(&home).unwrap().undo_revision.unwrap();
+        let out = parse_catalog(&fs::read_to_string(&path).unwrap()).unwrap();
+        assert_eq!(out["unknown"], true);
+        assert_eq!(out["models"][0]["slug"], "local");
+        assert_eq!(out["models"][1]["context_window"], 256000);
+        assert_eq!(out["models"][1]["custom"], 2);
+        assert_eq!(out["models"][2]["slug"], "b");
+        restore_in(&home, crate::engine::Tool::Codex, &rev).unwrap();
+        assert_eq!(fs::read_to_string(&path).unwrap(), original);
+        for value in bad {
+            fs::write(&path, value).unwrap();
+            assert!(codex_sync_in(&home).is_err());
+            assert_eq!(fs::read_to_string(&path).unwrap(), value);
+        }
+        fs::remove_dir_all(home).unwrap();
+    }
+
+    #[test]
+    fn opencode_comment_only_object_and_broken_backup() {
+        let home = temp_home("empty");
+        let path = opencode_config_path(&home);
+        assert!(opencode_set_compaction_in(&home, Some(true), None)
+            .unwrap()
+            .undo_revision
+            .is_none());
+        let raw = r#"{"compaction":{/* keep */}}"#;
+        fs::write(&path, raw).unwrap();
+        let rev = opencode_set_compaction_in(&home, Some(false), None)
+            .unwrap()
+            .undo_revision
+            .unwrap();
+        assert!(fs::read_to_string(&path).unwrap().contains("/* keep */"));
+        restore_in(&home, crate::engine::Tool::Opencode, &rev).unwrap();
+        fs::write(undo_path(&path), "bad").unwrap();
+        assert!(opencode_set_compaction_in(&home, Some(false), None).is_err());
+        assert_eq!(fs::read_to_string(&path).unwrap(), raw);
+        fs::remove_dir_all(home).unwrap();
     }
 }

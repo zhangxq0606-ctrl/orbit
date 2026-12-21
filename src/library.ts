@@ -1,6 +1,12 @@
 import { Channel, invoke } from "@tauri-apps/api/core";
 import { canUpdate, compare } from "./version";
 
+// Also guard bridge errors and informational events before display or copying.
+function safeLog(message: string) {
+  const sensitive = /passw(?:or)?d|token|secret|api[\s_-]*key|authorization|bearer|basic\s|cookie|credential|private[\s_-]*key|:\/\/\S*[@?#]|sk-|gh[pous]_|github_pat_|npm_/i;
+  return sensitive.test(message) ? "[已隐藏]" : message;
+}
+
 export const catalog = {
   codex: ["Codex", "原生安装"],
   claude: ["Claude Code", "原生安装"],
@@ -23,6 +29,10 @@ export type Item = {
   interrupted?: string;
   paused?: boolean;
   feedback?: number;
+  live?: string;
+  cancelling?: boolean;
+  taskId?: string;
+  cancelError?: string;
   id: Id;
   local?: Local;
   remote?: Release;
@@ -119,6 +129,7 @@ export function createLibrary() {
   if (!/^(auto|direct|http:\/\/127\.0\.0\.1:\d{1,5})$/.test(proxy))
     proxy = "auto";
   const queue: Id[] = [];
+  let cancelWatch: ReturnType<typeof setTimeout> | undefined;
   const listeners = new Set<() => void>();
   function patch(id: Id, change: Partial<Item>) {
     rows[id] = { ...rows[id], ...change };
@@ -152,7 +163,22 @@ export function createLibrary() {
     const remote = invoke<Release>("release", { tool, proxy, cached: false })
       .then((remote) => patch(id, { remote, fresh: true }))
       .catch((e) => patch(id, { network: String(e) }));
-    await Promise.all([local, remote]);
+    await local;
+    const marker = localStorage.getItem(pending(id));
+    if (marker && /^\d+\.\d+\.\d+>\d+\.\d+\.\d+$/.test(marker)) {
+      const [from, target] = marker.split(">");
+      const now = rows[id].local;
+      if (!now || now.conflict) {
+        patch(id, { interrupted: "上次更新中断，暂时无法确认安装。请核对安装位置后重新检查。" });
+      } else {
+        const result = now.version === target
+          ? "已核对目标版本 " + target
+          : "上次更新中断，现为 " + now.version;
+        patch(id, { interrupted: result });
+        record(id, from, target, result);
+      }
+    }
+    await remote;
     patch(id, { phase: "" });
   }
   async function start() {
@@ -166,43 +192,53 @@ export function createLibrary() {
             /* 缓存缺失时由实时查询接管 */
           });
         await scan(tool);
-        const marker = localStorage.getItem(pending(tool));
-        if (marker) {
-          const [from, target] = marker.split(">");
-          if ([from, target].every((v) => /^\d+\.\d+\.\d+$/.test(v))) {
-            const now = rows[tool].local?.version;
-            const result =
-              now === target
-                ? "重新打开后已核对目标版本"
-                : "上次更新中断，" + (now ? "现为 " + now : "未能确认本机版本");
-            patch(tool, { interrupted: result });
-            record(tool, from, target, result);
-          }
-        }
       }),
     );
   }
+  async function checkQueueRoutes(resuming: boolean) {
+    const route = proxy;
+    const results = await Promise.all(queue.map(async (tool) => {
+      try {
+        return { tool, blocked: await invoke<boolean>("proxy_down", { proxy: route, tool }) };
+      } catch {
+        // An unavailable probe cannot confirm an outage or clear a known one.
+        return { tool, blocked: resuming };
+      }
+    }));
+    if (route !== proxy) return;
+    for (const { tool, blocked } of results) {
+      if (queue.includes(tool) && (blocked || resuming)) patch(tool, { paused: blocked });
+    }
+  }
   async function drain() {
-    if (running || queue.some((id) => rows[id].paused)) return;
+    if (running) return;
     running = true;
     try {
       while (queue.length) {
-        const tool = queue.shift()!;
+        const index = queue.findIndex((id) => !rows[id].paused);
+        if (index < 0) break;
+        const [tool] = queue.splice(index, 1);
         const r = rows[tool];
         const from = r.local!.version,
           target = r.remote!.version;
+        const taskId = crypto.getRandomValues(new Uint32Array(4)).join("-");
         const progress = new Channel<string>();
         const log = (message: string) =>
           patch(tool, {
             feedback: Date.now(),
             log: [
               ...(rows[tool].log || []),
-              new Date().toLocaleTimeString() + "  " + message,
-            ],
+              new Date().toLocaleTimeString() + "  " + safeLog(message),
+            ].slice(-40),
           });
         patch(tool, {
           phase: "preparing",
+          taskId,
+          cancelError: undefined,
           started: Date.now(),
+          feedback: Date.now(),
+          live: undefined,
+          cancelling: false,
           log: [],
           done: false,
         });
@@ -210,52 +246,98 @@ export function createLibrary() {
         patch(tool, { interrupted: undefined });
         log("核对 " + from + " → " + target);
         progress.onmessage = (event) => {
+          if (rows[tool].taskId !== taskId) return;
+          if (event === "cancel_failed" || event === "verifying" || event === "stopped")
+            clearTimeout(cancelWatch);
+          if (event === "cancel_failed") {
+            const message = "未能停止更新进程，可重试中止或等待命令结束。";
+            patch(tool, { cancelling: false, cancelError: message });
+            log(message);
+            return;
+          }
+          if (event === "stopped") {
+            log("更新进程已退出");
+            return;
+          }
+          if (event === "ping") {
+            patch(tool, { feedback: Date.now() });
+            return;
+          }
+          if (event.startsWith("live:")) {
+            const line = safeLog(event.slice(5));
+            patch(tool, { feedback: Date.now(), live: line });
+            return;
+          }
+          if (event.startsWith("info:")) {
+            log(event.slice(5));
+            return;
+          }
           if (event.startsWith("diag:")) {
             log("命令输出（已脱敏）：\n" + event.slice(5));
             return;
           }
           if (event === "updating" || event === "verifying") {
-            patch(tool, { phase: event });
+            patch(tool, {
+              phase: event, live: undefined,
+              ...(event === "verifying" && { cancelling: false, cancelError: undefined }),
+            });
             log(status(rows[tool]));
           }
         };
         try {
           const local = await invoke<Local>("update", {
+            taskId,
             tool,
             from,
             target,
             progress,
             proxy,
           });
-          patch(tool, { local, done: true, phase: "", started: undefined });
+          patch(tool, {
+            local,
+            done: true,
+            phase: "",
+            taskId: undefined,
+            cancelError: undefined,
+            started: undefined,
+            live: undefined,
+            cancelling: false,
+          });
           log("已复核 " + local.version);
           record(tool, from, target, "更新成功");
         } catch (e) {
           patch(tool, {
-            failure: String(e),
-            fresh: false,
-            phase: "",
-            started: undefined,
+            phase: "verifying", cancelling: false, cancelError: undefined,
+            taskId: undefined, live: undefined, fresh: false,
           });
-          record(tool, from, target, String(e));
-          log(String(e));
+          const failure = safeLog(String(e));
+          log(failure);
+          let local: Local | undefined;
+          let issue: string | undefined;
           try {
-            patch(tool, { local: await invoke<Local>("local", { tool }) });
+            local = await invoke<Local>("local", { tool });
           } catch (error) {
-            patch(tool, { local: undefined, issue: String(error) });
+            issue = String(error);
           }
-          if (
-            queue.length &&
-            (await invoke<boolean>("proxy_down", { proxy }).catch(
-              () => false,
-            )) === true
-          ) {
-            queue.forEach((id) => patch(id, { paused: true }));
-            break;
+          patch(tool, { local, issue, failure, phase: "", started: undefined });
+          if (local && !local.conflict) {
+            log("已复核本机版本 " + local.version);
+            record(tool, from, target, failure);
+          } else {
+            log("安装状态未确认，已保留待复核记录。请核对安装位置后重新检查。");
           }
+          if (queue.length) await checkQueueRoutes(false);
         } finally {
+          clearTimeout(cancelWatch);
           progress.onmessage = () => {};
-          patch(tool, { phase: "", started: undefined });
+          patch(tool, {
+            phase: "",
+            taskId: undefined,
+            cancelError: undefined,
+            started: undefined,
+            live: undefined,
+            cancelling: false,
+          });
         }
       }
     } finally {
@@ -316,9 +398,14 @@ export function createLibrary() {
     },
     async resume() {
       if (!queue.length || running) return;
-      if (await invoke<boolean>("proxy_down", { proxy }))
-        throw Error("代理仍未连接，请检查网络设置");
-      queue.forEach((id) => patch(id, { paused: false }));
+      running = true;
+      try {
+        await checkQueueRoutes(true);
+        if (queue.length && queue.every((id) => rows[id].paused))
+          throw Error("代理仍未连接或无法确认，请检查网络设置");
+      } finally {
+        running = false;
+      }
       await drain();
     },
     enqueue(list: Id[], confirmed = false) {
@@ -345,6 +432,43 @@ export function createLibrary() {
       if (index >= 0) {
         queue.splice(index, 1);
         patch(id, { phase: "", paused: false });
+      }
+    },
+    async abort(id: Id) {
+      const r = rows[id];
+      const taskId = r.taskId;
+      if (!taskId || r.cancelling || r.phase === "verifying") return;
+      patch(id, {
+        cancelling: true,
+        cancelError: undefined,
+        log: [
+          ...(r.log || []),
+          new Date().toLocaleTimeString() + "  已请求中止，等待进程退出",
+        ].slice(-40),
+      });
+      const failed = () => {
+        const current = rows[id];
+        if (current.taskId !== taskId || !current.cancelling || current.phase === "verifying") return;
+        const message = "未确认中止，更新可能仍在运行。可重试中止或等待结束。";
+        patch(id, {
+          cancelling: false, cancelError: message,
+          log: [...(current.log || []), new Date().toLocaleTimeString() + "  " + message].slice(-40),
+        });
+      };
+      clearTimeout(cancelWatch);
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      try {
+        const accepted = await Promise.race([
+          invoke<boolean>("cancel_update", { taskId }),
+          new Promise<false>((resolve) => { timer = setTimeout(() => resolve(false), 5000); }),
+        ]);
+        if (accepted !== true) failed();
+        else if (rows[id].taskId === taskId && rows[id].cancelling)
+          cancelWatch = setTimeout(failed, 8000);
+      } catch {
+        failed();
+      } finally {
+        clearTimeout(timer);
       }
     },
   };

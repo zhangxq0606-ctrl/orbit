@@ -1,10 +1,11 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { readFileSync, mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { resolve } from "node:path";
 import {
   AGY_PAGE_URL,
   buildReleaseUrl,
+  generateBatch,
   extractJsonObject,
   normalizeDraft,
   parseAgyCliReleases,
@@ -121,4 +122,34 @@ test("parseAgyCliReleases extracts CLI versions and ignores non-CLI sections", (
     { tool: "agy", ...list[0] },
   );
   assert.equal(validateSummary(summary, "agy", "1.5.30"), true);
+});
+
+test("source and model failures preserve valid files while other tools finish", async (t) => {
+  const root = resolve(".tmp/r3/generator");
+  mkdirSync(root, { recursive: true });
+  const out = mkdtempSync(resolve(root, "batch-"));
+  t.after(() => rmSync(out, { recursive: true, force: true }));
+  const source = (tool) => ({
+    version: "1.2.3", sourceUrl: buildReleaseUrl(tool, "1.2.3"), body: "test",
+  });
+  const cached = (tool, name = "1.2.3") =>
+    JSON.parse(readFileSync(resolve(out, tool, name + ".json"), "utf8")).tldr;
+  await generateBatch({ out }, source, () => ({ tldr: "original" }));
+  const result = await generateBatch({ out, force: true }, (tool) => {
+    if (tool === "codex") throw Error("source unavailable");
+    return source(tool);
+  }, (tool) => {
+    if (tool === "claude") throw Error("upstream unavailable");
+    if (tool === "kimi") return {};
+    return { tldr: "new" };
+  });
+  assert.deepEqual(result.failed, ["codex (source)", "claude (model)", "kimi (validation)"]);
+  assert.equal(result.completed, 2);
+  for (const tool of ["codex", "claude", "kimi"]) assert.equal(cached(tool), "original");
+  assert.equal(cached("opencode"), "new");
+  assert.equal(cached("agy", "latest"), "new");
+  await assert.rejects(generateBatch({ out, force: true }, source, () => {
+    throw Error("model unavailable");
+  }), /Completed: 0/);
+  assert.equal(cached("agy", "latest"), "new");
 });

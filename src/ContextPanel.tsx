@@ -10,11 +10,13 @@ type CodexModelItem = {
   currentWindow: number;
   compactLimit?: number | null;
   defaultWindow: number;
+  hasDefault: boolean;
   maxWindow: number;
   preset: string;
 };
 
 type CodexContextState = {
+  undoRevision: string | null;
   cacheExists: boolean;
   catalogExists: boolean;
   configExists: boolean;
@@ -39,6 +41,7 @@ type OpenCodeModelItem = {
 };
 
 type OpenCodeContextState = {
+  undoRevision: string | null;
   exists: boolean;
   configPath: string;
   compactionAuto: boolean;
@@ -48,6 +51,7 @@ type OpenCodeContextState = {
 };
 
 type KimiContextState = {
+  undoRevision: string | null;
   exists: boolean;
   configPath: string;
   compactionTriggerRatio?: number | null;
@@ -110,6 +114,12 @@ export function ContextPanel({
   const [showAll, setShowAll] = useState(false);
   const [feedback, setFeedback] = useState("");
   const [err, setErr] = useState("");
+
+  const state = tool === "codex" ? codex : tool === "opencode" ? opencode : kimi;
+  const revision = state?.undoRevision;
+  const [confirmRevision, setConfirmRevision] = useState<string | null>(null);
+  const confirming = !!revision && confirmRevision === revision;
+  useEffect(() => setConfirmRevision(null), [active, tool, revision]);
 
   const refresh = useCallback(async () => {
     if (!supported) return;
@@ -184,23 +194,46 @@ export function ContextPanel({
       kimi.compactionTriggerRatio || kimi.reservedContextSize ? "accent" : "";
   }
 
+  async function restore() {
+    if (!revision || busy) return;
+    if (!confirming) {
+      setConfirmRevision(revision);
+      return;
+    }
+    setBusy(true);
+    setFeedback("");
+    try {
+      await invoke("restore_context", { tool, revision });
+      await refresh();
+      setFeedback("已恢复上一版，仍可撤回这次恢复");
+    } catch (e) {
+      await refresh();
+      setErr(String(e));
+    } finally {
+      setConfirmRevision(null);
+      setBusy(false);
+    }
+  }
+
   async function copyCodexAgentPrompt() {
     if (!codex || busy) return;
     setBusy(true);
     setErr("");
+    let created = false;
     try {
       let latest = codex;
       if (!latest.catalogExists && latest.cacheExists) {
         latest = await invoke<CodexContextState>("codex_context_sync");
+        created = true;
         setCodex(latest);
       }
       const prompt = buildCodexAgentPrompt(latest);
       await navigator.clipboard.writeText(prompt);
       setFeedback(
-        "已生成清单并复制配置提示词，直接发给 Codex 或任意 Agent 执行后点「重新检测」即可",
+        "已复制配置提示词，直接发给 Codex 或任意 Agent 执行后点「重新检测」即可",
       );
     } catch (e) {
-      setErr(String(e));
+      setErr(created ? "清单已生成，复制失败，请重试复制" : String(e));
     } finally {
       setBusy(false);
     }
@@ -236,7 +269,7 @@ export function ContextPanel({
       const next = await invoke<CodexContextState>("codex_context_sync");
       setCodex(next);
       setFeedback(
-        `已从 models_cache.json 同步 ${next.models.length} 款可见模型，原有档位已保留`,
+        `已补齐缓存中的缺失项，当前可见 ${next.models.length} 款模型，保留本地档位`,
       );
     } catch (e) {
       setErr(String(e));
@@ -260,8 +293,8 @@ export function ContextPanel({
       setOpencode(next);
       setFeedback(
         auto !== undefined
-          ? `已写入 opencode.jsonc：自动压缩${auto ? "开启" : "关闭"}（注释已无损保留）`
-          : `已写入 opencode.jsonc：压缩保留近期 ${fmtK(keepTokens)}`,
+          ? `已写入 ${next.configPath.split(/[\/]/).pop()}：自动压缩${auto ? "开启" : "关闭"}`
+          : `已写入 ${next.configPath.split(/[\/]/).pop()}：压缩保留近期 ${fmtK(keepTokens)}`,
       );
     } catch (e) {
       setErr(String(e));
@@ -285,7 +318,7 @@ export function ContextPanel({
       });
       setOpencode(next);
       setFeedback(
-        `${m.displayName} 上下文上限已更新为 ${fmtK(contextLimit)}（注释已无损保留）`,
+        `${m.displayName} 上下文上限已更新为 ${fmtK(contextLimit)}`,
       );
     } catch (e) {
       setErr(String(e));
@@ -331,6 +364,7 @@ export function ContextPanel({
     <details
       className="fold-sec ctx-fold"
       onToggle={(e) => {
+        setConfirmRevision(null);
         if (e.currentTarget.open) void refresh();
       }}
     >
@@ -346,7 +380,7 @@ export function ContextPanel({
           <>
             {!codex.cacheExists && !codex.catalogExists ? (
               <p className="ctx-empty">
-                未检测到 Codex 模型缓存（models_cache.json），请先在终端运行一次 Codex 后重新检测。
+                缺少可用的 Codex 模型缓存（models_cache.json），请先在终端运行一次 Codex 后重新检测。
               </p>
             ) : (
               <>
@@ -373,7 +407,7 @@ export function ContextPanel({
                         disabled={busy}
                         onClick={copyCodexAgentPrompt}
                       >
-                        复制给 Agent 配置
+                        {codex.catalogExists ? "复制给 Agent 配置" : "生成清单并复制提示"}
                       </button>
                       <button
                         type="button"
@@ -393,7 +427,7 @@ export function ContextPanel({
                     const over512 = m.maxWindow > 0 && 512_000 > m.maxWindow;
                     const subDesc = m.compactLimit
                       ? `窗口 ${fmtK(m.currentWindow)} · 压缩阈值 ${fmtK(m.compactLimit)}`
-                      : `缓存默认 ${fmtK(m.defaultWindow)}`;
+                      : m.hasDefault && m.preset === "default" ? `缓存默认 ${fmtK(m.defaultWindow)}` : `窗口 ${fmtK(m.currentWindow)}${m.hasDefault ? "" : " · 无缓存默认值"}`;
                     return (
                       <div className="ctx-row" key={m.slug}>
                         <div className="ctx-info">
@@ -415,7 +449,7 @@ export function ContextPanel({
                             [
                               ["256", "256k", over256],
                               ["512", "512k", over512],
-                              ["default", "默认", false],
+                              ["default", "默认", !m.hasDefault],
                             ] as const
                           ).map(([val, lbl, dis]) => (
                             <button
@@ -492,7 +526,7 @@ export function ContextPanel({
                 <div className="ctx-info">
                   <span className="ctx-name">自动压缩</span>
                   <span className="ctx-sub">
-                    接近上下文上限时自动摘要早期对话 · 写入 opencode.jsonc（无损保留注释）
+                    接近上下文上限时自动摘要早期对话 · 写入 {opencode.configPath.split(/[\/]/).pop()}
                   </span>
                 </div>
                 <div className="ctx-seg">
@@ -671,6 +705,25 @@ export function ContextPanel({
           </div>
         )}
 
+        {state && (
+          <div className="ctx-foot">
+            <span className="ctx-sub">
+              {confirming
+                ? "将恢复整个文件，当前版本会保留为备份。"
+                : ("catalogExists" in state ? state.catalogExists : state.exists)
+                  ? "修改时在同目录保留一份明文备份，可能包含密钥。"
+                  : "首次创建没有旧版可恢复。"}
+            </span>
+            {revision && (
+              <div className="ctx-foot-actions">
+                {confirming && <button type="button" className="ctx-link-btn" disabled={busy} onClick={() => setConfirmRevision(null)}>取消</button>}
+                <button type="button" className="ctx-link-btn" disabled={busy} onClick={restore}>
+                  {confirming ? "确认恢复" : "恢复上一版"}
+                </button>
+              </div>
+            )}
+          </div>
+        )}
         {feedback && <p className="ctx-feedback">✓ {feedback}</p>}
         {err && <p className="status-line err">{err}</p>}
       </div>
