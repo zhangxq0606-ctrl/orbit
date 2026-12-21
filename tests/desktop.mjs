@@ -95,166 +95,155 @@ async function run(mode) {
     page = browser.contexts()[0].pages()[0];
     page.setDefaultTimeout(22000);
     page.on("pageerror", (e) => console.error(e.message));
-    await page.getByRole("button", { name: /^OpenCode/ }).click();
-    const button = page.getByRole("button", { name: /更新至/ });
+    const activeArticle = page.locator("article:not(.is-hidden)");
+    const rail = page.locator("aside nav");
+    await rail.getByRole("button", { name: /^OpenCode/ }).click();
+    const button = activeArticle.getByRole("button", { name: /更新至/ });
     if (mode === "offline") {
-      await page.locator("article:visible").getByText("检查未完成").waitFor();
-      await page
-        .locator("article:visible")
-        .getByText("上次查到", { exact: true })
-        .waitFor();
-      await page.locator("article:visible .stamp").waitFor();
-      await page.locator("article:visible").getByText("重新检查").click();
-      await page.locator("article:visible").getByText("检查未完成").waitFor();
+      await activeArticle.getByText("检查未完成").waitFor();
+      await activeArticle.getByText("上次查到", { exact: true }).waitFor();
+      await activeArticle.locator(".stamp").waitFor();
+      await activeArticle.getByText("重新检查").click();
+      await activeArticle.getByText("检查未完成").waitFor();
       assert.equal(await button.count(), 0);
       console.log("Verified stale cache and failed retry");
       return;
     }
     if (mode === "conflict") {
-      await page.getByText(/发现其他安装入口/).waitFor();
-      await page.locator("article:visible").getByText("存在入口冲突").waitFor();
+      await activeArticle.getByText(/发现其他安装入口/).waitFor();
+      await activeArticle.getByText("存在入口冲突").waitFor();
       assert.equal(
-        await page.locator("article:visible code").first().innerText(),
+        await activeArticle.locator("code").first().innerText(),
         "2.6.5",
       );
-      const location = page.locator("article:visible details").last();
-      await location.locator("summary").click();
-      assert.ok(
-        (await location.innerText()).includes("opencode.cmd"),
-      );
+      await activeArticle
+        .getByRole("button", { name: "查看冲突入口" })
+        .click();
+      const info = page.getByRole("dialog", { name: "安装位置与历史" });
+      await info.waitFor();
+      assert.ok((await info.innerText()).includes("opencode.cmd"));
+      await info.getByRole("button", { name: "关闭" }).click();
       assert.equal(await button.count(), 0);
       console.log("Verified conflict keeps readonly version and blocks update");
       return;
     }
     await button.waitFor();
-    assert.equal(await page.locator("details[open]").count(), 0);
-    const target = await page
-      .locator("article:visible code")
-      .last()
-      .innerText();
+    assert.equal(await activeArticle.locator("details[open]").count(), 0);
+    const target = await activeArticle.locator("code").last().innerText();
     await page.screenshot({ path: join(base, "ready.png") });
-    await page.locator("article:visible").getByText("跳过此版本").click();
-    await page.locator("article:visible").getByText("恢复提醒").click();
-    const path = page.locator("article:visible details").last();
-    await path.locator("summary").click();
+    await activeArticle.getByText("跳过此版本").click();
+    await activeArticle.getByText("恢复提醒").click();
+    await activeArticle
+      .getByRole("button", { name: /安装位置与历史/ })
+      .click();
+    const info = page.getByRole("dialog", { name: "安装位置与历史" });
+    await info.waitFor();
     assert.ok(
-      (await path.locator("pre").innerText()).startsWith(prefix + "\\"),
+      (await info.locator("pre").first().innerText()).startsWith(prefix + "\\"),
     );
-    await path.locator("summary").click();
+    await info.getByRole("button", { name: "关闭" }).click();
     if (mode === "unchanged") {
       await button.click();
-      await page
-        .locator("article:visible section")
+      await activeArticle
+        .locator("section")
         .getByText(/未升至目标版本/)
         .waitFor({ timeout: 90000 });
       assert.equal(
-        await page.locator("article:visible code").first().innerText(),
+        await activeArticle.locator("code").first().innerText(),
         "2.6.5",
       );
       assert.equal(
-        await page
-          .locator("article:visible")
-          .getByText(/复核通过/)
-          .count(),
+        await activeArticle.getByText(/复核通过/).count(),
         0,
       );
       await page.screenshot({ path: join(base, "unchanged.png") });
-      await page.locator("article:visible").getByText("重新检查").click();
+      await activeArticle.getByText("重新检查").click();
       await button.waitFor();
       console.log("Verified unchanged after npm dry run and fresh recheck");
       return;
     }
-    for (const mode of ["manual", "auto"]) {
-      await page.getByRole("button", { name: /网络设置/ }).click();
-      await page.getByLabel("连接方式").selectOption(mode);
-      if (mode === "manual") await page.getByLabel("本机端口").fill("1");
+    for (const [proxyMode, label] of [
+      ["manual", "本地代理"],
+      ["auto", "自动检测"],
+    ]) {
+      await page.getByRole("button", { name: /^设置$/ }).click();
+      await page.getByRole("radio", { name: label }).click();
+      if (proxyMode === "manual") await page.getByLabel("本机端口").fill("1");
       await page.getByText("应用并重新检查").click();
-      if (mode === "manual")
-        await page.locator("article:visible").getByText("检查未完成").waitFor();
+      if (proxyMode === "manual")
+        await activeArticle.getByText("检查未完成").waitFor();
       else await button.waitFor();
     }
     console.log("Verified proxy recovery without restart");
-    const notes = page.locator("article:visible summary").first();
+    const notes = activeArticle
+      .locator("summary")
+      .filter({ hasText: "更新说明" });
     await notes.click();
-    await page
-      .locator("article:visible details")
+    await activeArticle
+      .locator(".tldr-text, .markdown")
       .first()
-      .locator(".markdown")
       .waitFor();
-    await page.getByRole("combobox", { name: "外观" }).selectOption("dark");
-    await page.waitForSelector('html[data-theme="dark"]');
-    await page.screenshot({ path: join(base, "dark.png") });
-    await page.getByRole("combobox", { name: "外观" }).selectOption("light");
-    const visible = page.locator("article:visible");
-    assert.equal(await visible.locator(".stamp").count(), 0);
+    await page.screenshot({ path: join(base, "notes.png") });
+    assert.equal(await activeArticle.locator(".stamp").count(), 0);
     assert.equal(
-      await visible.getByText(/历史版本|官方指南|自 v.*以来/).count(),
+      await activeArticle.getByText(/历史版本|官方指南|自 v.*以来/).count(),
       0,
     );
-    await visible.getByRole("button", { name: /当前版 v2\.6\.5/ }).click();
-    await visible.locator(".markdown").waitFor();
-    assert.equal(await visible.getByText(/官方原文|排版阅读/).count(), 0);
-    await visible.getByRole("button", { name: /最新版 v/ }).click();
-    await visible.locator(".markdown").waitFor();
-    await page
-      .locator("nav")
-      .getByRole("button", { name: /^Kimi Code/ })
+    await activeArticle.getByRole("button", { name: /当前版 v2\.6\.5/ }).click();
+    await activeArticle.locator(".tldr-text, .markdown").first().waitFor();
+    assert.equal(await activeArticle.getByText(/官方原文|排版阅读/).count(), 0);
+    await activeArticle.getByRole("button", { name: /最新版 v/ }).click();
+    await activeArticle.locator(".tldr-text, .markdown").first().waitFor();
+    await rail.getByRole("button", { name: /^Kimi Code/ }).click();
+    await activeArticle
+      .getByRole("button", { name: /安装位置与历史/ })
       .click();
-    const location = page.locator("article:visible details").last();
-    await location.locator("summary").click();
+    await info.waitFor();
     assert.ok(
-      (await location.locator("pre").innerText()).startsWith(prefix + "\\"),
+      (await info.locator("pre").first().innerText()).startsWith(prefix + "\\"),
     );
-    await page
-      .locator("nav")
-      .getByRole("button", { name: /^OpenCode/ })
-      .click();
+    await info.getByRole("button", { name: "关闭" }).click();
+    await rail.getByRole("button", { name: /^OpenCode/ }).click();
 
-    await page.locator("article:visible .markdown:visible").first().waitFor();
+    await activeArticle.locator(".tldr-text, .markdown").first().waitFor();
     await notes.click();
     await page.getByRole("button", { name: /全部更新 · 2/ }).click();
-    await page.locator("nav").getByText("排队中").waitFor();
-    await page
-      .locator("article:visible section")
+    await rail.getByText("排队中").waitFor();
+    await activeArticle
+      .locator("section")
       .getByText(/正在运行 npm/)
       .waitFor();
-    await page.getByRole("button", { name: /Claude Code/ }).click();
-    await page.getByRole("heading", { name: "Claude Code" }).waitFor();
-    await visible.getByText(/查看安装指引/).waitFor();
-    await page.getByRole("button", { name: /^OpenCode/ }).click();
+    await rail.getByRole("button", { name: /Claude Code/ }).click();
+    await activeArticle.getByRole("heading", { name: "Claude Code" }).waitFor();
+    await activeArticle.getByText(/查看安装指引/).waitFor();
+    await rail.getByRole("button", { name: /^OpenCode/ }).click();
     await page.screenshot({ path: join(base, "running.png") });
-    await page
-      .locator("article:visible")
+    await activeArticle
       .getByText(/复核通过/)
       .waitFor({ timeout: 180000 });
     assert.equal(
-      await page.locator("article:visible code").first().innerText(),
+      await activeArticle.locator("code").first().innerText(),
       target,
     );
     await page.screenshot({ path: join(base, "done.png") });
-    const history = visible
-      .locator("details details")
-      .filter({ hasText: "更新历史" });
-    assert.equal(await history.count(), 1);
-    assert.equal(await history.isVisible(), false);
-    await visible.getByText(/安装位置/).click();
-    await history.locator("summary").waitFor();
-    console.log("Verified", target);
-    await page
-      .locator("nav")
-      .getByRole("button", { name: /^Kimi Code/ })
+    await activeArticle
+      .getByRole("button", { name: /安装位置与历史/ })
       .click();
-    await page
-      .locator("article:visible")
+    await info.waitFor();
+    assert.ok((await info.locator(".hist-row").count()) >= 1);
+    await info.getByRole("button", { name: "关闭" }).click();
+    console.log("Verified", target);
+    await rail.getByRole("button", { name: /^Kimi Code/ }).click();
+    await activeArticle
       .getByText(/复核通过/)
       .waitFor({ timeout: 180000 });
     assert.equal(
-      await page.locator("article:visible code").first().innerText(),
-      await page.locator("article:visible code").last().innerText(),
+      await activeArticle.locator("code").first().innerText(),
+      await activeArticle.locator("code").last().innerText(),
     );
     console.log(
       "Verified Kimi batch",
-      await page.locator("article:visible code").first().innerText(),
+      await activeArticle.locator("code").first().innerText(),
     );
   } catch (e) {
     if (page) {

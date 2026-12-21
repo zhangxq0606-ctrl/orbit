@@ -1,14 +1,26 @@
-import { Notes } from "./Notes";
-import React, { useEffect, useState, useSyncExternalStore } from "react";
+import React, { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { createRoot } from "react-dom/client";
 import { invoke } from "@tauri-apps/api/core";
+import { BlackHole, CELESTIAL_PALETTES } from "./BlackHole";
+import { ContextPanel } from "./ContextPanel";
 import {
-  createLibrary,
-  catalog,
-  ids,
+  ChevronIcon,
+  Logo,
+  OrbitMark,
+  RefreshIcon,
+  SettingsIcon,
+  SharedDefs,
+  UpArrowIcon,
+} from "./Icons";
+import { Notes } from "./Notes";
+import { SettingsPage } from "./SettingsPage";
+import {
   available,
   batchable,
+  catalog,
   caution,
+  createLibrary,
+  ids,
   status,
   type Id,
   type Item,
@@ -16,186 +28,140 @@ import {
 import "./style.css";
 
 const library = createLibrary();
-function Logo({ id }: { id: Id }) {
+
+const TOOL_DESC: Record<Id, string> = {
+  codex: "OpenAI 的终端编程助手",
+  claude: "Anthropic 的终端编程助手",
+  agy: "Google 的命令行智能体",
+  opencode: "支持多模型的开源编程工具",
+  kimi: "月之暗面的终端编程助手",
+};
+
+function InfoModal({ item, close }: { item: Item; close: () => void }) {
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") close();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [close]);
+
+  const { id, local, history } = item;
   return (
-    <svg className="logo" viewBox="0 0 32 32" aria-hidden="true">
-      {id === "opencode" ? (
-        <>
-          <path
-            fill="currentColor"
-            fillRule="evenodd"
-            d="M1 1H31V31H1ZM8 8V24H24V8Z"
-          />
-          <path fill="#a49fa0" d="M8 14H19V24H8Z" />
-        </>
-      ) : id === "claude" ? (
-        <g stroke="#cd653d" strokeWidth="3.3">
-          {Array.from({ length: 12 }, (_, i) => (
-            <path
-              key={i}
-              transform={"rotate(" + i * 30 + " 16 16)"}
-              d={"M16 17L14 " + (i % 3 === 0 ? 1 : 3)}
-            />
-          ))}
-        </g>
-      ) : id === "agy" ? (
-        <>
-          <defs>
-            <linearGradient id="spectrum" x2="0" y2="1">
-              <stop stopColor="#fa6351" />
-              <stop offset=".28" stopColor="#f3bf26" />
-              <stop offset=".55" stopColor="#36b481" />
-              <stop offset=".91" stopColor="#3476ed" />
-            </linearGradient>
-          </defs>
-          <path
-            d="M2 27Q6 22 11 10Q16 -2 21 10Q26 22 30 27Q25 28 21 20Q16 12 11 20Q7 28 2 27"
-            fill="url(#spectrum)"
-          />
-        </>
-      ) : id === "kimi" ? (
-        <>
-          <path d="M5 4H11V14L20 4H27L17 15L28 28H20L11 17V28H5Z" />
-          <circle cx="27" cy="6" r="4" fill="#3480ff" />
-        </>
-      ) : (
-        <g
-          stroke="currentColor"
-          fill="none"
-          strokeWidth="2.4"
-          strokeLinejoin="round"
-        >
-          {[0, 60, 120, 180, 240, 300].map((i) => (
-            <path
-              transform={"rotate(" + i + " 16 16)"}
-              key={i}
-              d="M11 19V10Q11 1 19 2Q24 3 25 8L16 13"
-            />
-          ))}
-        </g>
-      )}
-    </svg>
-  );
-}
-function Network({
-  id,
-  close,
-  busy,
-}: {
-  id: Id;
-  close: () => void;
-  busy: boolean;
-}) {
-  const current = library.proxy();
-  const [mode, setMode] = useState(
-    current.startsWith("http") ? "manual" : current,
-  );
-  const [port, setPort] = useState(() =>
-    current.startsWith("http://127.0.0.1:") ? current.split(":")[2] : "",
-  );
-  const [result, setResult] = useState(""),
-    [testing, setTesting] = useState(false);
-  const value = mode === "manual" ? "http://127.0.0.1:" + port : mode;
-  const invalid =
-    mode === "manual" &&
-    (!/^\d{1,5}$/.test(port) || +port < 1 || +port > 65535);
-  return (
-    <dialog
-      ref={(el) => {
-        if (el && !el.open) el.showModal();
+    <div
+      className="modal-backdrop"
+      onClick={(e) => {
+        if (e.target === e.currentTarget) close();
       }}
-      onCancel={close}
     >
-      <h2>网络连接</h2>
-      <select
-        aria-label="连接方式"
-        value={mode}
-        disabled={testing}
-        onChange={(e) => {
-          setMode(e.target.value);
-          setResult("");
-        }}
+      <div
+        className="modal-panel info-modal"
+        role="dialog"
+        aria-label="安装位置与历史"
       >
-        <option value="auto">自动检测</option>
-        <option value="direct">直连</option>
-        <option value="manual">本地 HTTP 代理</option>
-      </select>
-      {mode === "manual" && (
-        <input
-          aria-label="本机端口"
-          value={port}
-          disabled={testing}
-          placeholder="HTTP 或混合端口"
-          onChange={(e) => {
-            setPort(e.target.value);
-            setResult("");
-          }}
-        />
-      )}
-      <p>
-        仅作用于本工具的请求和新启动的更新进程。外部工具仍可能使用自己的网络配置。
-      </p>
-      <button
-        disabled={invalid || testing}
-        onClick={async () => {
-          setTesting(true);
-          try {
-            setResult(
-              await invoke<string>("diagnose", { tool: id, proxy: value }),
-            );
-          } catch (e) {
-            setResult(String(e));
-          } finally {
-            setTesting(false);
-          }
-        }}
-      >
-        {testing ? "连接中…" : "测试 " + catalog[id][0] + " 版本源"}
-      </button>
-      <p role="status">{result}</p>
-      <div className="controls">
-        <button onClick={close}>关闭</button>
-        <button
-          className="primary"
-          disabled={invalid || busy || testing}
-          onClick={() => {
-            library.setProxy(value);
-            close();
-          }}
-        >
-          {busy ? "请等待任务结束" : "应用并重新检查"}
-        </button>
+        <h2>{catalog[id][0]} · 安装位置与历史</h2>
+        {local && (
+          <>
+            <p className="info-label">安装路径（{catalog[id][1]}）</p>
+            <pre className="log-block">{local.path}</pre>
+          </>
+        )}
+        {local?.conflict && (
+          <>
+            <p className="info-label warn">冲突入口（已暂停自动更新）</p>
+            <pre className="log-block warn-border">{local.conflict}</pre>
+          </>
+        )}
+        <p className="info-label">
+          本机更新历史{history?.length ? ` · 最近 ${history.length} 次` : ""}
+        </p>
+        {history?.length ? (
+          <div className="hist-list">
+            {history.map((h) => (
+              <div className="hist-row" key={h.time}>
+                <span>{new Date(h.time).toLocaleString("zh-CN")}</span>
+                <span className="hist-ver">
+                  {h.from} → {h.target}
+                </span>
+                <span
+                  className={
+                    h.result.includes("成功") || h.result.includes("已核对")
+                      ? "hist-ok"
+                      : "hist-err"
+                  }
+                >
+                  {h.result}
+                </span>
+              </div>
+            ))}
+          </div>
+        ) : (
+          <p className="info-empty">暂无本机更新记录</p>
+        )}
+        <div className="modal-foot">
+          <button className="btn-ghost" onClick={close}>
+            关闭
+          </button>
+        </div>
       </div>
-    </dialog>
+    </div>
   );
 }
+
 function Page({
   row: r,
   network,
+  openInfo,
   active,
   paused,
+  cacheGen,
+  onScrollFade,
 }: {
   row: Item;
   network: () => void;
+  openInfo: () => void;
   active: boolean;
   paused: boolean;
+  cacheGen: number;
+  onScrollFade: (fade: number) => void;
 }) {
-  const { id, local, remote, phase, fresh, started } = r,
-    a = local?.version,
-    b = remote?.version;
-  const [confirm, setConfirm] = useState(""),
-    [seconds, tick] = useState(0),
-    [linkError, setLinkError] = useState("");
+  const { id, local, remote, phase, fresh, started } = r;
+  const a = local?.version;
+  const b = remote?.version;
+
+  const [confirm, setConfirm] = useState("");
+  const [seconds, setSeconds] = useState(0);
+  const [linkError, setLinkError] = useState("");
+  const [copied, setCopied] = useState(false);
+
   useEffect(() => {
-    if (!started) return;
-    const update = () => tick(Math.floor((Date.now() - started) / 1000));
+    if (!started) {
+      setSeconds(0);
+      return;
+    }
+    const update = () => setSeconds(Math.floor((Date.now() - started) / 1000));
     update();
     const t = setInterval(update, 1000);
     return () => clearInterval(t);
   }, [started]);
+
+  /* 二次确认 6 秒无操作自动取消 */
+  useEffect(() => {
+    if (!confirm) return;
+    const t = setTimeout(() => setConfirm(""), 6000);
+    return () => clearTimeout(t);
+  }, [confirm]);
+
   const skipped = available(r) && r.skip === b;
   const warning = caution(r);
   const token = a + "-" + b + "-" + remote?.checked;
+  const missing = !a && Boolean(r.issue?.startsWith("未检测"));
+  const initialChecking = phase === "checking" && !a && !b;
+  const feedbackAge = started
+    ? Math.max(0, seconds - Math.floor(((r.feedback || started) - started) / 1000))
+    : 0;
+  const pulseLive = Boolean(started && feedbackAge <= 20);
+
   function action() {
     if (warning && confirm !== token) {
       setConfirm(token);
@@ -204,178 +170,292 @@ function Page({
     setConfirm("");
     void library.enqueue([id], true);
   }
+
   function link() {
     invoke("official_page", { tool: id }).catch((e) => setLinkError(String(e)));
   }
+
+  async function copyLog() {
+    if (!r.log?.length) return;
+    try {
+      await navigator.clipboard.writeText(r.log.join("\n"));
+      setCopied(true);
+      setTimeout(() => setCopied(false), 1500);
+    } catch {
+      setLinkError("无法写入剪贴板，请手动选中复制");
+    }
+  }
+
+  const singleSynced = fresh && Boolean(a && a === b);
+  const showDual = !initialChecking && !missing && !singleSynced;
+
   return (
-    <article hidden={!active}>
-      <div className="intro">
-        <Logo id={id} />
-        <h1>{catalog[id][0]}</h1>
-      </div>
-      {linkError && <p className="error">{linkError}</p>}
-      <section>
-        <div className="versions">
-          <div>
-            <label>
-              {!a && r.issue?.startsWith("未检测") ? "可用版本" : "当前版本"}
-            </label>
-            <code>
-              {a || (r.issue?.startsWith("未检测") && fresh ? b : "—")}
-            </code>
-          </div>
-          {!(fresh && (a === b || (!a && r.issue?.startsWith("未检测")))) && (
+    <article
+      className={"sheet-article" + (active ? "" : " is-hidden")}
+      aria-hidden={!active}
+      onScroll={(e) => {
+        if (!active) return;
+        const top = e.currentTarget.scrollTop;
+        onScrollFade(Math.max(0.2, 1 - top / 260));
+      }}
+    >
+      <div className="sheet-inner">
+        <div className="detail-head">
+          <span className="hero-logo">
+            <Logo id={id} />
+          </span>
+          <h1>{catalog[id][0]}</h1>
+        </div>
+
+        {linkError && <p className="status-line err">{linkError}</p>}
+
+        <section className="ver-section">
+          {initialChecking ? (
+            <div className="ver-checking">
+              <span className="geo dot-pulse" />
+              <span>正在核对本机与官方来源…</span>
+            </div>
+          ) : missing ? (
             <>
-              <span>→</span>
-              <div>
-                <label>
-                  {fresh ? "最新版本" : b ? "上次查到" : "最新版本"}
-                </label>
-                <code>{b || "—"}</code>
+              <div className="ver-pair">
+                <div className="ver-col">
+                  <span className="ver-lbl">可用版本</span>
+                  <code className="ver-val hero">{fresh && b ? b : "—"}</code>
+                </div>
               </div>
-            </>
-          )}
-        </div>
-        {!a && r.issue?.startsWith("未检测") && (
-          <p>
-            {
-              {
-                codex: "OpenAI 的终端编程助手",
-                claude: "Anthropic 的终端编程助手",
-                agy: "Google 的命令行智能体",
-                opencode: "支持多模型的开源编程工具",
-                kimi: "月之暗面的终端编程助手",
-              }[id]
-            }{" "}
-            · <button onClick={link}>查看安装指引 ↗</button>
-          </p>
-        )}
-        <div className="action" aria-live="polite">
-          {available(r) && !skipped ? (
-            <button className="primary" disabled={paused} onClick={action}>
-              {confirm === token ? "确认更新" : "更新至 " + b}
-            </button>
-          ) : (
-            <b>
-              {phase && <em />}
-              {status(r)}
-              {started ? " · " + seconds + " 秒" : ""}
-            </b>
-          )}
-          {phase === "queued" && (
-            <button onClick={() => library.cancel(id)}>移出队列</button>
-          )}
-          {available(r) &&
-            (confirm === token ? (
-              <button onClick={() => setConfirm("")}>取消</button>
-            ) : (
-              <button onClick={() => library.skip(id)}>
-                {skipped ? "恢复提醒" : "跳过此版本"}
-              </button>
-            ))}
-          {(r.failure || r.network) && !phase && (
-            <>
-              {r.failure && a && b && a !== b && !warning && (
-                <button className="primary" onClick={() => library.retry(id)}>
-                  重试更新
+              <p className="missing-desc">
+                {TOOL_DESC[id]} ·{" "}
+                <button className="inline-link" onClick={link}>
+                  查看安装指引 ↗
                 </button>
+              </p>
+            </>
+          ) : singleSynced ? (
+            <div className="ver-pair">
+              <div className="ver-col">
+                <span className="ver-lbl">当前版本</span>
+                <code className="ver-val hero accent-text">{a}</code>
+              </div>
+              <span className="ver-side-note">已是最新</span>
+            </div>
+          ) : (
+            <div className="ver-pair">
+              <div className="ver-col">
+                <span className="ver-lbl">当前版本</span>
+                <code className={"ver-val " + (showDual && b ? "old" : "hero")}>
+                  {a || "—"}
+                </code>
+              </div>
+              {showDual && (
+                <>
+                  <div className="ver-arrow" aria-hidden="true">
+                    <div className="fiber-arrow" />
+                  </div>
+                  <div className="ver-col">
+                    <span className="ver-lbl">
+                      {fresh ? "最新版本" : b ? "上次查到" : "最新版本"}
+                    </span>
+                    <code
+                      className={
+                        "ver-val hero accent-text" +
+                        (available(r) ? " with-bar" : "") +
+                        (skipped ? " skipped" : "")
+                      }
+                    >
+                      {b || "—"}
+                    </code>
+                  </div>
+                </>
               )}
-              <button onClick={() => library.check([id])}>重新检查</button>
-              <button onClick={network}>检查网络</button>
-            </>
+            </div>
           )}
-        </div>
-        {confirm === token && available(r) && (
-          <p className="error">{warning}</p>
-        )}
-        {started && (
-          <p>
-            更新期间请保持窗口开启。最近一次阶段反馈在{" "}
-            {Math.max(
-              0,
-              seconds - Math.floor(((r.feedback || started) - started) / 1000),
-            )}{" "}
-            秒前。{seconds > 25 && <button onClick={network}>检查网络</button>}
-          </p>
-        )}
-        {r.interrupted && !started && <p>{r.interrupted}</p>}
-        {r.done && <p>已完成更新，版本复核通过</p>}
-        {r.local?.conflict && !phase && (
-          <p className="error">
-            发现其他安装入口，已暂停自动更新。请保留单一入口后重新检查。
-          </p>
-        )}
-        {[r.failure, r.issue, r.network].filter(Boolean).map((m) => (
-          <p className="error" key={m}>
-            {m}
-          </p>
-        ))}
-      </section>
-      {(b || a) && (
-        <Notes
-          key={(b || a) + library.proxy()}
-          fresh={fresh}
-          tool={id}
-          version={(b || a)!}
-          current={a}
-          proxy={library.proxy()}
-        />
-      )}
-      {(local || !!r.history?.length) && (
-        <details>
-          <summary>
-            {local ? "安装位置" : "本机记录"}{" "}
-            <small>{local && catalog[id][1]}</small>
-          </summary>
-          {local && <pre>{local.path}</pre>}
-          {local?.conflict && (
-            <>
-              <small>冲突入口</small>
-              <pre>{local.conflict}</pre>
-            </>
-          )}
-          {!!r.history?.length && (
-            <details>
-              <summary>
-                更新历史 <small>最近 {r.history.length} 次</small>
-              </summary>
-              {r.history.map((h) => (
-                <p key={h.time}>
-                  {new Date(h.time).toLocaleString()} · {h.from} → {h.target} ·{" "}
-                  {h.result}
+
+          <div className="action-bar" aria-live="polite">
+            {started ? (
+              <div className="pulse-box">
+                <div className="pulse-top">
+                  <span className="pulse-phase">{status(r)}</span>
+                  <span className="pulse-sec">{seconds} 秒</span>
+                </div>
+                <div className="pulse-rail">
+                  <div
+                    className={"pulse-bar" + (pulseLive ? "" : " stalled")}
+                  />
+                </div>
+                <p className="pulse-sub">
+                  更新期间请保持窗口开启。
+                  {!pulseLive && `最近一次阶段反馈在 ${feedbackAge} 秒前。`}
+                  {seconds > 25 && (
+                    <>
+                      {" "}
+                      <button className="inline-link" onClick={network}>
+                        检查网络
+                      </button>
+                    </>
+                  )}
                 </p>
-              ))}
-            </details>
+              </div>
+            ) : available(r) && !skipped ? (
+              <>
+                <button
+                  className={
+                    confirm === token ? "btn-warn-outline" : "btn-primary hero"
+                  }
+                  disabled={paused}
+                  onClick={action}
+                >
+                  {confirm === token ? "确认更新" : "更新至 " + b}
+                </button>
+                {confirm === token ? (
+                  <button className="btn-ghost" onClick={() => setConfirm("")}>
+                    取消
+                  </button>
+                ) : (
+                  <button
+                    className="btn-ghost"
+                    onClick={() => library.skip(id)}
+                  >
+                    跳过此版本
+                  </button>
+                )}
+              </>
+            ) : (
+              <>
+                {!singleSynced && !initialChecking && !missing && (
+                  <span className="state-text">{status(r)}</span>
+                )}
+                {phase === "queued" && (
+                  <button
+                    className="btn-ghost"
+                    onClick={() => library.cancel(id)}
+                  >
+                    移出队列
+                  </button>
+                )}
+                {skipped && (
+                  <button
+                    className="btn-ghost"
+                    onClick={() => library.skip(id)}
+                  >
+                    恢复提醒
+                  </button>
+                )}
+                {(r.failure || r.network) && !phase && (
+                  <>
+                    {r.failure && a && b && a !== b && !warning && (
+                      <button
+                        className="btn-primary hero"
+                        onClick={() => library.retry(id)}
+                      >
+                        重试更新
+                      </button>
+                    )}
+                    <button
+                      className="btn-ghost"
+                      onClick={() => library.check([id])}
+                    >
+                      重新检查
+                    </button>
+                    <button className="btn-ghost" onClick={network}>
+                      检查网络
+                    </button>
+                  </>
+                )}
+              </>
+            )}
+          </div>
+
+          {confirm === token && available(r) && (
+            <p className="status-line warn">{warning}（6 秒后自动取消）</p>
           )}
-        </details>
-      )}
-      {!!r.log?.length && (
-        <details>
-          <summary>执行记录</summary>
-          <pre>{r.log.join("\n")}</pre>
-        </details>
-      )}
-      {remote && !fresh && !phase && (
-        <p className="stamp">
-          上次成功查询 {new Date(remote.checked * 1000).toLocaleString("zh-CN")}
-        </p>
-      )}
+          {r.interrupted && !started && (
+            <p className="status-line">{r.interrupted}</p>
+          )}
+          {r.done && (
+            <p className="status-line ok">✓ 已完成更新，版本复核通过</p>
+          )}
+          {r.local?.conflict && !phase && (
+            <p className="status-line warn">
+              发现其他安装入口，已暂停自动更新。请保留单一入口后重新检查。
+              <button className="inline-link" onClick={openInfo}>
+                查看冲突入口
+              </button>
+            </p>
+          )}
+          {[r.failure, r.issue, r.network].filter(Boolean).map((m) => (
+            <p className="status-line err" key={m}>
+              {m}
+            </p>
+          ))}
+          {remote && !fresh && !phase && (
+            <p className="stamp">
+              上次成功查询{" "}
+              {new Date(remote.checked * 1000).toLocaleString("zh-CN")}
+            </p>
+          )}
+        </section>
+
+        <ContextPanel tool={id} active={active} />
+
+        {(b || a) && (
+          <Notes
+            key={id + ":" + (b || a)}
+            fresh={fresh}
+            tool={id}
+            version={(b || a)!}
+            current={a}
+            proxy={library.proxy()}
+            cacheGen={cacheGen}
+          />
+        )}
+
+        {!!r.log?.length && (
+          <details className="fold-sec" open={Boolean(r.failure)}>
+            <summary>
+              <span>执行记录</span>
+              <span className={"fold-meta" + (r.failure ? " err" : "")}>
+                <span>
+                  含 {r.log.length} 条记录{r.failure ? "（已脱敏）" : ""}
+                </span>
+                <ChevronIcon />
+              </span>
+            </summary>
+            <div className="fold-body">
+              {r.failure && (
+                <div className="diag-guide">
+                  <span>
+                    更新未完成，已保留脱敏后的执行输出，便于排查占用或网络问题。
+                  </span>
+                  <span className="diag-actions">
+                    <button className="inline-link" onClick={copyLog}>
+                      {copied ? "已复制" : "复制记录"}
+                    </button>
+                    <button className="inline-link" onClick={network}>
+                      检查网络
+                    </button>
+                  </span>
+                </div>
+              )}
+              <pre className="log-block">{r.log.join("\n")}</pre>
+            </div>
+          </details>
+        )}
+
+        {(local || !!r.history?.length) && (
+          <div className="sheet-footnote">
+            <button className="footnote-trigger" onClick={openInfo}>
+              <span>{local ? catalog[id][1] : "本机记录"}</span>
+              <span className="sep">·</span>
+              <span>安装位置与历史</span>
+            </button>
+          </div>
+        )}
+      </div>
     </article>
   );
 }
+
 function App() {
-  const [theme, setTheme] = useState(localStorage.getItem("theme") || "auto");
-  useEffect(() => {
-    const dark = matchMedia("(prefers-color-scheme: dark)");
-    const apply = () => {
-      document.documentElement.dataset.theme =
-        theme === "auto" ? (dark.matches ? "dark" : "light") : theme;
-    };
-    apply();
-    dark.addEventListener("change", apply);
-    localStorage.setItem("theme", theme);
-    return () => dark.removeEventListener("change", apply);
-  }, [theme]);
   const rows = useSyncExternalStore(library.subscribe, library.snapshot);
   const [order, reorder] = useState<Id[]>(() => {
     const saved = localStorage.getItem("order")?.split(",") as Id[] | undefined;
@@ -384,17 +464,39 @@ function App() {
       : ids;
   });
   const [message, notify] = useState("");
-  const manual = React.useRef(false);
+  const [discoverHint, setDiscoverHint] = useState("");
+  const manual = useRef(false);
   const [active, setActive] = useState<Id>(
-      () =>
-        ids.find((id) => id === localStorage.getItem("current")) || order[0],
-    ),
-    [network, setNetwork] = useState(false);
+    () => ids.find((id) => id === localStorage.getItem("current")) || order[0],
+  );
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  const [infoTool, setInfoTool] = useState<Id | null>(null);
+  const [canvasOpacity, setCanvasOpacity] = useState(1);
+  const [reducedMotion, setReducedMotion] = useState(
+    () => localStorage.getItem("pref:reduced-motion") === "1",
+  );
+  const [cacheGen, setCacheGen] = useState(0);
+
+  const mouseRef = useRef({ x: 0.72, y: 0.25 });
+  const appRef = useRef<HTMLElement | null>(null);
+
   function select(id: Id) {
     manual.current = true;
+    setSettingsOpen(false);
     setActive(id);
+    setCanvasOpacity(1);
     localStorage.setItem("current", id);
   }
+
+  function updateReducedMotion(next: boolean) {
+    setReducedMotion(next);
+    try {
+      localStorage.setItem("pref:reduced-motion", next ? "1" : "");
+    } catch {
+      /* ignore */
+    }
+  }
+
   const pending = ids.filter((id) => rows[id].phase === "checking");
   const paused = ids.filter((id) => rows[id].paused);
   const hot = order.filter(
@@ -407,30 +509,51 @@ function App() {
       rows[id].failure ||
       rows[id].local?.conflict,
   );
+  const list = order.filter((id) => batchable(rows[id]));
+  const busy = ids.some((id) => rows[id].phase && !rows[id].paused);
+  const jobs = ids.filter(
+    (id) => rows[id].phase && rows[id].phase !== "checking",
+  );
+  const failed = ids.filter((id) => rows[id].failure);
+  const completed = ids.filter((id) => rows[id].done);
+
   const headline = pending.length
     ? "正在检查 · " + pending.length
-    : hot.length
-      ? hot.length +
-        " 款可更新" +
-        (uncertain.length ? " · " + uncertain.length + " 款待核对" : "")
-      : uncertain.length
-        ? uncertain.length + " 款待核对"
-        : ids.some((id) => available(rows[id]))
-          ? "已跳过可用更新"
-          : "全部已是最新";
+    : jobs.length
+      ? "更新中 " +
+        jobs.filter((id) => rows[id].started).length +
+        (jobs.some((id) => rows[id].phase === "queued")
+          ? " · 排队 " + jobs.filter((id) => rows[id].phase === "queued").length
+          : "")
+      : failed.length
+        ? failed.length + " 款未完成"
+        : completed.length
+          ? "已更新 " + completed.length + " 项"
+          : hot.length
+            ? hot.length +
+              " 款可更新" +
+              (uncertain.length ? " · " + uncertain.length + " 款待核对" : "")
+            : uncertain.length
+              ? uncertain.length + " 款待核对"
+              : ids.some((id) => available(rows[id]))
+                ? "已跳过可用更新"
+                : "全部已是最新";
+
   useEffect(() => {
     if (!pending.length && !manual.current) {
       if (hot.length) setActive(hot[0]);
       manual.current = true;
     }
-  }, [pending.length]);
+  }, [pending.length, hot]);
+
   useEffect(() => {
     const mark = () => {
       manual.current = true;
     };
     const key = (e: KeyboardEvent) => {
       if (
-        network ||
+        settingsOpen ||
+        infoTool ||
         e.target instanceof HTMLInputElement ||
         e.target instanceof HTMLSelectElement
       )
@@ -466,98 +589,187 @@ function App() {
       window.removeEventListener("pointerdown", mark);
     };
   });
+
   useEffect(() => {
-    if (message) {
-      const t = setTimeout(() => notify(""), 5500);
-      return () => clearTimeout(t);
-    }
+    if (!message) return;
+    const t = setTimeout(() => notify(""), 5500);
+    return () => clearTimeout(t);
   }, [message]);
-  const list = order.filter((id) => batchable(rows[id])),
-    busy = ids.some((id) => rows[id].phase && !rows[id].paused);
-  const jobs = ids.filter(
-    (id) => rows[id].phase && rows[id].phase !== "checking",
-  );
-  const failed = ids.filter((id) => rows[id].failure);
-  const completed = ids.filter((id) => rows[id].done);
+
+  useEffect(() => {
+    if (!discoverHint) return;
+    const t = setTimeout(() => setDiscoverHint(""), 3000);
+    return () => clearTimeout(t);
+  }, [discoverHint]);
+
+  const activePalette = CELESTIAL_PALETTES[active];
+  const activeRow = rows[active];
+
   return (
-    <main>
+    <main
+      ref={appRef}
+      className={"cli-app" + (reducedMotion ? " is-reduced-motion" : "")}
+      style={
+        {
+          "--tool-rgb": activePalette.rgb.join(", "),
+          "--tool-sec-rgb": activePalette.sec.join(", "),
+          "--tool-hex": activePalette.hex,
+        } as React.CSSProperties
+      }
+    >
+      <SharedDefs />
       {message && (
         <div className="notice" role="status">
           {message}
         </div>
       )}
-      <header>
-        <strong>
-          <i>❯_</i>CLI Library
-        </strong>
-        <div className="controls">
-          {!jobs.length && !failed.length && !completed.length && (
-            <small className="global" aria-live="polite">
-              {headline}
-            </small>
-          )}
+
+      <header className="app-header">
+        <div className="hdr-left">
+          <div className="brand">
+            <OrbitMark />
+            <span>Orbit</span>
+          </div>
+          <nav className="hdr-nav" aria-label="主导航">
+            <button className="hdr-link active">恒星</button>
+            <button
+              className="hdr-link"
+              onClick={() =>
+                setDiscoverHint("银河页即将开放：探索更多精选 AI 命令行工具与官方来源")
+              }
+            >
+              银河
+            </button>
+          </nav>
+        </div>
+
+        <div className="hdr-right">
+          <span className="hdr-status" aria-live="polite">
+            {headline}
+          </span>
           {paused.length ? (
             <button
+              className="btn-primary"
               onClick={() => library.resume().catch((e) => notify(String(e)))}
             >
               恢复队列 · {paused.length}
             </button>
           ) : jobs.length > 0 ? (
             <button
+              className="btn-ghost"
               onClick={() =>
                 select(jobs.find((id) => rows[id].started) || jobs[0])
               }
             >
-              更新任务 · {jobs.length}
+              查看更新任务
+            </button>
+          ) : !busy &&
+            failed.length > 1 &&
+            failed.some((id) => !caution(rows[id]) && rows[id].local) ? (
+            <button
+              className="btn-ghost"
+              onClick={() => {
+                void Promise.all(failed.map((id) => library.retry(id)));
+              }}
+            >
+              仅重试失败项
+            </button>
+          ) : failed.length > 0 ? (
+            <button className="btn-ghost" onClick={() => select(failed[0])}>
+              定位未完成项
             </button>
           ) : (
             !busy &&
             list.length > 1 && (
-              <button className="primary" onClick={() => library.enqueue(list)}>
+              <button
+                className="btn-primary"
+                onClick={() => library.enqueue(list)}
+              >
                 全部更新 · {list.length}
               </button>
             )
           )}
-          {!jobs.length && completed.length > 0 && (
-            <small>已更新 {completed.length} 项</small>
-          )}
-          {!busy &&
-            failed.length > 1 &&
-            failed.some((id) => !caution(rows[id]) && rows[id].local) && (
-              <button
-                onClick={() => {
-                  void Promise.all(failed.map((id) => library.retry(id)));
-                }}
-              >
-                仅重试失败项
-              </button>
-            )}
-          {failed.length > 0 && (
-            <button onClick={() => select(failed[0])}>
-              未完成 · {failed.length}
-            </button>
-          )}
           <button
-            className="refresh"
+            className="btn-icon-round"
             disabled={busy}
+            aria-label="检查更新"
+            title="检查更新"
             onClick={() => library.check(ids)}
           >
-            <span>↻</span> 检查更新
+            <RefreshIcon />
           </button>
         </div>
+        {discoverHint && <div className="toast-hint">{discoverHint}</div>}
       </header>
+
       <div className="spread">
-        <aside>
-          <label>我的工具库</label>
-          <nav>
+        <aside className="rail">
+          <nav className="rail-nav">
             {order.map((id) => {
-              const r = rows[id],
-                a = r.local?.version,
-                b = r.remote?.version,
-                hot = available(r) && r.skip !== b;
+              const r = rows[id];
+              const a = r.local?.version;
+              const b = r.remote?.version;
+              const isHot = available(r) && r.skip !== b;
+              const pal = CELESTIAL_PALETTES[id];
+
+              let sub = "";
+              let muted = false;
+              let geo: React.ReactNode = null;
+
+              if (r.started) {
+                sub = status(r);
+                geo = <span className="geo dot-accent" />;
+              } else if (r.phase === "queued") {
+                sub = "排队中";
+                muted = true;
+                geo = <span className="geo dot-muted" />;
+              } else if (r.failure) {
+                sub = "更新未完成";
+                geo = <span className="geo sq-err" title="更新未完成" />;
+              } else if (a) {
+                if (r.local?.conflict) {
+                  sub = "v" + a + " · 入口冲突";
+                  geo = (
+                    <span
+                      className="geo sq-warn-hollow"
+                      title="存在入口冲突"
+                    />
+                  );
+                } else if (isHot) {
+                  sub = "v" + a + " → " + b;
+                  if (!batchable(r)) {
+                    geo = (
+                      <span className="geo ring-muted" title="需单独确认" />
+                    );
+                  }
+                } else if (r.network) {
+                  sub = "v" + a + " · 检查失败";
+                  geo = (
+                    <span className="geo sq-muted-hollow" title="检查失败" />
+                  );
+                } else if (available(r) && r.skip === b) {
+                  sub = "已跳过 " + b;
+                  muted = true;
+                } else {
+                  sub = "v" + a;
+                }
+              } else if (r.phase) {
+                sub = "检查中";
+                muted = true;
+                geo = <span className="geo dot-pulse" />;
+              } else if (r.issue?.startsWith("发现")) {
+                sub = "入口冲突";
+                geo = (
+                  <span className="geo sq-warn-hollow" title="存在入口冲突" />
+                );
+              } else {
+                sub = "未识别";
+                muted = true;
+              }
+
               return (
                 <div
-                  className="item"
+                  className="row-wrap"
                   key={id}
                   draggable
                   onDragStart={(e) => e.dataTransfer.setData("text/plain", id)}
@@ -573,89 +785,116 @@ function App() {
                   }}
                 >
                   <button
-                    aria-pressed={id === active}
-                    className={"row " + (id === active ? "selected" : "")}
+                    aria-pressed={!settingsOpen && id === active}
+                    className={
+                      "row-btn" + (!settingsOpen && id === active ? " selected" : "")
+                    }
+                    style={{ "--row-col": pal.hex } as React.CSSProperties}
                     onClick={() => select(id)}
                   >
-                    <Logo id={id} />
-                    <div>
-                      <b>{catalog[id][0]}</b>
-                      <small>
-                        {r.started || r.phase === "queued"
-                          ? status(r)
-                          : r.failure
-                            ? "更新未完成"
-                            : a
-                              ? "v" +
-                                a +
-                                (r.local?.conflict
-                                  ? " · 入口冲突"
-                                  : hot
-                                    ? " → " + b
-                                    : r.network
-                                      ? " · 检查失败"
-                                      : "")
-                              : r.phase
-                                ? "检查中"
-                                : r.issue?.startsWith("发现")
-                                  ? "入口冲突"
-                                  : "未识别"}
-                      </small>
-                    </div>
+                    <span className="row-needle" />
+                    <span className={"row-logo" + (!a && !r.phase ? " dim" : "")}>
+                      <Logo id={id} />
+                    </span>
+                    <span className="row-text">
+                      <span className="row-name">{catalog[id][0]}</span>
+                      <span className={"row-sub" + (muted ? " muted" : "")}>
+                        {sub}
+                      </span>
+                    </span>
+                    <span className="geo-slot">{geo}</span>
                   </button>
-                  {hot &&
-                    (batchable(r) ? (
-                      <button
-                        disabled={!!paused.length}
-                        className="quick"
-                        aria-label={"快速更新 " + catalog[id][0]}
-                        title="更新"
-                        onClick={() => {
-                          select(id);
-                          void library.enqueue([id]);
-                        }}
-                      >
-                        ↑
-                      </button>
-                    ) : (
-                      <small className="risk" title="需单独确认">
-                        !
-                      </small>
-                    ))}
+                  {isHot && batchable(r) && (
+                    <button
+                      disabled={!!paused.length}
+                      className="quick-up"
+                      aria-label={"快速更新 " + catalog[id][0]}
+                      title="更新"
+                      onClick={() => {
+                        select(id);
+                        void library.enqueue([id]);
+                      }}
+                    >
+                      <UpArrowIcon />
+                    </button>
+                  )}
                 </div>
               );
             })}
           </nav>
-          <footer>
-            <button onClick={() => setNetwork(true)}>
-              网络设置 <span>›</span>
-            </button>
-            <select
-              value={theme}
-              aria-label="外观"
-              onChange={(e) => setTheme(e.target.value)}
+          <footer className="rail-foot">
+            <button
+              type="button"
+              aria-pressed={settingsOpen}
+              className={"foot-settings" + (settingsOpen ? " selected" : "")}
+              onClick={() => setSettingsOpen((v) => !v)}
             >
-              <option value="auto">跟随系统</option>
-              <option value="light">浅色</option>
-              <option value="dark">深色</option>
-            </select>
+              <span className="row-needle" />
+              <SettingsIcon />
+              <span>设置</span>
+            </button>
           </footer>
         </aside>
-        {ids.map((id) => (
-          <Page
-            key={id}
-            row={rows[id]}
-            network={() => setNetwork(true)}
-            active={active === id}
-            paused={!!paused.length}
+
+        <div
+          className="sheets-host"
+          onPointerMove={(e) => {
+            const rect = e.currentTarget.getBoundingClientRect();
+            const nx = (e.clientX - rect.left) / rect.width;
+            const ny = (e.clientY - rect.top) / rect.height;
+            mouseRef.current.x = nx;
+            mouseRef.current.y = ny;
+            if (appRef.current) {
+              appRef.current.style.setProperty("--mx", (nx * 100).toFixed(1) + "%");
+              appRef.current.style.setProperty("--my", (ny * 100).toFixed(1) + "%");
+            }
+          }}
+        >
+          <BlackHole
+            active={active}
+            running={Boolean(activeRow.started)}
+            failed={Boolean(activeRow.failure)}
+            conflict={Boolean(activeRow.local?.conflict)}
+            doneCount={completed.length}
+            mouseRef={mouseRef}
+            opacity={settingsOpen ? 0 : canvasOpacity}
+            reducedMotion={reducedMotion}
           />
-        ))}
+          <div className="ambient-spill" aria-hidden="true" />
+          <div className="mouse-halo" aria-hidden="true" />
+          {ids.map((id) => (
+            <Page
+              key={id}
+              row={rows[id]}
+              network={() => setSettingsOpen(true)}
+              openInfo={() => setInfoTool(id)}
+              active={!settingsOpen && active === id}
+              paused={!!paused.length}
+              cacheGen={cacheGen}
+              onScrollFade={setCanvasOpacity}
+            />
+          ))}
+          {settingsOpen && (
+            <SettingsPage
+              activeTool={active}
+              currentProxy={library.proxy()}
+              busy={busy}
+              reducedMotion={reducedMotion}
+              onSetReducedMotion={updateReducedMotion}
+              onApplyProxy={(val) => library.setProxy(val)}
+              onClearCache={() => setCacheGen((g) => g + 1)}
+              onClose={() => setSettingsOpen(false)}
+            />
+          )}
+        </div>
       </div>
-      {network && (
-        <Network id={active} busy={busy} close={() => setNetwork(false)} />
+
+      {infoTool && (
+        <InfoModal item={rows[infoTool]} close={() => setInfoTool(null)} />
       )}
     </main>
   );
 }
+
 createRoot(document.getElementById("root")!).render(<App />);
 void library.start();

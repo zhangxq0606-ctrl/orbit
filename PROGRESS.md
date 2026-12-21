@@ -3,21 +3,28 @@ lifecycle: normal-development
 foundation: complete
 active_goal: null
 work_status: active
-last_verified: 2026-12-20
+last_verified: 2026-12-21
 ---
 # M2.5 → M3 · 更新可靠性、中文摘要与跨平台准备
 
-本地 Git 分支 `main`，已关联 GitHub 私有仓 `zhangxq0606-ctrl/cli-library`（`origin`）。桌面快捷方式「CLI Library 预览」指向 `src-tauri/target/preview/release/cli-library.exe`（已同步最新构建；双击打开不带 `CLI_LIBRARY_SUMMARY_DIR`，按设计不显示本地验收样例）。未开启新 Goal。
+本地 Git 分支 `main`，已关联 GitHub 私有仓 `zhangxq0606-ctrl/cli-library`（`origin`）。产品已正式定名 **Orbit**（4C 尾迹星锚标志，顶栏「恒星 / 银河」）；线上中文摘要源已部署至 `https://orbit-data.captainxq.me` 并接入客户端默认只读源。桌面快捷方式「Orbit 预览」暂沿用原预览路径 `src-tauri/target/preview/release/cli-library.exe`。未开启新 Goal。
 
 ## 下一步
 
-1. **UI 大胆探索与重构**：先出 3 套视觉气质和空间结构差异明显的交互预览样稿（覆盖双主题、五款工具状态、批量队列、中文摘要与报错诊断，预留「发现」页顶部入口）；选定方向后拆模块落地并清零已知布局/体验债（侧栏矮窗压字、滚动条观感、macOS 字体与等宽数字回退、失败时折叠「执行记录」缺引导、Antigravity SVG 渐变 id 重复、弹窗点遮罩不关），同步回归 `tests/desktop.mjs`。
-2. **真实中文摘要闭环**：在私有仓配置模型密钥并手动触发 `generate-summaries.yml` 生成第一批真中文摘要与静态托管（生成放海外 GitHub Actions，国内云服务器仅按需作纯静态 JSON 镜像），客户端实测真实加载与回退。
-3. **macOS 跨平台代码准备与云端编译**：抽离 `engine.rs`、`safety.rs`、`main.rs`、`network.rs` 中的 Windows 专属路径/进程/代理与打开浏览器逻辑，补充 macOS arm64 编译自检 CI 模板。
-4. **Mac 真机适配与「发现」轻量页**：切到 M1 Mac 逐项适配并实测五款 CLI 渠道与双端观感；随后补充精选 CLI 的只读「发现」页（暂不开放自动安装/卸载）。
+1. **推送远端并重刷五款线上摘要**：待 `push` 获准后，触发新版 `generate-summaries.yml`（启用 `force`）按收紧后的 2B 提示词重刷五款（含 Antigravity）线上中文摘要，同时激活每 2 小时自动同步 `summaries` 分支并直推 CF Pages。
+2. **「银河」页与桌面隔离回归**：补齐只读「银河」精选页，随后跑通全流程隔离桌面回归 `node tests/desktop.mjs`。
+3. **macOS 跨平台代码准备与云端编译**：抽离 `engine.rs`、`safety.rs`、`main.rs`、`network.rs`、`context.rs` 中的 Windows 专属路径/进程/代理与打开浏览器逻辑，补充 macOS arm64 编译自检 CI 模板。
+4. **Mac 真机适配与公开发版准备**：切到 M1 Mac 逐项适配并实测五款 CLI 渠道；补齐正式安装包、官网（`orbit.captainxq.me`）与公开仓体检。
 5. **待外部条件就绪后验证**：三款原生 CLI 本机当前均已是最新（Codex 0.179.0、Claude Code 2.1.353、Antigravity 1.6.1），待发新版后实测真实升级与脱敏记录；真实进程强制异常退出恢复待实测。
 
 ## 最近完成
+
+- 2026-12-21 完成第一梯队能力、设置页方案 1 重构、Antigravity 日志接入与 Codex 查版免限流：重构 `Notes.tsx` 为 2B 分节呼吸轨并收紧 `generate-summaries.mjs` 提示词（五款全覆盖，Antigravity 接入 `antigravity.google/docs/changelog.md` 及官网滞后诚实提示）；左下角改为「常规 / 关于」独立分栏设置页；落地恒星页三家原地上下文管理（Codex 独立目录与「复制给 Agent 配置」、OpenCode 无损 JSONC、Kimi Code 保钩子 TOML）；Codex 查最新版改走官网 `HEAD /releases/latest` 跳转头避开 GitHub 匿名限流。离线单测、联网空跑与桌面预览版构建通过。
+
+- 2026-12-21 接通真实中文更新摘要与「恒星 / 银河」顶栏：在私有仓配置阿里云百炼 `deepseek-v4.1-flash-1214` 密钥并通过 GitHub Actions 生成首批四款真中文摘要；通过 Cloudflare Pages 创建 `orbit-summaries` 项目并绑定 `https://orbit-data.captainxq.me`；客户端 `summaries.rs` 接入默认只读源（保留环境变量覆盖与静默回退）；同步升级工作流为每 2 小时写入 `summaries` 孤儿分支并直推 CF Pages；顶栏换为「恒星 / 银河」并去掉左侧冗余小标题。
+
+- 2026-12-21 完成品牌换装：正式定名 **Orbit** 并落地 4C 尾迹星锚标志，更新 `mark.svg`、`src-tauri/icons/`（`icon.ico` / `icon.icns` / `icon.png`）、窗口标题、顶栏标志与文档。
+- 2026-12-21 完成 UI 大幅视觉重构并同步至桌面预览版：确定纯深色单主题与「1A 丝滑天体引力 + 连页索引」方案，拆分 `src/BlackHole.tsx` 与 `src/Icons.tsx`，同步重构 `src/main.tsx`、`src/Notes.tsx`、`src/style.css` 与 `index.html`（去装饰英文小字、安装位置与历史收入底部轻注脚弹窗、失败自动展开执行记录与复制，清零侧栏压字、滚动条与 SVG 重复 ID 等前端债）；同步更新 `tests/desktop.mjs` 选择器与文档，离线单测、前端编译与桌面预览版构建通过（全流程联网隔离桌面回归待下一轮执行）。
 
 - 2026-12-20 完成 M2.5→M3 基线收口与建仓：离线三件套（前端 8 项、摘要脚本 4 项、Rust 16 项）与去掉裸文本切换后的全流程隔离桌面回归（`.tmp/desktop-DrYKQZ/`）全部通过，并创建私有仓 `zhangxq0606-ctrl/cli-library` 作为双端同步基线。
 - 2026-12-20 新增零依赖摘要生成脚本 `scripts/generate-summaries.mjs`（OpenAI 兼容接口、幂等跳过、`per_page=30` 兼容 Kimi 混杂标签）与 4 项离线单测，附默认仅手动触发的 GitHub Actions 模板；真实联网空跑 4 款全部命中。决定：生成端走海外 CI，国内云服务器仅按需做纯静态 JSON 镜像，不建实时调模型 API 后端。

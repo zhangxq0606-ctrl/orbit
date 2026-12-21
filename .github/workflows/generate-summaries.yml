@@ -2,33 +2,80 @@ name: Generate CLI Summaries
 
 on:
   workflow_dispatch:
-  # 配置好仓库 Secrets（SUMMARY_API_KEY / SUMMARY_MODEL / SUMMARY_API_BASE）后再取消注释启用定时任务：
-  # schedule:
-  #   - cron: "17 */6 * * *"
+    inputs:
+      force:
+        description: "Force regenerate existing latest summaries"
+        required: false
+        type: boolean
+        default: false
+  schedule:
+    - cron: "17 */2 * * *"
 
 permissions:
-  contents: read
+  contents: write
 
 jobs:
   generate:
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
           node-version: "22"
+
+      - name: Restore historical summaries from orphan branch
+        run: |
+          mkdir -p dist-summaries
+          if git ls-remote --exit-code --heads origin summaries >/dev/null 2>&1; then
+            git fetch origin summaries --depth=1
+            git worktree add dist-summaries origin/summaries
+            git -C dist-summaries checkout -B summaries
+          else
+            git worktree add --orphan -b summaries dist-summaries
+          fi
+
       - name: Generate static summary JSONs
         env:
           GITHUB_TOKEN: ${{ github.token }}
-          SUMMARY_API_BASE: ${{ vars.SUMMARY_API_BASE || 'https://api.openai.com/v1' }}
+          SUMMARY_API_BASE: ${{ vars.SUMMARY_API_BASE || 'https://dashscope.aliyuncs.com/compatible-mode/v1' }}
           SUMMARY_MODEL: ${{ vars.SUMMARY_MODEL }}
           SUMMARY_API_KEY: ${{ secrets.SUMMARY_API_KEY }}
           SUMMARY_OUT_DIR: dist-summaries
-        run: node scripts/generate-summaries.mjs
-      - name: Upload summary artifact
-        uses: actions/upload-artifact@v4
+          FORCE_REGEN: ${{ inputs.force == true && '1' || '' }}
+        run: |
+          if [ -n "$FORCE_REGEN" ]; then
+            node scripts/generate-summaries.mjs --force
+          else
+            node scripts/generate-summaries.mjs
+          fi
+
+      - name: Write Cloudflare Pages headers
+        run: |
+          cat > dist-summaries/_headers << 'EOF'
+          /*.json
+            Content-Type: application/json; charset=utf-8
+            Cache-Control: public, max-age=300, s-maxage=3600
+            Access-Control-Allow-Origin: *
+          EOF
+
+      - name: Persist summaries to orphan branch
+        run: |
+          cd dist-summaries
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A
+          if ! git diff --cached --quiet; then
+            git commit -m "chore(summaries): update static CLI summaries"
+            git push origin summaries
+          else
+            echo "No new summary changes to commit"
+          fi
+
+      - name: Deploy summaries to Cloudflare Pages
+        if: ${{ secrets.CLOUDFLARE_API_TOKEN != '' && secrets.CLOUDFLARE_ACCOUNT_ID != '' }}
+        uses: cloudflare/wrangler-action@v3
         with:
-          name: cli-summaries
-          path: dist-summaries
-          retention-days: 14
+          apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          command: pages deploy dist-summaries --project-name=orbit-summaries --branch=main --commit-dirty=true

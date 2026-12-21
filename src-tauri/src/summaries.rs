@@ -7,6 +7,7 @@ use serde::{Deserialize, Serialize};
 use std::{env, fs, io::Read, path::Path};
 
 const MAX_BYTES: usize = 64 * 1024;
+const DEFAULT_SUMMARY_URL: &str = "https://orbit-data.captainxq.me";
 
 #[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
@@ -61,16 +62,22 @@ fn clip(s: &str, max_chars: usize) -> String {
     s.trim().chars().take(max_chars).collect()
 }
 
-pub(crate) fn parse(raw: &[u8], tool: Tool, version: &str) -> Result<Summary> {
+fn validate_parsed(raw: &[u8], tool: Tool, expected_version: Option<&str>) -> Result<Summary> {
     if raw.len() > MAX_BYTES {
         return Err("摘要体积超过限制".into());
     }
-    let expected = stable(version)?.to_string();
-    let expected_url = releases::page(tool, &expected)?;
     let mut s: Summary = serde_json::from_slice(raw).map_err(|_| "摘要格式异常")?;
-    if s.schema != 1 || s.tool != tool || s.version != expected {
-        return Err("摘要与目标版本不匹配".into());
+    if s.schema != 1 || s.tool != tool {
+        return Err("摘要与目标工具不匹配".into());
     }
+    let parsed_ver = stable(&s.version)?.to_string();
+    if let Some(expected) = expected_version {
+        let want = stable(expected)?.to_string();
+        if parsed_ver != want {
+            return Err("摘要与目标版本不匹配".into());
+        }
+    }
+    let expected_url = releases::page(tool, &parsed_ver)?;
     if s.source_url != expected_url {
         return Err("摘要来源与官方发布页不一致".into());
     }
@@ -78,6 +85,7 @@ pub(crate) fn parse(raw: &[u8], tool: Tool, version: &str) -> Result<Summary> {
     if tldr.is_empty() {
         return Err("摘要内容为空".into());
     }
+    s.version = parsed_ver;
     s.tldr = tldr;
     s.source_published_at = clip(&s.source_published_at, 32);
     s.generated_at = clip(&s.generated_at, 32);
@@ -99,12 +107,22 @@ pub(crate) fn parse(raw: &[u8], tool: Tool, version: &str) -> Result<Summary> {
     Ok(s)
 }
 
-fn read_from_dir(dir: &Path, tool: Tool, version: &str) -> Result<Summary> {
+#[cfg(test)]
+pub(crate) fn parse(raw: &[u8], tool: Tool, version: &str) -> Result<Summary> {
+    validate_parsed(raw, tool, Some(version))
+}
+
+fn read_from_dir(
+    dir: &Path,
+    tool: Tool,
+    file_stem: &str,
+    expected_version: Option<&str>,
+) -> Result<Summary> {
     if !dir.is_absolute() {
         return Err("摘要目录须为绝对路径".into());
     }
     let base = dir.canonicalize().map_err(|_| "摘要目录不可用")?;
-    let candidate = base.join(tool.name()).join(format!("{version}.json"));
+    let candidate = base.join(tool.name()).join(format!("{file_stem}.json"));
     if !candidate.is_file() {
         return Err("暂无对应中文摘要".into());
     }
@@ -118,17 +136,23 @@ fn read_from_dir(dir: &Path, tool: Tool, version: &str) -> Result<Summary> {
         .take((MAX_BYTES + 1) as u64)
         .read_to_end(&mut buf)
         .map_err(|_| "读取摘要失败")?;
-    parse(&buf, tool, version)
+    validate_parsed(&buf, tool, expected_version)
 }
 
-fn read_from_url(base: &str, tool: Tool, version: &str, net: &Network) -> Result<Summary> {
+fn read_from_url(
+    base: &str,
+    tool: Tool,
+    file_stem: &str,
+    expected_version: Option<&str>,
+    net: &Network,
+) -> Result<Summary> {
     let mut url = validate_base_url(base)?;
     if !url.path().ends_with('/') {
         let next = format!("{}/", url.path());
         url.set_path(&next);
     }
     let target = url
-        .join(&format!("{}/{version}.json", tool.name()))
+        .join(&format!("{}/{file_stem}.json", tool.name()))
         .map_err(|_| "摘要地址拼接失败")?;
     let res = net
         .client()?
@@ -142,37 +166,66 @@ fn read_from_url(base: &str, tool: Tool, version: &str, net: &Network) -> Result
     res.take((MAX_BYTES + 1) as u64)
         .read_to_end(&mut buf)
         .map_err(|_| "读取摘要响应失败")?;
-    parse(&buf, tool, version)
+    validate_parsed(&buf, tool, expected_version)
 }
 
-pub fn one(tool: Tool, version: &str, net: &Network) -> Result<Option<Summary>> {
-    if tool == Tool::Agy {
-        return Ok(None);
-    }
-    let ver = stable(version)?.to_string();
-    let _ = releases::repo(tool)?;
+fn fetch_stem(
+    tool: Tool,
+    file_stem: &str,
+    expected_version: Option<&str>,
+    net: &Network,
+) -> Result<Option<Summary>> {
     if let Some(dir) = env::var_os("CLI_LIBRARY_SUMMARY_DIR").filter(|v| !v.is_empty()) {
-        return Ok(match read_from_dir(Path::new(&dir), tool, &ver) {
-            Ok(s) => Some(s),
-            Err(e) => {
-                eprintln!("摘要目录回退官方原文（{}）：{e}", tool.name());
-                None
-            }
-        });
+        return Ok(
+            match read_from_dir(Path::new(&dir), tool, file_stem, expected_version) {
+                Ok(s) => Some(s),
+                Err(e) => {
+                    eprintln!("摘要目录回退官方原文（{}）：{e}", tool.name());
+                    None
+                }
+            },
+        );
     }
     if let Some(base) = env::var("CLI_LIBRARY_SUMMARY_URL")
         .ok()
-        .filter(|v| !v.trim().is_empty())
+        .map(|v| v.trim().to_string())
+        .filter(|v| !v.is_empty())
     {
-        return Ok(match read_from_url(&base, tool, &ver, net) {
+        if base.eq_ignore_ascii_case("off") || base.eq_ignore_ascii_case("none") {
+            return Ok(None);
+        }
+        return Ok(
+            match read_from_url(&base, tool, file_stem, expected_version, net) {
+                Ok(s) => Some(s),
+                Err(e) => {
+                    eprintln!("摘要源回退官方原文（{}）：{e}", tool.name());
+                    None
+                }
+            },
+        );
+    }
+    Ok(
+        match read_from_url(DEFAULT_SUMMARY_URL, tool, file_stem, expected_version, net) {
             Ok(s) => Some(s),
             Err(e) => {
-                eprintln!("摘要源回退官方原文（{}）：{e}", tool.name());
+                eprintln!("默认摘要源回退官方原文（{}）：{e}", tool.name());
                 None
             }
-        });
+        },
+    )
+}
+
+pub fn one(tool: Tool, version: &str, net: &Network) -> Result<Option<Summary>> {
+    let ver = stable(version)?.to_string();
+    let _ = releases::page(tool, &ver)?;
+    fetch_stem(tool, &ver, Some(&ver), net)
+}
+
+pub fn latest(tool: Tool, net: &Network) -> Result<Option<Summary>> {
+    if tool != Tool::Agy {
+        return Ok(None);
     }
-    Ok(None)
+    fetch_stem(tool, "latest", None, net)
 }
 
 #[cfg(test)]
@@ -208,6 +261,14 @@ mod tests {
         let parsed = parse(raw.as_bytes(), Tool::Opencode, "2.6.6").unwrap();
         assert_eq!(parsed.changes.len(), 2);
         assert_eq!(parsed.version, "2.6.6");
+
+        let agy_raw = sample_json(
+            "agy",
+            "1.5.30",
+            "https://antigravity.google/docs/changelog/?tab=cli",
+        );
+        let agy_parsed = validate_parsed(agy_raw.as_bytes(), Tool::Agy, None).unwrap();
+        assert_eq!(agy_parsed.version, "1.5.30");
     }
 
     #[test]
@@ -242,11 +303,20 @@ mod tests {
     #[test]
     fn reads_fixture_from_dir_and_blocks_traversal() {
         let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../tests/fixtures/summaries");
-        let parsed = read_from_dir(&dir, Tool::Opencode, "2.6.6").unwrap();
+        let parsed = read_from_dir(&dir, Tool::Opencode, "2.6.6", Some("2.6.6")).unwrap();
         assert_eq!(parsed.tool, Tool::Opencode);
-        assert!(read_from_dir(&dir, Tool::Opencode, "../2.6.6").is_err());
-        assert!(one(Tool::Agy, "1.6.1", &Network::new("direct").unwrap())
+        assert!(read_from_dir(&dir, Tool::Opencode, "../2.6.6", Some("2.6.6")).is_err());
+    }
+
+    #[test]
+    #[ignore]
+    fn fetches_live_default_summary() {
+        let s = one(Tool::Codex, "0.179.0", &Network::new("auto").unwrap())
             .unwrap()
-            .is_none());
+            .expect("expected live summary from default url");
+        assert_eq!(s.tool, Tool::Codex);
+        assert_eq!(s.version, "0.179.0");
+        assert!(!s.tldr.is_empty());
+        println!("LIVE_RUST_SUMMARY_OK: {}", s.tldr);
     }
 }

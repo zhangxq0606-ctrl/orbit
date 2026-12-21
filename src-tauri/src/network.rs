@@ -72,7 +72,7 @@ impl Network {
     }
     pub fn client(&self) -> Result<reqwest::blocking::Client> {
         let mut b = reqwest::blocking::Client::builder()
-            .user_agent("CLI-Library/0.2")
+            .user_agent("Orbit/0.1")
             .timeout(Duration::from_secs(15))
             .connect_timeout(Duration::from_secs(6))
             .redirect(reqwest::redirect::Policy::none());

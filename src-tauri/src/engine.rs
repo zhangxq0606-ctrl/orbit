@@ -131,6 +131,46 @@ fn claude_channel() -> Result<&'static str> {
         _ => Err("未知 Claude 更新渠道".into()),
     }
 }
+fn parse_codex_latest_location(loc: &str) -> Result<String> {
+    let trimmed = loc.trim();
+    let ver = trimmed
+        .strip_prefix("https://github.com/openai/codex/releases/tag/rust-v")
+        .or_else(|| trimmed.strip_prefix("/openai/codex/releases/tag/rust-v"))
+        .ok_or("无法确认 Codex 稳定版")?;
+    Ok(stable(ver)?.to_string())
+}
+fn codex_latest(net: &Network) -> Result<String> {
+    let url = "https://github.com/openai/codex/releases/latest";
+    let fetch = || -> Result<String> {
+        let r = net.client()?.head(url).send().map_err(|e| {
+            if e.is_timeout() {
+                "连接超时，请检查网络或代理"
+            } else {
+                "无法连接官方来源，请检查网络或代理"
+            }
+        })?;
+        if r.status().is_redirection() {
+            let loc = r
+                .headers()
+                .get(reqwest::header::LOCATION)
+                .and_then(|v| v.to_str().ok())
+                .ok_or("Codex 发布页跳转缺少目标地址")?;
+            return parse_codex_latest_location(loc);
+        }
+        Err(format!("官方来源返回 HTTP {}", r.status().as_u16()))
+    };
+    match fetch() {
+        Err(msg)
+            if msg.starts_with("连接超时")
+                || msg.starts_with("无法连接")
+                || msg.starts_with("官方来源返回 HTTP 5") =>
+        {
+            std::thread::sleep(Duration::from_millis(400));
+            fetch()
+        }
+        result => result,
+    }
+}
 pub fn latest(tool: Tool, net: &Network) -> Result<Release> {
     let version = match tool {
         Opencode | Kimi => {
@@ -147,20 +187,7 @@ pub fn latest(tool: Tool, net: &Network) -> Result<Release> {
             }
             p.version
         }
-        Codex => {
-            #[derive(Deserialize)]
-            struct Tag {
-                tag_name: String,
-            }
-            let t: Tag = get(
-                net,
-                "https://api.github.com/repos/openai/codex/releases/latest",
-            )?;
-            t.tag_name
-                .strip_prefix("rust-v")
-                .ok_or("无法确认 Codex 稳定版")?
-                .into()
-        }
+        Codex => codex_latest(net)?,
         Claude => {
             let mut s = String::new();
             response(
@@ -707,6 +734,28 @@ mod tests {
     fn reject_unstable() {
         for v in ["v1.2.3", "2.3.1-beta", "3.0", "2.3.1+test", "2.6.6;cmd"] {
             assert!(stable(v).is_err())
+        }
+    }
+    #[test]
+    fn parses_codex_latest_location() {
+        assert_eq!(
+            parse_codex_latest_location(
+                "https://github.com/openai/codex/releases/tag/rust-v0.179.0"
+            )
+            .unwrap(),
+            "0.179.0"
+        );
+        assert_eq!(
+            parse_codex_latest_location("/openai/codex/releases/tag/rust-v0.179.0").unwrap(),
+            "0.179.0"
+        );
+        for bad in [
+            "https://evil.example/openai/codex/releases/tag/rust-v0.179.0",
+            "https://github.com/openai/codex/releases/tag/rust-v0.180.0-alpha.15",
+            "https://github.com/openai/codex/releases/tag/v0.179.0",
+            "https://github.com/openai/codex/releases/tag/rust-v0.179.0?x=1",
+        ] {
+            assert!(parse_codex_latest_location(bad).is_err(), "should reject {bad}");
         }
     }
     #[test]

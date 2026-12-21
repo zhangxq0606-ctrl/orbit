@@ -3,9 +3,12 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import {
+  AGY_PAGE_URL,
   buildReleaseUrl,
   extractJsonObject,
   normalizeDraft,
+  parseAgyCliReleases,
+  parseArgs,
   pickLatestRelease,
   validateSummary,
 } from "./generate-summaries.mjs";
@@ -69,4 +72,53 @@ test("repo fixtures satisfy the generator contract", () => {
     const raw = JSON.parse(readFileSync(resolve(`tests/fixtures/summaries/${tool}/${version}.json`), "utf8"));
     assert.equal(validateSummary(raw, tool, version), true);
   }
+});
+
+test("parseArgs supports --force and --dry-run flags", () => {
+  const parsed = parseArgs(["--dry-run", "--force", "--tool", "codex", "--out", "custom"]);
+  assert.equal(parsed.dryRun, true);
+  assert.equal(parsed.force, true);
+  assert.equal(parsed.tool, "codex");
+  assert.equal(parsed.out, "custom");
+});
+
+test("parseAgyCliReleases extracts CLI versions and ignores non-CLI sections", () => {
+  const sample = [
+    "### [v2.0.0](/releases?tab=ide&version=2.0.0 \"View release 2.0.0\")",
+    "",
+    "December 19, 2026",
+    "",
+    "IDE release body.",
+    "",
+    "---",
+    "",
+    "### [v1.5.30](/releases?tab=cli&version=1.5.30 \"View release 1.5.30\")",
+    "",
+    "Latest",
+    "",
+    "December 12, 2026",
+    "",
+    "### Bundled Python fallback",
+    "",
+    "CLI summary body.",
+    "",
+    "---",
+    "",
+    "### [v1.5.29](/releases?tab=cli&version=1.5.29 \"View release 1.5.29\")",
+    "",
+    "December 11, 2026",
+    "",
+    "Previous CLI release.",
+  ].join("\n");
+  const list = parseAgyCliReleases(sample);
+  assert.equal(list.length, 2);
+  assert.equal(list[0].version, "1.5.30");
+  assert.equal(list[0].publishedAt, "2026-12-12T00:00:00Z");
+  assert.equal(list[0].sourceUrl, AGY_PAGE_URL);
+  assert.ok(list[0].body.includes("Bundled Python fallback"));
+  const summary = normalizeDraft(
+    { tldr: "MCP 插件自动回退内置 Python 运行时。", changes: [{ kind: "feat", text: "**内置回退** 无需手动配置系统 Python。" }], riskNote: "" },
+    { tool: "agy", ...list[0] },
+  );
+  assert.equal(validateSummary(summary, "agy", "1.5.30"), true);
 });

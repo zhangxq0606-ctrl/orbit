@@ -1,4 +1,5 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+mod context;
 mod engine;
 mod releases;
 mod safety;
@@ -60,8 +61,16 @@ async fn notes(tool: Tool, proxy: String, version: String) -> Result<releases::N
     worker(move || releases::one(tool, &version, &Network::new(&proxy)?)).await
 }
 #[tauri::command]
+async fn notes_latest(tool: Tool, proxy: String) -> Result<Option<releases::Note>> {
+    worker(move || releases::latest_note(tool, &Network::new(&proxy)?)).await
+}
+#[tauri::command]
 async fn summary(tool: Tool, proxy: String, version: String) -> Result<Option<summaries::Summary>> {
     worker(move || summaries::one(tool, &version, &Network::new(&proxy)?)).await
+}
+#[tauri::command]
+async fn summary_latest(tool: Tool, proxy: String) -> Result<Option<summaries::Summary>> {
+    worker(move || summaries::latest(tool, &Network::new(&proxy)?)).await
 }
 #[tauri::command]
 async fn proxy_down(proxy: String) -> Result<bool> {
@@ -139,6 +148,49 @@ async fn diagnose(tool: Tool, proxy: String) -> Result<String> {
 fn official_page(tool: Tool) -> Result<()> {
     open_url(tool.manual())
 }
+#[tauri::command]
+async fn codex_context_get() -> Result<context::CodexContextState> {
+    worker(context::codex_inspect).await
+}
+#[tauri::command]
+async fn codex_context_sync() -> Result<context::CodexContextState> {
+    worker(context::codex_sync).await
+}
+#[tauri::command]
+async fn codex_context_set(slug: String, preset: String) -> Result<context::CodexContextState> {
+    worker(move || context::codex_set_model(&slug, &preset)).await
+}
+#[tauri::command]
+async fn opencode_context_get() -> Result<context::OpenCodeContextState> {
+    worker(context::opencode_inspect).await
+}
+#[tauri::command]
+async fn opencode_context_compaction(
+    auto: Option<bool>,
+    keep_tokens: Option<u64>,
+) -> Result<context::OpenCodeContextState> {
+    worker(move || context::opencode_set_compaction(auto, keep_tokens)).await
+}
+#[tauri::command]
+async fn opencode_context_model(
+    provider_id: String,
+    model_id: String,
+    context_limit: u64,
+) -> Result<context::OpenCodeContextState> {
+    worker(move || context::opencode_set_model_context(&provider_id, &model_id, context_limit))
+        .await
+}
+#[tauri::command]
+async fn kimi_context_get() -> Result<context::KimiContextState> {
+    worker(context::kimi_inspect).await
+}
+#[tauri::command]
+async fn kimi_context_set(
+    ratio: Option<f64>,
+    reserved: Option<u64>,
+) -> Result<context::KimiContextState> {
+    worker(move || context::kimi_set(ratio, reserved)).await
+}
 fn open_url(url: &str) -> Result<()> {
     let root = std::env::var_os("SystemRoot").ok_or("未找到系统目录")?;
     engine::quiet(&std::path::PathBuf::from(root).join("explorer.exe"))
@@ -153,12 +205,22 @@ fn main() {
             local,
             release,
             notes,
+            notes_latest,
             summary,
+            summary_latest,
             update,
             diagnose,
             release_page,
             proxy_down,
-            official_page
+            official_page,
+            codex_context_get,
+            codex_context_sync,
+            codex_context_set,
+            opencode_context_get,
+            opencode_context_compaction,
+            opencode_context_model,
+            kimi_context_get,
+            kimi_context_set
         ])
         .on_window_event(|window, event| {
             if let tauri::WindowEvent::CloseRequested { api, .. } = event {

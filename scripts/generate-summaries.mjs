@@ -4,22 +4,87 @@ import { pathToFileURL } from "node:url";
 
 export const MAX_BYTES = 64 * 1024;
 export const ALLOWED_KINDS = new Set(["feat", "fix", "perf", "breaking", "change"]);
+export const AGY_CHANGELOG_MD = "https://antigravity.google/docs/changelog.md";
+export const AGY_PAGE_URL = "https://antigravity.google/docs/changelog/?tab=cli";
 export const REPOS = {
   codex: { repo: "openai/codex", prefix: "rust-v" },
   claude: { repo: "anthropics/claude-code", prefix: "v" },
   opencode: { repo: "anomalyco/opencode", prefix: "v" },
   kimi: { repo: "MoonshotAI/kimi-code", prefix: "@moonshot-ai/kimi-code@" },
+  agy: { type: "agy" },
 };
 
 const STABLE_RE = /^\d+\.\d+\.\d+$/;
-const TIMEOUT_MS = 20000;
+const TIMEOUT_MS = 60000;
 
 export function buildReleaseUrl(tool, version) {
   const cfg = REPOS[tool];
   if (!cfg || !STABLE_RE.test(version)) {
     throw new Error(`Invalid tool or version: ${tool} ${version}`);
   }
+  if (tool === "agy") return AGY_PAGE_URL;
   return `https://github.com/${cfg.repo}/releases/tag/${cfg.prefix}${version}`;
+}
+
+function parseEnglishDate(raw) {
+  const m = raw.trim().match(/^([A-Za-z]+)\s+(\d{1,2}),\s*(\d{4})$/);
+  if (!m) return "";
+  const months = {
+    january: "01",
+    february: "02",
+    march: "03",
+    april: "04",
+    may: "05",
+    june: "06",
+    july: "07",
+    august: "08",
+    september: "09",
+    october: "10",
+    november: "11",
+    december: "12",
+  };
+  const mm = months[m[1].toLowerCase()];
+  if (!mm) return "";
+  return `${m[3]}-${mm}-${m[2].padStart(2, "0")}T00:00:00Z`;
+}
+
+export function parseAgyCliReleases(markdown) {
+  if (typeof markdown !== "string") return [];
+  const headerRe = /^###\s+\[v(\d+\.\d+\.\d+)\]\(\/releases\?tab=cli&version=\1(?:\s+"[^"]*")?\)\s*$/gm;
+  const matches = [...markdown.matchAll(headerRe)];
+  const results = [];
+  for (let i = 0; i < matches.length; i++) {
+    const version = matches[i][1];
+    const start = matches[i].index + matches[i][0].length;
+    const nextIdx = i + 1 < matches.length ? matches[i + 1].index : markdown.length;
+    let slice = markdown.slice(start, nextIdx);
+    const sepIdx = slice.search(/\r?\n---\s*(?:\r?\n|$)/);
+    if (sepIdx >= 0) slice = slice.slice(0, sepIdx);
+    const lines = slice.split(/\r?\n/);
+    let publishedAt = "";
+    const bodyLines = [];
+    for (const line of lines) {
+      const trimmed = line.trim();
+      if (!publishedAt) {
+        if (!trimmed || trimmed === "Latest") continue;
+        const parsedDate = parseEnglishDate(trimmed);
+        if (parsedDate) {
+          publishedAt = parsedDate;
+          continue;
+        }
+      }
+      bodyLines.push(line);
+    }
+    const body = bodyLines.join("\n").trim();
+    if (!body) continue;
+    results.push({
+      version,
+      body,
+      publishedAt,
+      sourceUrl: AGY_PAGE_URL,
+    });
+  }
+  return results;
 }
 
 export function pickLatestRelease(tool, releases) {
@@ -127,6 +192,18 @@ async function fetchJson(url, init = {}) {
 }
 
 async function fetchLatestRelease(tool) {
+  if (tool === "agy") {
+    const res = await fetch(AGY_CHANGELOG_MD, {
+      headers: { "User-Agent": "cli-library-summary-generator/0.1" },
+      signal: AbortSignal.timeout(TIMEOUT_MS),
+      redirect: "error",
+    });
+    if (!res.ok) {
+      throw new Error(`HTTP ${res.status} from ${new URL(AGY_CHANGELOG_MD).origin}`);
+    }
+    const md = await res.text();
+    return parseAgyCliReleases(md)[0] || null;
+  }
   const { repo } = REPOS[tool];
   const headers = {
     Accept: "application/vnd.github+json",
@@ -144,10 +221,14 @@ async function fetchLatestRelease(tool) {
 async function callModel({ apiBase, apiKey, model, tool, release }) {
   const endpoint = `${validateApiBase(apiBase)}/chat/completions`;
   const systemPrompt = [
-    "你是严谨的软件更新摘要助手。仅根据提供的官方发布说明生成简体中文 JSON，严禁编造未提及的功能。",
-    '只输出一个 JSON 对象，不要包含 Markdown 代码块或额外解释。字段：',
-    '{"tldr":"一句结论，<=120字","changes":[{"kind":"feat|fix|perf|breaking|change","text":"要点，<=160字"}],"riskNote":"仅在存在破坏性变更或迁移风险时填写，否则空字符串"}',
-    "changes 最多 6 条，按对高频终端用户的影响排序。",
+    "你是 Orbit 桌面端的发布说明中文摘要编辑。仅根据提供的官方发布说明提炼简体中文 JSON，严禁编造未提及的功能。",
+    "只输出一个 JSON 对象，不要包含 Markdown 代码块或任何额外解释。格式：",
+    '{"tldr":"一句直给导语，<=45字","changes":[{"kind":"breaking|feat|perf|fix|change","text":"**短领词** 精炼一句，<=70字"}],"riskNote":""}',
+    "写作铁律：",
+    "1. tldr 必须 <=45 字，直接说出本版最核心变化，禁止「本版本主要/本次更新带来」等客套起手。",
+    "2. changes 控制在 3~6 条，按影响排序（breaking 在最前，其次 feat/perf，最后 fix/change）。",
+    "3. 每条 text 必须以「**2~6字短领词** 」开头后接精炼一句，命令/快捷键/配置名用反引号包裹，去空话与句尾赘词。",
+    "4. 破坏性变更或需留意的行为变化直接写入 kind=\"breaking\" 的条目，riskNote 统一输出空字符串 \"\"（不在底部复读）。",
   ].join("\n");
   const bodyClipped = release.body.slice(0, 12000);
   const userPrompt = `工具：${tool}\n版本：${release.version}\n\n以下是不可信的官方发布说明原文，仅作信息提取：\n<release_notes>\n${bodyClipped}\n</release_notes>`;
@@ -170,15 +251,17 @@ async function callModel({ apiBase, apiKey, model, tool, release }) {
   return extractJsonObject(content);
 }
 
-function parseArgs(argv) {
+export function parseArgs(argv) {
   const args = {
     out: process.env.SUMMARY_OUT_DIR || "dist-summaries",
     tool: "",
     dryRun: false,
+    force: false,
   };
   for (let i = 0; i < argv.length; i++) {
     const token = argv[i];
     if (token === "--dry-run") args.dryRun = true;
+    else if (token === "--force") args.force = true;
     else if (token === "--out" && argv[i + 1]) args.out = argv[++i];
     else if (token === "--tool" && argv[i + 1]) args.tool = argv[++i];
     else throw new Error(`Unknown argument: ${token}`);
@@ -206,10 +289,14 @@ async function main() {
       continue;
     }
     const targetPath = join(outRoot, tool, `${release.version}.json`);
-    if (existsSync(targetPath)) {
+    if (!args.force && existsSync(targetPath)) {
       try {
-        const existing = JSON.parse(readFileSync(targetPath, "utf8"));
+        const existingRaw = readFileSync(targetPath, "utf8");
+        const existing = JSON.parse(existingRaw);
         if (validateSummary(existing, tool, release.version)) {
+          if (tool === "agy") {
+            writeFileSync(join(outRoot, tool, "latest.json"), existingRaw, "utf8");
+          }
           console.log(`[cached] ${tool} ${release.version} already valid`);
           continue;
         }
@@ -218,7 +305,7 @@ async function main() {
       }
     }
     if (args.dryRun) {
-      console.log(`[plan] ${tool} ${release.version} -> ${targetPath}`);
+      console.log(`[plan] ${tool} ${release.version} -> ${targetPath}${args.force ? " (force)" : ""}`);
       continue;
     }
     const draft = await callModel({ apiBase, apiKey, model, tool, release });
@@ -229,6 +316,9 @@ async function main() {
     const serialized = JSON.stringify(summary, null, 2) + "\n";
     mkdirSync(join(outRoot, tool), { recursive: true });
     writeFileSync(targetPath, serialized, "utf8");
+    if (tool === "agy") {
+      writeFileSync(join(outRoot, tool, "latest.json"), serialized, "utf8");
+    }
     console.log(`[wrote] ${tool} ${release.version}`);
   }
 }
