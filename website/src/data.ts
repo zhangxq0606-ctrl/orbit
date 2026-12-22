@@ -167,28 +167,24 @@ export const DEMO_TOOLS: Record<ToolId, DemoTool> = {
 
 export const TRUST_RULES = [
   {
-    num: "01",
     title: "只认官方渠道与真实复核",
     lead: "不走野路子镜像，更新结束必重查本机真实版本。",
     detail:
       "沿用各 CLI 原始安装渠道（原生自更新器、官方脚本、Homebrew、WinGet 与用户级 npm，兼容 Windows nvm-windows / fnm / 自定义前缀）；绝不把退出码 0 当成成功。",
   },
   {
-    num: "02",
     title: "冲突与占用主动拦截",
     lead: "CLI 正在运行或存在多份同名入口，立刻停写并指明位置。",
     detail:
       "动手前先扫描进程树与全部 PATH 入口；发现终端正在执行任务或多版本并存时保持只读并列明冲突路径，绝不强杀或覆盖你的工作现场。",
   },
   {
-    num: "03",
     title: "原地无损调校，绝不碰密钥",
     lead: "保留原文件注释与钩子，改完不满意当场一键撤回。",
     detail:
       "Codex 仅读写独立模型目录不碰 config.toml；OpenCode 无损修补 JSONC 保留行尾注释；Kimi 保钩子写入 TOML。跨进程文件锁 + 原子替换，绝不读取或上传任何 API Key。",
   },
   {
-    num: "04",
     title: "零账号、零遥测、纯本机运行",
     lead: "打开即用，卸载本体绝不碰你的个人配置目录。",
     detail:

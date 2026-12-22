@@ -238,7 +238,7 @@ export function App() {
       <section id="experience" className="act-stage">
         <div className="section-wrap">
           <div className="stage-intro">
-            <div className="sec-kicker">01 · 实景感受</div>
+            <div className="sec-kicker">实景感受</div>
             <h2>不用看静态截图，直接在这里点。</h2>
             <div className="stage-cues">
               <button type="button" onClick={() => triggerStage("update")}>
@@ -267,7 +267,7 @@ export function App() {
         <div className="section-wrap trust-grid">
           <div className="trust-left">
             <div className="trust-thesis">
-              <div className="sec-kicker">02 · 工程底线</div>
+              <div className="sec-kicker">工程底线</div>
               <h2>
                 克制，
                 <br />
@@ -283,14 +283,11 @@ export function App() {
                 const isOpen = openRule === idx;
                 return (
                   <div
-                    key={rule.num}
+                    key={rule.title}
                     className={"trust-readout-pane" + (isOpen ? " is-active" : "")}
                     aria-hidden={!isOpen}
                   >
-                    <div className="trust-readout-tag">
-                      <span>{rule.num}</span>
-                      <span>{rule.title}</span>
-                    </div>
+                    <div className="trust-readout-tag">{rule.title}</div>
                     <p className="trust-readout-text">{rule.detail}</p>
                   </div>
                 );
@@ -303,7 +300,7 @@ export function App() {
               const isOpen = openRule === idx;
               return (
                 <div
-                  key={rule.num}
+                  key={rule.title}
                   className={"trust-item" + (isOpen ? " is-open" : "")}
                   onMouseEnter={() => setOpenRule(idx)}
                 >
@@ -314,7 +311,6 @@ export function App() {
                     onFocus={() => setOpenRule(idx)}
                     onClick={() => setOpenRule(idx)}
                   >
-                    <span className="trust-num">{rule.num}</span>
                     <div className="trust-head">
                       <strong>{rule.title}</strong>
                       <span className="trust-lead">{rule.lead}</span>
@@ -341,7 +337,7 @@ export function App() {
               <OrbitMark />
             </div>
 
-            <div className="sec-kicker">03 · 免费开源 · v{APP_VERSION}</div>
+            <div className="sec-kicker">免费开源 · v{APP_VERSION}</div>
             <h2 className="dl-title">让你的 AI CLI，始终在轨。</h2>
 
           <div className="dl-grid">
