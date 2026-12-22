@@ -89,7 +89,7 @@ pub const SPECS: &[ToolSpec] = &[
         version_host: "antigravity-cli-auto-updater-974169037036.us-central1.run.app",
         npm: None,
         alt_npm: None,
-        github_release: None,
+        github_release: Some(("google-antigravity/antigravity-cli", "")),
         native_update_args: &["update"],
         winget_id: None,
     },

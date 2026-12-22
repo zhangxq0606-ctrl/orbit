@@ -1,7 +1,8 @@
-import React, { useCallback, useEffect, useState } from "react";
+import React, { useCallback, useEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { ChevronIcon } from "./Icons";
 import { type Id } from "./library";
+import { buildCodexAgentPrompt } from "./codexPrompt";
 
 type CodexModelItem = {
   slug: string;
@@ -65,38 +66,17 @@ function fmtK(tokens?: number | null): string {
   return `${Math.round(tokens / 1000)}k`;
 }
 
+function ratioPct(current: number, max: number): number {
+  if (max <= 0 || current <= 0) return 0;
+  return Math.max(4, Math.min(100, (current / max) * 100));
+}
+
 function matchOcPreset(limit?: number | null): number | null {
   if (!limit) return null;
   for (const preset of [131072, 262144, 524288]) {
     if (Math.abs(limit - preset) / preset < 0.04) return preset;
   }
   return null;
-}
-
-function buildCodexAgentPrompt(st: CodexContextState): string {
-  const steps: string[] = [];
-  if (!st.mounted) {
-    steps.push(
-      `1. 在文件顶层（任何 [section] 标题之前）设置或更新：\n   model_catalog_json = '${st.catalogPath}'`,
-    );
-  }
-  if (st.globalOverrides.length > 0) {
-    steps.push(
-      `${steps.length + 1}. 移除顶层的 ${st.globalOverrides.join("、")}，避免全局上限覆盖按模型独立设置的上下文窗口。`,
-    );
-  }
-  steps.push(
-    `${steps.length + 1}. 保留其余全部配置、注释、MCP 与插件项原样不动；修改完成后检查 TOML 语法无误并告知我。`,
-  );
-
-  return [
-    "请帮我修改本机 Codex 配置文件，挂载 Orbit 生成的独立模型目录：",
-    `配置文件：${st.configPath}`,
-    `模型目录：${st.catalogPath}`,
-    "",
-    "请只执行以下改动：",
-    ...steps,
-  ].join("\n");
 }
 
 export function ContextPanel({
@@ -112,21 +92,44 @@ export function ContextPanel({
   const [opencode, setOpencode] = useState<OpenCodeContextState | null>(null);
   const [kimi, setKimi] = useState<KimiContextState | null>(null);
   const [busy, setBusy] = useState(false);
-  const [showAll, setShowAll] = useState(false);
+  const [showOthers, setShowOthers] = useState(false);
+  const [showAllOc, setShowAllOc] = useState(false);
   const [feedback, setFeedback] = useState("");
+  const [undoable, setUndoable] = useState(false);
   const [err, setErr] = useState("");
+  const autoSyncedSig = useRef<string>("");
 
   const state = tool === "codex" ? codex : tool === "opencode" ? opencode : kimi;
   const revision = state?.undoRevision;
-  const [confirmRevision, setConfirmRevision] = useState<string | null>(null);
-  const confirming = !!revision && confirmRevision === revision;
-  useEffect(() => setConfirmRevision(null), [active, tool, revision]);
+
+  useEffect(() => {
+    setFeedback("");
+    setUndoable(false);
+    setErr("");
+    autoSyncedSig.current = "";
+  }, [active, tool]);
 
   const refresh = useCallback(async () => {
     if (!supported) return;
     try {
       if (tool === "codex") {
-        setCodex(await invoke<CodexContextState>("codex_context_get"));
+        let next = await invoke<CodexContextState>("codex_context_get");
+        const sig = `${next.staleCount}:${next.models.length}`;
+        if (
+          next.mounted &&
+          next.catalogExists &&
+          next.cacheExists &&
+          next.staleCount > 0 &&
+          autoSyncedSig.current !== sig
+        ) {
+          autoSyncedSig.current = sig;
+          try {
+            next = await invoke<CodexContextState>("codex_context_sync");
+          } catch {
+            // Silent background sync failure should never block reading current state.
+          }
+        }
+        setCodex(next);
       } else if (tool === "opencode") {
         setOpencode(await invoke<OpenCodeContextState>("opencode_context_get"));
       } else if (tool === "kimi") {
@@ -145,9 +148,15 @@ export function ContextPanel({
 
   useEffect(() => {
     if (!feedback) return;
-    const t = setTimeout(() => setFeedback(""), 5000);
+    const t = setTimeout(
+      () => {
+        setFeedback("");
+        setUndoable(false);
+      },
+      undoable ? 8500 : 5000,
+    );
     return () => clearTimeout(t);
-  }, [feedback]);
+  }, [feedback, undoable]);
 
   if (!supported) return null;
 
@@ -165,17 +174,17 @@ export function ContextPanel({
     if (!codex.cacheExists && !codex.catalogExists) {
       closedMeta = "未检测到模型缓存";
     } else if (!codex.mounted) {
-      closedMeta = "待挂载目录";
+      closedMeta = "待关联清单";
       metaTone = "warn";
     } else if (codex.globalOverrides.length > 0) {
       closedMeta = "存在全局覆盖";
       metaTone = "warn";
     } else if (codex.models.length > 0) {
-      const m0 = codex.models[0];
+      const m0 = codex.models.find((m) => m.current) ?? codex.models[0];
       closedMeta = `${m0.slug} · ${fmtK(m0.currentWindow)}`;
       metaTone = "accent";
     } else {
-      closedMeta = "已挂载";
+      closedMeta = "已关联清单";
       metaTone = "accent";
     }
   } else if (tool === "opencode" && opencode) {
@@ -196,23 +205,20 @@ export function ContextPanel({
       kimi.compactionTriggerRatio || kimi.reservedContextSize ? "accent" : "";
   }
 
-  async function restore() {
+  async function undoLastEdit() {
     if (!revision || busy) return;
-    if (!confirming) {
-      setConfirmRevision(revision);
-      return;
-    }
     setBusy(true);
-    setFeedback("");
+    setErr("");
     try {
       await invoke("restore_context", { tool, revision });
       await refresh();
-      setFeedback("已恢复上一版，仍可撤回这次恢复");
+      setUndoable(false);
+      setFeedback("已撤回本次修改");
     } catch (e) {
       await refresh();
+      setUndoable(false);
       setErr(String(e));
     } finally {
-      setConfirmRevision(null);
       setBusy(false);
     }
   }
@@ -231,8 +237,9 @@ export function ContextPanel({
       }
       const prompt = buildCodexAgentPrompt(latest);
       await navigator.clipboard.writeText(prompt);
+      setUndoable(false);
       setFeedback(
-        "已复制配置提示词，直接发给 Codex 或任意 Agent 执行后点「重新检测」即可",
+        "已复制配置指引，直接发给 Codex 或任意 Agent 执行后点「重新检测」即可",
       );
     } catch (e) {
       setErr(created ? "清单已生成，复制失败，请重试复制" : String(e));
@@ -243,6 +250,7 @@ export function ContextPanel({
 
   async function setCodexPreset(slug: string, preset: "256" | "512" | "default") {
     if (busy) return;
+    const prevRev = codex?.undoRevision ?? null;
     setBusy(true);
     setErr("");
     try {
@@ -251,27 +259,11 @@ export function ContextPanel({
         preset,
       });
       setCodex(next);
+      setUndoable(Boolean(next.undoRevision && next.undoRevision !== prevRev));
       setFeedback(
         preset === "default"
-          ? `${slug} 已恢复缓存默认窗口，新开 Codex 会话生效`
-          : `${slug} 已原子写入为 ${preset}k，新开 Codex 会话生效`,
-      );
-    } catch (e) {
-      setErr(String(e));
-    } finally {
-      setBusy(false);
-    }
-  }
-
-  async function syncCodexCatalog() {
-    if (busy) return;
-    setBusy(true);
-    setErr("");
-    try {
-      const next = await invoke<CodexContextState>("codex_context_sync");
-      setCodex(next);
-      setFeedback(
-        `已补齐缓存中的缺失项，当前可见 ${next.models.length} 款模型，保留本地档位`,
+          ? `${slug} 已恢复默认窗口，新开 Codex 会话生效`
+          : `${slug} 已写入为 ${preset}k，新开 Codex 会话生效`,
       );
     } catch (e) {
       setErr(String(e));
@@ -286,6 +278,7 @@ export function ContextPanel({
     buffer?: string,
   ) {
     if (busy) return;
+    const prevRev = opencode?.undoRevision ?? null;
     setBusy(true);
     setErr("");
     try {
@@ -298,13 +291,11 @@ export function ContextPanel({
         },
       );
       setOpencode(next);
-      const file = next.configPath.split(/[\\/]/).pop();
+      setUndoable(Boolean(next.undoRevision && next.undoRevision !== prevRev));
       setFeedback(
-        auto !== undefined
-          ? `已写入 ${file}：自动压缩${auto ? "开启" : "关闭"}`
-          : buffer !== undefined
-            ? `已写入 ${file}：触发压缩预留缓冲 ${buffer}`
-            : `已写入 ${file}：压缩保留近期 ${fmtK(keepTokens)}`,
+        buffer === ""
+          ? "触发缓冲已恢复默认，原有注释与字段未改动"
+          : "已无损更新 opencode.jsonc，原有注释与字段未改动",
       );
     } catch (e) {
       setErr(String(e));
@@ -313,11 +304,9 @@ export function ContextPanel({
     }
   }
 
-  async function updateOpencodeModel(
-    m: OpenCodeModelItem,
-    contextLimit: number,
-  ) {
+  async function updateOpencodeModel(m: OpenCodeModelItem, contextLimit: number) {
     if (busy) return;
+    const prevRev = opencode?.undoRevision ?? null;
     setBusy(true);
     setErr("");
     try {
@@ -327,6 +316,7 @@ export function ContextPanel({
         contextLimit,
       });
       setOpencode(next);
+      setUndoable(Boolean(next.undoRevision && next.undoRevision !== prevRev));
       setFeedback(
         `${m.displayName} 上下文上限已更新为 ${fmtK(contextLimit)}`,
       );
@@ -337,20 +327,33 @@ export function ContextPanel({
     }
   }
 
-  async function updateKimi(ratio?: number, reserved?: number) {
+  async function updateKimi(
+    ratio?: number,
+    reserved?: number,
+    clearRatio = false,
+    clearReserved = false,
+  ) {
     if (busy) return;
+    const prevRev = kimi?.undoRevision ?? null;
     setBusy(true);
     setErr("");
     try {
       const next = await invoke<KimiContextState>("kimi_context_set", {
         ratio: ratio ?? null,
         reserved: reserved ?? null,
+        clearRatio,
+        clearReserved,
       });
       setKimi(next);
+      setUndoable(Boolean(next.undoRevision && next.undoRevision !== prevRev));
       setFeedback(
-        ratio !== undefined
-          ? `已写入 config.toml：触发比例 ${Math.round(ratio * 100)}%（现有钩子未改动）`
-          : `已写入 config.toml：预留输出空间 ${fmtK(reserved)}`,
+        clearRatio
+          ? "触发比例已恢复默认，现有钩子未改动"
+          : clearReserved
+            ? "预留输出已恢复默认，现有钩子未改动"
+            : ratio !== undefined
+              ? `已写入 config.toml：触发比例 ${Math.round(ratio * 100)}%`
+              : `已写入 config.toml：预留输出 ${fmtK(reserved)}`,
       );
     } catch (e) {
       setErr(String(e));
@@ -359,13 +362,18 @@ export function ContextPanel({
     }
   }
 
-  const codexVisible = codex
-    ? showAll
-      ? codex.models
-      : codex.models.slice(0, 4)
-    : [];
+  const codexHero =
+    codex && codex.models.length > 0
+      ? (codex.models.find((m) => m.current) ?? codex.models[0])
+      : null;
+  const codexOthers =
+    codex && codexHero
+      ? codex.models.filter((m) => m.slug !== codexHero.slug)
+      : [];
+  const codexCustomCount = codexOthers.filter((m) => m.preset !== "default").length;
+
   const ocVisible = opencode
-    ? showAll
+    ? showAllOc
       ? opencode.models
       : opencode.models.slice(0, 4)
     : [];
@@ -374,8 +382,12 @@ export function ContextPanel({
     <details
       className="fold-sec ctx-fold"
       onToggle={(e) => {
-        setConfirmRevision(null);
-        if (e.currentTarget.open) void refresh();
+        if (e.currentTarget.open) {
+          void refresh();
+        } else {
+          setFeedback("");
+          setUndoable(false);
+        }
       }}
     >
       <summary>
@@ -395,33 +407,33 @@ export function ContextPanel({
             ) : (
               <>
                 {(!codex.mounted || codex.globalOverrides.length > 0) && (
-                  <div className="ctx-agent-bar">
-                    <div className="ctx-agent-copy">
-                      <span className="ctx-agent-title">
+                  <div className="ctx-dock-guide">
+                    <div className="ctx-dock-copy">
+                      <span className="ctx-dock-title">
                         {!codex.mounted
                           ? codex.mountedOther
-                            ? "Codex 当前指向其他模型目录"
-                            : "首次启用需挂载模型目录"
+                            ? "Codex 当前指向其他模型清单"
+                            : "首次使用需关联独立模型清单"
                           : "检测到全局窗口覆盖项"}
                       </span>
-                      <span className="ctx-agent-sub">
+                      <span className="ctx-dock-sub">
                         {!codex.mounted
-                          ? "Orbit 只写独立清单、不直改 config.toml；复制提示发给你的 Agent 即可一次配好。"
+                          ? "不改主配置里的 MCP 与插件；复制指引发给 Codex 即可一次接通。"
                           : `config.toml 顶层存在 ${codex.globalOverrides.join("、")}，会覆盖下方单模型设置。`}
                       </span>
                     </div>
-                    <div className="ctx-agent-actions">
+                    <div className="ctx-dock-actions">
                       <button
                         type="button"
-                        className="btn-agent"
+                        className="ctx-link-luminous"
                         disabled={busy}
                         onClick={copyCodexAgentPrompt}
                       >
-                        {codex.catalogExists ? "复制给 Agent 配置" : "生成清单并复制提示"}
+                        {codex.catalogExists ? "复制给 Agent 配置 ↗" : "生成清单并复制指引 ↗"}
                       </button>
                       <button
                         type="button"
-                        className="ctx-link-btn"
+                        className="ctx-link-mute"
                         disabled={busy}
                         onClick={() => void refresh()}
                       >
@@ -431,40 +443,63 @@ export function ContextPanel({
                   </div>
                 )}
 
-                <div className="ctx-rows">
-                  {codexVisible.map((m) => {
-                    const over256 = m.maxWindow > 0 && 256_000 > m.maxWindow;
-                    const over512 = m.maxWindow > 0 && 512_000 > m.maxWindow;
-                    const subDesc = m.compactLimit
-                      ? `窗口 ${fmtK(m.currentWindow)} · 压缩阈值 ${fmtK(m.compactLimit)}`
-                      : m.hasDefault && m.preset === "default" ? `缓存默认 ${fmtK(m.defaultWindow)}` : `窗口 ${fmtK(m.currentWindow)}${m.hasDefault ? "" : " · 无缓存默认值"}`;
-                    return (
-                      <div className="ctx-row" key={m.slug}>
-                        <div className="ctx-info">
-                          <span className="ctx-name">
-                            {m.slug}
-                            {m.current && (
-                              <span className="cur-pill">当前主模型</span>
-                            )}
-                          </span>
-                          <span className="ctx-sub">
-                            {subDesc}
-                            {m.maxWindow > 0
-                              ? ` · 上限 ${fmtK(m.maxWindow)}`
-                              : ""}
-                          </span>
+                {codex.mounted && codexHero && (() => {
+                  const m = codexHero;
+                  const over256 = m.maxWindow > 0 && 256_000 > m.maxWindow;
+                  const over512 = m.maxWindow > 0 && 512_000 > m.maxWindow;
+                  const fillPct = ratioPct(m.currentWindow, m.maxWindow);
+                  const tick256 = m.maxWindow > 0 ? ratioPct(256_000, m.maxWindow) : 0;
+                  const tick512 = m.maxWindow > 0 ? ratioPct(512_000, m.maxWindow) : 0;
+
+                  return (
+                    <div className="ctx-hero-meter">
+                      <div className="ctx-hero-top">
+                        <div className="ctx-hero-id">
+                          <span className="ctx-hero-name">{m.slug}</span>
+                          {m.current && <span className="ctx-hero-role">主模型</span>}
                         </div>
-                        <div className="ctx-seg">
+                        <div className="ctx-hero-readout">
+                          <span className="ctx-hero-num">{fmtK(m.currentWindow)}</span>
+                          {m.maxWindow > 0 && (
+                            <span className="ctx-hero-cap">/ {fmtK(m.maxWindow)}</span>
+                          )}
+                        </div>
+                      </div>
+
+                      {m.maxWindow > 0 && (
+                        <div className="ctx-gauge-track" aria-hidden="true">
+                          {!over256 && (
+                            <span className="ctx-gauge-tick" style={{ left: `${tick256}%` }} />
+                          )}
+                          {!over512 && (
+                            <span className="ctx-gauge-tick" style={{ left: `${tick512}%` }} />
+                          )}
+                          <div className="ctx-gauge-fill" style={{ width: `${fillPct}%` }} />
+                        </div>
+                      )}
+
+                      <div className="ctx-hero-controls">
+                        <div
+                          className="blade-tabs"
+                          role="radiogroup"
+                          aria-label={`${m.slug} 上下文窗口`}
+                        >
                           {(
                             [
                               ["256", "256k", over256],
                               ["512", "512k", over512],
-                              ["default", "默认", !m.hasDefault],
+                              [
+                                "default",
+                                m.hasDefault ? `默认 ${fmtK(m.defaultWindow)}` : "默认",
+                                !m.hasDefault,
+                              ],
                             ] as const
                           ).map(([val, lbl, dis]) => (
                             <button
                               key={val}
                               type="button"
+                              role="radio"
+                              aria-checked={m.preset === val}
                               disabled={busy || dis}
                               className={m.preset === val ? "on" : ""}
                               onClick={() => void setCodexPreset(m.slug, val)}
@@ -473,57 +508,84 @@ export function ContextPanel({
                             </button>
                           ))}
                         </div>
+                        {m.compactLimit && (
+                          <span className="ctx-hero-note">压缩 {fmtK(m.compactLimit)}</span>
+                        )}
                       </div>
-                    );
-                  })}
-                </div>
+                    </div>
+                  );
+                })()}
 
-                {codex.models.length > 4 && (
-                  <button
-                    type="button"
-                    className="ctx-more-btn"
-                    onClick={() => setShowAll((v) => !v)}
-                  >
-                    {showAll
-                      ? "收起其余模型"
-                      : `展开全部 ${codex.models.length} 款模型`}
-                  </button>
-                )}
-
-                <div className="ctx-foot">
-                  <div className="ctx-health">
-                    <span
-                      className={
-                        "h-dot " + (codex.mounted ? "h-ok" : "h-warn")
-                      }
-                    >
-                      <i aria-hidden="true" />
-                      {codex.mounted ? "模型目录已挂载" : "待挂载目录"}
-                    </span>
-                    <span
-                      className={
-                        "h-dot " +
-                        (codex.globalOverrides.length === 0 ? "h-ok" : "h-warn")
-                      }
-                    >
-                      <i aria-hidden="true" />
-                      {codex.globalOverrides.length === 0
-                        ? "无全局窗口覆盖"
-                        : "存在全局覆盖"}
-                    </span>
-                  </div>
-                  <div className="ctx-foot-actions">
+                {codex.mounted && codexOthers.length > 0 && (
+                  <div className="ctx-toolbar">
                     <button
                       type="button"
-                      className="ctx-link-btn"
-                      disabled={busy || !codex.cacheExists}
-                      onClick={() => void syncCodexCatalog()}
+                      className={"ctx-catalog-toggle" + (showOthers ? " open" : "")}
+                      onClick={() => setShowOthers((v) => !v)}
                     >
-                      从缓存同步模型
-                      {codex.staleCount > 0 ? `（+${codex.staleCount}）` : ""}
+                      <span>其余 {codexOthers.length} 款模型</span>
+                      {codexCustomCount > 0 && (
+                        <span className="ctx-accent-num">· {codexCustomCount} 项已调</span>
+                      )}
+                      <ChevronIcon />
                     </button>
                   </div>
-                </div>
+                )}
+
+                {codex.mounted && showOthers && codexOthers.length > 0 && (
+                  <div className="ctx-star-table">
+                    {codexOthers.map((m) => {
+                      const over256 = m.maxWindow > 0 && 256_000 > m.maxWindow;
+                      const over512 = m.maxWindow > 0 && 512_000 > m.maxWindow;
+                      const isCustom = m.preset !== "default";
+                      const pct = m.maxWindow > 0 ? ratioPct(m.currentWindow, m.maxWindow) : 0;
+                      return (
+                        <div className="ctx-star-row" key={m.slug}>
+                          <span className="ctx-star-name">{m.slug}</span>
+                          <span className={"ctx-mini-gauge" + (isCustom ? " custom" : "")}>
+                            {m.maxWindow > 0 && (
+                              <span className="ctx-mini-bar" aria-hidden="true">
+                                <i style={{ width: `${pct}%` }} />
+                              </span>
+                            )}
+                            <span>{fmtK(m.currentWindow)}</span>
+                          </span>
+                          <div
+                            className="blade-tabs mini"
+                            role="radiogroup"
+                            aria-label={`${m.slug} 上下文窗口`}
+                          >
+                            {(
+                              [
+                                ["256", "256k", over256],
+                                ["512", "512k", over512],
+                                ["default", "默认", !m.hasDefault],
+                              ] as const
+                            ).map(([val, lbl, dis]) => (
+                              <button
+                                key={val}
+                                type="button"
+                                role="radio"
+                                aria-checked={m.preset === val}
+                                disabled={busy || dis}
+                                className={
+                                  m.preset === val
+                                    ? val === "default"
+                                      ? "on is-def"
+                                      : "on"
+                                    : ""
+                                }
+                                onClick={() => void setCodexPreset(m.slug, val)}
+                              >
+                                {lbl}
+                              </button>
+                            ))}
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
               </>
             )}
           </>
@@ -535,13 +597,12 @@ export function ContextPanel({
               <div className="ctx-row">
                 <div className="ctx-info">
                   <span className="ctx-name">自动压缩</span>
-                  <span className="ctx-sub">
-                    接近上下文上限时自动摘要早期对话 · 写入 {opencode.configPath.split(/[\\/]/).pop()}
-                  </span>
                 </div>
-                <div className="ctx-seg">
+                <div className="blade-tabs is-sans" role="radiogroup" aria-label="自动压缩">
                   <button
                     type="button"
+                    role="radio"
+                    aria-checked={opencode.compactionAuto}
                     disabled={busy}
                     className={opencode.compactionAuto ? "on" : ""}
                     onClick={() => void updateOpencodeCompaction(true)}
@@ -550,6 +611,8 @@ export function ContextPanel({
                   </button>
                   <button
                     type="button"
+                    role="radio"
+                    aria-checked={!opencode.compactionAuto}
                     disabled={busy}
                     className={!opencode.compactionAuto ? "on" : ""}
                     onClick={() => void updateOpencodeCompaction(false)}
@@ -561,20 +624,29 @@ export function ContextPanel({
 
               <div className="ctx-row">
                 <div className="ctx-info">
-                  <span className="ctx-name">触发压缩预留缓冲</span>
-                  <span className="ctx-sub">
-                    当前{" "}
-                    {opencode.compactionBuffer
-                      ? opencode.compactionBuffer
-                      : "默认（由 OpenCode 按模型窗口自动预留）"}
-                    {opencode.currentModel ? ` · 主模型 ${opencode.currentModel}` : ""}
-                  </span>
+                  <span className="ctx-name">触发缓冲</span>
                 </div>
-                <div className="ctx-seg">
+                <div className="blade-tabs" role="radiogroup" aria-label="触发缓冲">
+                  <button
+                    type="button"
+                    role="radio"
+                    aria-checked={!opencode.compactionBuffer}
+                    disabled={busy}
+                    className={!opencode.compactionBuffer ? "on is-def" : ""}
+                    onClick={() => {
+                      if (opencode.compactionBuffer) {
+                        void updateOpencodeCompaction(undefined, undefined, "");
+                      }
+                    }}
+                  >
+                    默认
+                  </button>
                   {(["10%", "15%", "20%", "30%"] as const).map((pct) => (
                     <button
                       key={pct}
                       type="button"
+                      role="radio"
+                      aria-checked={opencode.compactionBuffer === pct}
                       disabled={busy}
                       className={opencode.compactionBuffer === pct ? "on" : ""}
                       onClick={() =>
@@ -589,15 +661,9 @@ export function ContextPanel({
 
               <div className="ctx-row">
                 <div className="ctx-info">
-                  <span className="ctx-name">压缩保留近期对话</span>
-                  <span className="ctx-sub">
-                    当前{" "}
-                    {opencode.keepTokens
-                      ? fmtK(opencode.keepTokens)
-                      : "未指定（默认 15k）"}
-                  </span>
+                  <span className="ctx-name">保留对话</span>
                 </div>
-                <div className="ctx-seg">
+                <div className="blade-tabs" role="radiogroup" aria-label="保留对话">
                   {(
                     [
                       [10000, "10k"],
@@ -609,6 +675,8 @@ export function ContextPanel({
                     <button
                       key={val}
                       type="button"
+                      role="radio"
+                      aria-checked={(opencode.keepTokens ?? 15000) === val}
                       disabled={busy}
                       className={
                         (opencode.keepTokens ?? 15000) === val ? "on" : ""
@@ -641,7 +709,7 @@ export function ContextPanel({
                           <span className="ctx-name">
                             {m.displayName}
                             {m.current && (
-                              <span className="cur-pill">当前主模型</span>
+                              <span className="ctx-hero-role">当前主模型</span>
                             )}
                           </span>
                           <span className="ctx-sub">
@@ -649,7 +717,7 @@ export function ContextPanel({
                             {m.outputLimit ? ` / 输出 ${fmtK(m.outputLimit)}` : ""}
                           </span>
                         </div>
-                        <div className="ctx-seg">
+                        <div className="blade-tabs mini" role="radiogroup" aria-label={`${m.displayName} 上下文上限`}>
                           {(
                             [
                               [131072, "128k"],
@@ -660,6 +728,8 @@ export function ContextPanel({
                             <button
                               key={val}
                               type="button"
+                              role="radio"
+                              aria-checked={matched === val}
                               disabled={busy}
                               className={matched === val ? "on" : ""}
                               onClick={() => void updateOpencodeModel(m, val)}
@@ -676,9 +746,9 @@ export function ContextPanel({
                   <button
                     type="button"
                     className="ctx-more-btn"
-                    onClick={() => setShowAll((v) => !v)}
+                    onClick={() => setShowAllOc((v) => !v)}
                   >
-                    {showAll
+                    {showAllOc
                       ? "收起其余模型"
                       : `展开全部 ${opencode.models.length} 款自定义模型`}
                   </button>
@@ -692,46 +762,70 @@ export function ContextPanel({
           <div className="ctx-rows">
             <div className="ctx-row">
               <div className="ctx-info">
-                <span className="ctx-name">自动压缩触发比例</span>
-                <span className="ctx-sub">
-                  写入 ~/.kimi-code/config.toml 的 [loop_control]，保留全部现有钩子
-                </span>
+                <span className="ctx-name">触发比例</span>
               </div>
-              <div className="ctx-seg">
+              <div className="blade-tabs" role="radiogroup" aria-label="触发比例">
+                <button
+                  type="button"
+                  role="radio"
+                  aria-checked={kimi.compactionTriggerRatio == null}
+                  disabled={busy}
+                  className={kimi.compactionTriggerRatio == null ? "on is-def" : ""}
+                  onClick={() => {
+                    if (kimi.compactionTriggerRatio != null) {
+                      void updateKimi(undefined, undefined, true, false);
+                    }
+                  }}
+                >
+                  默认
+                </button>
                 {(
                   [
                     [0.75, "75%"],
                     [0.85, "85%"],
                     [0.92, "92%"],
                   ] as const
-                ).map(([val, lbl]) => (
-                  <button
-                    key={val}
-                    type="button"
-                    disabled={busy}
-                    className={
-                      kimi.compactionTriggerRatio !== null &&
-                      kimi.compactionTriggerRatio !== undefined &&
-                      Math.abs(kimi.compactionTriggerRatio - val) < 0.005
-                        ? "on"
-                        : ""
-                    }
-                    onClick={() => void updateKimi(val, undefined)}
-                  >
-                    {lbl}
-                  </button>
-                ))}
+                ).map(([val, lbl]) => {
+                  const on =
+                    kimi.compactionTriggerRatio !== null &&
+                    kimi.compactionTriggerRatio !== undefined &&
+                    Math.abs(kimi.compactionTriggerRatio - val) < 0.005;
+                  return (
+                    <button
+                      key={val}
+                      type="button"
+                      role="radio"
+                      aria-checked={on}
+                      disabled={busy}
+                      className={on ? "on" : ""}
+                      onClick={() => void updateKimi(val, undefined)}
+                    >
+                      {lbl}
+                    </button>
+                  );
+                })}
               </div>
             </div>
 
             <div className="ctx-row">
               <div className="ctx-info">
-                <span className="ctx-name">预留输出空间</span>
-                <span className="ctx-sub">
-                  触发压缩时为模型回复与工具调用留出的安全余量
-                </span>
+                <span className="ctx-name">预留输出</span>
               </div>
-              <div className="ctx-seg">
+              <div className="blade-tabs" role="radiogroup" aria-label="预留输出">
+                <button
+                  type="button"
+                  role="radio"
+                  aria-checked={kimi.reservedContextSize == null}
+                  disabled={busy}
+                  className={kimi.reservedContextSize == null ? "on is-def" : ""}
+                  onClick={() => {
+                    if (kimi.reservedContextSize != null) {
+                      void updateKimi(undefined, undefined, false, true);
+                    }
+                  }}
+                >
+                  默认
+                </button>
                 {(
                   [
                     [32000, "32k"],
@@ -742,6 +836,8 @@ export function ContextPanel({
                   <button
                     key={val}
                     type="button"
+                    role="radio"
+                    aria-checked={kimi.reservedContextSize === val}
                     disabled={busy}
                     className={kimi.reservedContextSize === val ? "on" : ""}
                     onClick={() => void updateKimi(undefined, val)}
@@ -754,26 +850,21 @@ export function ContextPanel({
           </div>
         )}
 
-        {state && (
-          <div className="ctx-foot">
-            <span className="ctx-sub">
-              {confirming
-                ? "将恢复整个文件，当前版本会保留为备份。"
-                : ("catalogExists" in state ? state.catalogExists : state.exists)
-                  ? "修改时在同目录保留一份明文备份，可能包含密钥。"
-                  : "首次创建没有旧版可恢复。"}
-            </span>
-            {revision && (
-              <div className="ctx-foot-actions">
-                {confirming && <button type="button" className="ctx-link-btn" disabled={busy} onClick={() => setConfirmRevision(null)}>取消</button>}
-                <button type="button" className="ctx-link-btn" disabled={busy} onClick={restore}>
-                  {confirming ? "确认恢复" : "恢复上一版"}
-                </button>
-              </div>
+        {feedback && (
+          <div className="ctx-feedback" role="status">
+            <span>✓ {feedback}</span>
+            {undoable && revision && (
+              <button
+                type="button"
+                className="ctx-undo-btn"
+                disabled={busy}
+                onClick={() => void undoLastEdit()}
+              >
+                撤回
+              </button>
             )}
           </div>
         )}
-        {feedback && <p className="ctx-feedback">✓ {feedback}</p>}
         {err && <p className="status-line err">{err}</p>}
       </div>
     </details>

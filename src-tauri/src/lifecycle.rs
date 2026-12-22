@@ -63,8 +63,7 @@ pub fn install_plan(tool: Tool) -> InstallPlan {
     #[cfg(windows)]
     {
         if let Some((pkg, _)) = tool.any_npm() {
-            if let Ok(appdata) = engine::home("APPDATA") {
-                let npm_root = appdata.join("npm");
+            if let Ok(npm_root) = engine::windows_default_npm_prefix() {
                 if resolve_node_and_npm(&npm_root).is_ok() {
                     return InstallPlan {
                         supported: true,

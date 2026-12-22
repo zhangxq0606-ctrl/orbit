@@ -26,6 +26,7 @@ use tauri::{ipc::Channel, AppHandle, Manager};
 
 static BUSY: AtomicBool = AtomicBool::new(false);
 static QUEUE_BUSY: AtomicBool = AtomicBool::new(false);
+static SHOWN: AtomicBool = AtomicBool::new(false);
 
 struct Guard;
 impl Drop for Guard {
@@ -146,18 +147,8 @@ async fn notes(tool: Tool, proxy: String, version: String) -> Result<releases::N
 }
 
 #[tauri::command]
-async fn notes_latest(tool: Tool, proxy: String) -> Result<Option<releases::Note>> {
-    worker(move || releases::latest_note(tool, &Network::new(&proxy)?)).await
-}
-
-#[tauri::command]
 async fn summary(tool: Tool, proxy: String, version: String) -> Result<Option<summaries::Summary>> {
     worker(move || summaries::one(tool, &version, &Network::new(&proxy)?)).await
-}
-
-#[tauri::command]
-async fn summary_latest(tool: Tool, proxy: String) -> Result<Option<summaries::Summary>> {
-    worker(move || summaries::latest(tool, &Network::new(&proxy)?)).await
 }
 
 #[tauri::command]
@@ -381,8 +372,18 @@ async fn kimi_context_get() -> Result<context::KimiContextState> {
 async fn kimi_context_set(
     ratio: Option<f64>,
     reserved: Option<u64>,
+    clear_ratio: Option<bool>,
+    clear_reserved: Option<bool>,
 ) -> Result<context::KimiContextState> {
-    worker(move || context::kimi_set(ratio, reserved)).await
+    worker(move || {
+        context::kimi_set(
+            ratio,
+            reserved,
+            clear_ratio.unwrap_or(false),
+            clear_reserved.unwrap_or(false),
+        )
+    })
+    .await
 }
 
 fn validate_external_url(raw: &str) -> Result<String> {
@@ -429,15 +430,50 @@ fn open_url(url: &str) -> Result<()> {
     Ok(())
 }
 
+fn reveal_main_window(app: &tauri::AppHandle) {
+    if SHOWN.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    if let Some(win) = app.get_webview_window("main") {
+        let _ = win.maximize();
+        let _ = win.show();
+        let _ = win.set_focus();
+    }
+}
+
+#[tauri::command]
+fn show_main_window(app: tauri::AppHandle) {
+    reveal_main_window(&app);
+}
+
 fn main() {
     tauri::Builder::default()
+        .setup(|app| {
+            if let Some(win) = app.get_webview_window("main") {
+                let monitor = win
+                    .current_monitor()
+                    .ok()
+                    .flatten()
+                    .or_else(|| win.primary_monitor().ok().flatten());
+                if let Some(monitor) = monitor {
+                    let area = monitor.work_area();
+                    let _ = win.set_position(tauri::Position::Physical(area.position));
+                    let _ = win.set_size(tauri::Size::Physical(area.size));
+                }
+            }
+            let handle = app.handle().clone();
+            std::thread::spawn(move || {
+                std::thread::sleep(std::time::Duration::from_millis(1500));
+                reveal_main_window(&handle);
+            });
+            Ok(())
+        })
         .invoke_handler(tauri::generate_handler![
+            show_main_window,
             local,
             release,
             notes,
-            notes_latest,
             summary,
-            summary_latest,
             update,
             cancel_update,
             install_plan,

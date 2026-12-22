@@ -221,13 +221,6 @@ pub fn one(tool: Tool, version: &str, net: &Network) -> Result<Option<Summary>> 
     fetch_stem(tool, &ver, Some(&ver), net)
 }
 
-pub fn latest(tool: Tool, net: &Network) -> Result<Option<Summary>> {
-    if tool != Tool::Agy {
-        return Ok(None);
-    }
-    fetch_stem(tool, "latest", None, net)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -264,11 +257,11 @@ mod tests {
 
         let agy_raw = sample_json(
             "agy",
-            "1.5.30",
-            "https://antigravity.google/docs/changelog/?tab=cli",
+            "1.6.2",
+            "https://github.com/google-antigravity/antigravity-cli/releases/tag/1.6.2",
         );
-        let agy_parsed = validate_parsed(agy_raw.as_bytes(), Tool::Agy, None).unwrap();
-        assert_eq!(agy_parsed.version, "1.5.30");
+        let agy_parsed = parse(agy_raw.as_bytes(), Tool::Agy, "1.6.2").unwrap();
+        assert_eq!(agy_parsed.version, "1.6.2");
     }
 
     #[test]

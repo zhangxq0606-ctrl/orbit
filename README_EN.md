@@ -1,7 +1,7 @@
 <div align="center">
   <img src="src-tauri/icons/128x128@2x.png" alt="Orbit" width="72" height="72" />
   <h1>Orbit</h1>
-  <p>A lightweight desktop manager for AI CLIs — check versions, update safely, read concise release summaries, and tune context settings in place.</p>
+  <p>A lightweight desktop manager for AI CLIs — check versions, install and update safely, read concise release summaries, and tune context settings in place.</p>
   <p>
     <a href="README.md">简体中文</a> · English ·
     <a href="https://github.com/zhangxq0606-ctrl/orbit/releases">Download</a> ·
@@ -29,23 +29,23 @@
   ```
 - **Verify SHA-256** against `SHA256SUMS.txt` from the same release:
   ```powershell
-  Get-FileHash .\Orbit_0.1.1_x64-setup.exe -Algorithm SHA256
+  Get-FileHash .\Orbit_0.2.0_x64-setup.exe -Algorithm SHA256
   ```
   ```bash
-  shasum -a 256 Orbit_0.1.1_aarch64.dmg
+  shasum -a 256 Orbit_0.2.0_aarch64.dmg
   ```
 
 </details>
 
 ## Highlights
 
-- **Official channels & real verification**: Updates strictly follow each CLI's native channel, block conflicting entrypoints or active processes, and re-verify the installed version afterward instead of trusting exit code 0.
-- **Controlled execution & cancellation**: Streams redacted diagnostics on demand and stops the entire child process group when timed out or cancelled; version checks and updates never depend on a custom backend.
-- **Built-in Chinese release summaries**: Reads static JSON summaries from `orbit-data.captainxq.me` with automatic fallback to formatted official release notes and offline cache.
-- **Lossless in-place context tuning**: Manages Codex's standalone model catalog without touching `config.toml`, preserves comments in OpenCode's JSONC, and preserves hooks in Kimi Code's TOML — with one-click restore.
-- **Local-first by design**: No login, no telemetry, and no key uploads. Uninstalling Orbit preserves app cache by default and never touches your CLI binaries or user CLI configs.
+- **Official channels & real verification**: Checks, installs, updates, and cleanly uninstalls CLIs via their official channels (supports standard & custom/nvm-windows/fnm npm prefixes on Windows; Homebrew, nvm, and native scripts on macOS), blocks conflicting entrypoints or active processes, and re-verifies the installed version afterward.
+- **Observable & cancellable updates**: Local loopback metering shows real transfer speed and bytes downloaded without decrypting TLS; stuck processes can be cleanly terminated across the entire process group with no third-party relay backend.
+- **Unified Chinese release summaries**: Fetches official GitHub release notes across all five CLIs plus static summaries from `orbit-data.captainxq.me`, with automatic formatted fallback and offline caching.
+- **Lossless in-place context tuning**: Auto-syncs Codex's standalone model catalog without touching `config.toml`, preserves comments in OpenCode's JSONC, and preserves hooks in Kimi Code's TOML — with one-click reset to default and instant undo.
+- **Local-first by design**: No login, no telemetry, and no key uploads. Uninstalling a CLI or Orbit never touches your personal CLI config directories or API keys.
 
-> Public beta (`v0.1.1`): Windows installer and cross-version npm upgrades (OpenCode / Kimi Code) are end-to-end verified; real cross-version upgrades for native CLIs (Codex / Claude Code / Antigravity) and macOS paths are actively being validated. Report path quirks via [Issues](https://github.com/zhangxq0606-ctrl/orbit/issues).
+> Public beta (`v0.2.0`): Full offline test suites and native builds are verified on Windows x64 and macOS Apple Silicon, with isolated Windows upgrade and proxy-recovery runs passed. Report environment quirks via [Issues](https://github.com/zhangxq0606-ctrl/orbit/issues).
 
 ## Build from Source
 

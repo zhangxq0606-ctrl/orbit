@@ -4,14 +4,12 @@ import { pathToFileURL } from "node:url";
 
 export const MAX_BYTES = 64 * 1024;
 export const ALLOWED_KINDS = new Set(["feat", "fix", "perf", "breaking", "change"]);
-export const AGY_CHANGELOG_MD = "https://antigravity.google/docs/changelog.md";
-export const AGY_PAGE_URL = "https://antigravity.google/docs/changelog/?tab=cli";
 export const REPOS = {
   codex: { repo: "openai/codex", prefix: "rust-v" },
   claude: { repo: "anthropics/claude-code", prefix: "v" },
   opencode: { repo: "anomalyco/opencode", prefix: "v" },
   kimi: { repo: "MoonshotAI/kimi-code", prefix: "@moonshot-ai/kimi-code@" },
-  agy: { type: "agy" },
+  agy: { repo: "google-antigravity/antigravity-cli", prefix: "" },
 };
 
 const STABLE_RE = /^\d+\.\d+\.\d+$/;
@@ -33,69 +31,7 @@ export function buildReleaseUrl(tool, version) {
   if (!cfg || !STABLE_RE.test(version)) {
     throw new Error(`Invalid tool or version: ${tool} ${version}`);
   }
-  if (tool === "agy") return AGY_PAGE_URL;
   return `https://github.com/${cfg.repo}/releases/tag/${cfg.prefix}${version}`;
-}
-
-function parseEnglishDate(raw) {
-  const m = raw.trim().match(/^([A-Za-z]+)\s+(\d{1,2}),\s*(\d{4})$/);
-  if (!m) return "";
-  const months = {
-    january: "01",
-    february: "02",
-    march: "03",
-    april: "04",
-    may: "05",
-    june: "06",
-    july: "07",
-    august: "08",
-    september: "09",
-    october: "10",
-    november: "11",
-    december: "12",
-  };
-  const mm = months[m[1].toLowerCase()];
-  if (!mm) return "";
-  return `${m[3]}-${mm}-${m[2].padStart(2, "0")}T00:00:00Z`;
-}
-
-export function parseAgyCliReleases(markdown) {
-  if (typeof markdown !== "string") return [];
-  const headerRe = /^###\s+\[v(\d+\.\d+\.\d+)\]\(\/releases\?tab=cli&version=\1(?:\s+"[^"]*")?\)\s*$/gm;
-  const matches = [...markdown.matchAll(headerRe)];
-  const results = [];
-  for (let i = 0; i < matches.length; i++) {
-    const version = matches[i][1];
-    const start = matches[i].index + matches[i][0].length;
-    const nextIdx = i + 1 < matches.length ? matches[i + 1].index : markdown.length;
-    let slice = markdown.slice(start, nextIdx);
-    const sepIdx = slice.search(/\r?\n---\s*(?:\r?\n|$)/);
-    if (sepIdx >= 0) slice = slice.slice(0, sepIdx);
-    const lines = slice.split(/\r?\n/);
-    let publishedAt = "";
-    const bodyLines = [];
-    for (const line of lines) {
-      const trimmed = line.trim();
-      if (!publishedAt) {
-        if (!trimmed || trimmed === "Latest") continue;
-        const parsedDate = parseEnglishDate(trimmed);
-        if (parsedDate) {
-          publishedAt = parsedDate;
-          continue;
-        }
-      }
-      bodyLines.push(line);
-    }
-    const body = bodyLines.join("\n").trim();
-    if (!body) continue;
-    results.push({
-      version,
-      body,
-      publishedAt,
-      sourceUrl: AGY_PAGE_URL,
-    });
-  }
-  return results;
 }
 
 export function pickLatestRelease(tool, releases) {
@@ -265,12 +201,6 @@ async function fetchJson(url, init = {}) {
 }
 
 async function fetchLatestRelease(tool) {
-  if (tool === "agy") {
-    const md = await fetchText(AGY_CHANGELOG_MD, {
-      headers: { "User-Agent": "cli-library-summary-generator/0.1" },
-    });
-    return parseAgyCliReleases(md)[0] || null;
-  }
   const { repo } = REPOS[tool];
   const headers = {
     Accept: "application/vnd.github+json",
@@ -398,19 +328,8 @@ export async function generateBatch(args, latest, summarize) {
         }
       }
       if (validateSummary(existing, tool, release.version)) {
-        let repairedLatest = false;
-        if (tool === "agy" && !args.dryRun) {
-          const latestPath = join(dir, "latest.json");
-          const serialized = JSON.stringify(existing, null, 2) + "\n";
-          const currentLatest = existsSync(latestPath) ? readFileSync(latestPath, "utf8") : "";
-          if (currentLatest !== serialized) {
-            replaceJson(latestPath, serialized);
-            repairedLatest = true;
-          }
-        }
         console.log(`[cached] ${tool} ${release.version}`);
-        if (repairedLatest) wrote++;
-        else cachedCount++;
+        cachedCount++;
       } else if (args.dryRun) {
         console.log(`[plan] ${tool} ${release.version} -> ${target}${args.force ? " (force)" : ""}`);
       } else {
@@ -423,7 +342,6 @@ export async function generateBatch(args, latest, summarize) {
         stage = "write";
         mkdirSync(dir, { recursive: true });
         replaceJson(target, serialized);
-        if (tool === "agy") replaceJson(join(dir, "latest.json"), serialized);
         console.log(`[wrote] ${tool} ${release.version}`);
         wrote++;
       }

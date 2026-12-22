@@ -300,6 +300,87 @@ pub(crate) fn user_home_str() -> Option<String> {
     user_home().ok().map(|p| p.to_string_lossy().into_owned())
 }
 
+#[cfg(any(windows, test))]
+fn is_blocked_windows_npm_dir(dir: &Path) -> bool {
+    let cand = normalize_win_path(dir);
+    let blocked_roots = [
+        env::var_os("SystemRoot").map(PathBuf::from),
+        env::var_os("ProgramFiles").map(|p| PathBuf::from(p).join("WindowsApps")),
+        env::var_os("LOCALAPPDATA").map(|p| PathBuf::from(p).join("Microsoft/WindowsApps")),
+    ];
+    blocked_roots.into_iter().flatten().any(|root| {
+        let base = normalize_win_path(&root);
+        cand == base || cand.starts_with(&format!("{base}\\"))
+    })
+}
+
+/// Detect whether `dir` is a legitimate Windows npm global prefix containing `tool`
+/// (supports standard `%APPDATA%\npm`, `nvm-windows`, `fnm`, and custom `npm config set prefix`).
+#[cfg(any(windows, test))]
+pub(crate) fn windows_npm_prefix_for(dir: &Path, tool: Tool) -> Option<PathBuf> {
+    let (pkg, bin) = tool.any_npm()?;
+    if !dir.is_absolute() || !dir.is_dir() || is_blocked_windows_npm_dir(dir) {
+        return None;
+    }
+    let dir_canon = dir.canonicalize().ok()?;
+    let rel_pkg = Path::new("node_modules").join(pkg);
+    let pkg_json = dir.join(&rel_pkg).join("package.json");
+    let bin_file = dir.join(&rel_pkg).join(bin);
+    if !pkg_json.is_file() || !bin_file.is_file() {
+        return None;
+    }
+    let pkg_canon = pkg_json.canonicalize().ok()?;
+    let bin_canon = bin_file.canonicalize().ok()?;
+    if pkg_canon.starts_with(&dir_canon) && bin_canon.starts_with(&dir_canon) {
+        Some(dir.to_path_buf())
+    } else {
+        None
+    }
+}
+
+/// Choose the preferred user-writable Windows npm global prefix for one-click installs.
+#[cfg(windows)]
+pub(crate) fn windows_default_npm_prefix() -> Result<PathBuf> {
+    let appdata_npm = home("APPDATA")?.join("npm");
+    if let Some(raw) = env::var_os("npm_config_prefix").filter(|v| !v.is_empty()) {
+        let p = PathBuf::from(raw);
+        if p.is_absolute() && !is_blocked_windows_npm_dir(&p) {
+            return Ok(p);
+        }
+    }
+    let pf_roots: Vec<String> = ["ProgramFiles", "ProgramFiles(x86)", "SystemRoot"]
+        .into_iter()
+        .filter_map(|k| env::var_os(k))
+        .map(|v| normalize_win_path(&PathBuf::from(v)))
+        .collect();
+    let is_system_owned = |p: &Path| {
+        let target = p.canonicalize().unwrap_or_else(|_| p.to_path_buf());
+        let norm = normalize_win_path(&target);
+        pf_roots
+            .iter()
+            .any(|b| norm == *b || norm.starts_with(&format!("{b}\\")))
+    };
+    let appdata_norm = normalize_win_path(&appdata_npm);
+    let path_dirs: Vec<PathBuf> = env::split_paths(&env::var_os("PATH").unwrap_or_default()).collect();
+    // If standard %APPDATA%\npm is already on PATH, prefer it to match npm's own default.
+    if path_dirs.iter().any(|d| normalize_win_path(d) == appdata_norm) {
+        return Ok(appdata_npm);
+    }
+    // Otherwise, if user uses nvm-windows / fnm / custom user-writable Node dir on PATH, target it
+    // so newly installed CLIs are immediately callable in their terminal.
+    for d in &path_dirs {
+        if d.is_absolute()
+            && d.join("node.exe").is_file()
+            && d.join("node_modules/npm/bin/npm-cli.js").is_file()
+            && !is_blocked_windows_npm_dir(d)
+            && !is_system_owned(d)
+        {
+            return Ok(d.clone());
+        }
+    }
+    Ok(appdata_npm)
+}
+
 #[cfg(windows)]
 pub(crate) fn scan_entries(t: Tool) -> Result<(PathBuf, Vec<PathBuf>)> {
     if !cfg!(all(windows, target_arch = "x86_64")) {
@@ -344,12 +425,12 @@ pub(crate) fn scan_entries(t: Tool) -> Result<(PathBuf, Vec<PathBuf>)> {
                 }
                 let mut matched_root: Option<PathBuf> = None;
                 let mut matched_canon: Option<PathBuf> = None;
-                if (t.package().is_some() || t == Codex)
-                    && matches!(ext, "cmd" | "ps1")
-                    && d_canon.is_some()
-                    && d_canon == npm_canon
-                {
-                    matched_root = npm_root.clone();
+                if t.any_npm().is_some() && matches!(ext, "cmd" | "ps1") {
+                    if d_canon.is_some() && d_canon == npm_canon {
+                        matched_root = npm_root.clone();
+                    } else if let Some(custom_npm) = windows_npm_prefix_for(&d, t) {
+                        matched_root = Some(custom_npm);
+                    }
                 }
                 if matched_root.is_none()
                     && t == Claude
@@ -1840,6 +1921,41 @@ mod tests {
         assert!(windows_winget_claude_dir_allowed(local, pkg));
         assert!(!windows_winget_claude_dir_allowed(local, other));
         assert!(!windows_winget_claude_dir_allowed(local, random));
+    }
+
+    #[test]
+    fn windows_npm_prefix_detects_custom_prefix_and_rejects_incomplete_or_non_npm() {
+        let base = env::temp_dir().join(format!(
+            "orbit-win-npm-{}-{}",
+            std::process::id(),
+            std::time::UNIX_EPOCH.elapsed().unwrap().as_nanos()
+        ));
+        fs::create_dir_all(&base).unwrap();
+
+        // Valid custom prefix layout (e.g. nvm-windows / fnm / custom npm_config_prefix)
+        for (tool, pkg, bin) in [
+            (Codex, "@openai/codex", "bin/codex.js"),
+            (Opencode, "@opencode/cli", "bin/opencode.exe"),
+            (Kimi, "@moonshot-ai/kimi-code", "dist/main.mjs"),
+        ] {
+            let dir = base.join(tool.name());
+            let pkg_dir = dir.join("node_modules").join(pkg);
+            let bin_path = pkg_dir.join(bin);
+            fs::create_dir_all(bin_path.parent().unwrap()).unwrap();
+            fs::write(pkg_dir.join("package.json"), "{}").unwrap();
+            fs::write(&bin_path, "stub").unwrap();
+            assert_eq!(windows_npm_prefix_for(&dir, tool), Some(dir.clone()));
+            assert_eq!(windows_npm_prefix_for(&dir, Claude), None);
+            assert_eq!(windows_npm_prefix_for(&dir, Agy), None);
+        }
+
+        // Fake shim directory without package.json / bin must be rejected so conflicts stay caught.
+        let fake = base.join("fake");
+        fs::create_dir_all(&fake).unwrap();
+        fs::write(fake.join("opencode.cmd"), "@exit /b 1").unwrap();
+        assert_eq!(windows_npm_prefix_for(&fake, Opencode), None);
+
+        let _ = fs::remove_dir_all(&base);
     }
 
     #[test]

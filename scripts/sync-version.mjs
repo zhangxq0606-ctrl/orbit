@@ -114,11 +114,11 @@ export function collectTargets(root, version) {
     },
   });
 
-  const changelogRe = /(const ORBIT_CHANGELOG\s*=\s*\{[\s\S]*?version:\s*")v(\d+\.\d+\.\d+)([^"]*")/;
+  const changelogRe = /(const ORBIT_CHANGELOG\s*=\s*\[\s*\{\s*version:\s*")v(\d+\.\d+\.\d+)([^"]*")/;
   const changelogMatch = settingsRaw.match(changelogRe);
-  if (!changelogMatch) throw new Error("src/SettingsPage.tsx 中找不到 ORBIT_CHANGELOG.version");
+  if (!changelogMatch) throw new Error("src/SettingsPage.tsx 中找不到 ORBIT_CHANGELOG[0].version");
   targets.push({
-    rel: "src/SettingsPage.tsx (ORBIT_CHANGELOG.version)",
+    rel: "src/SettingsPage.tsx (ORBIT_CHANGELOG[0].version)",
     current: changelogMatch[2],
     writable: true,
     apply: () => {

@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import type { Id } from "./library";
 
-export function useSpaceMotion(reduced: boolean) {
+export function useSpaceMotion() {
   const [system] = useState(() => matchMedia("(prefers-reduced-motion: reduce)"));
   const [still, setStill] = useState(system.matches);
   const [paused, setPaused] = useState(!document.hasFocus() || document.hidden);
@@ -24,7 +24,7 @@ export function useSpaceMotion(reduced: boolean) {
       document.removeEventListener("visibilitychange", sync);
     };
   }, [system]);
-  return { still: reduced || still, paused, hidden };
+  return { still, paused, hidden };
 }
 
 export function Horizon({ active, still }: { active: Id; still: boolean }) {

@@ -19,7 +19,7 @@ type Props = {
   paused: boolean;
   hidden: boolean;
   docHidden: boolean;
-  reducedMotion?: boolean;
+  still: boolean;
 };
 
 export const BlackHole = React.memo(function BlackHole({
@@ -30,7 +30,7 @@ export const BlackHole = React.memo(function BlackHole({
   paused,
   hidden,
   docHidden,
-  reducedMotion: reducedMotionPref = false,
+  still,
 }: Props) {
   const syncRef = useRef<(() => void) | null>(null);
   const pausedRef = useRef(paused);
@@ -43,7 +43,7 @@ export const BlackHole = React.memo(function BlackHole({
     scan,
     hidden,
     docHidden,
-    reducedMotionPref,
+    still,
   });
   stateRef.current = {
     active,
@@ -52,7 +52,7 @@ export const BlackHole = React.memo(function BlackHole({
     scan,
     hidden,
     docHidden,
-    reducedMotionPref,
+    still,
   };
 
   useEffect(() => {
@@ -61,7 +61,7 @@ export const BlackHole = React.memo(function BlackHole({
     const ctx = canvas.getContext("2d");
     if (!ctx) return;
 
-    const isStill = () => stateRef.current.reducedMotionPref;
+    const isStill = () => stateRef.current.still;
     const init = CELESTIAL_PALETTES[stateRef.current.active];
     const curRgb = [...init.rgb];
     const curSec = [...init.sec];
@@ -465,7 +465,7 @@ export const BlackHole = React.memo(function BlackHole({
 
   useEffect(() => {
     syncRef.current?.();
-  }, [active, scene, conflict, scan, reducedMotionPref, paused, hidden, docHidden]);
+  }, [active, scene, conflict, scan, still, paused, hidden, docHidden]);
 
   return (
     <canvas

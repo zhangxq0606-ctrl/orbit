@@ -263,9 +263,6 @@ export function Notes({
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   const [probing, setProbing] = useState(false);
-  const [latestSummary, setLatestSummary] = useState<Summary | null>(null);
-  const [latestNote, setLatestNote] = useState<Note | null>(null);
-  const [showLatest, setShowLatest] = useState(false);
   const scope = useRef(requestScope());
   const summaryRows = useRef(summaries);
   const noteRows = useRef(notes);
@@ -345,19 +342,6 @@ export function Notes({
     if (!cacheGen) void fetchSummary(version);
   }, [tool, version, proxy, cacheGen, fresh]);
 
-  async function probeAgyLatest() {
-    if (tool !== "agy") return;
-    const owner = scope.current;
-    const found = await invoke<Summary | null>("summary_latest", { tool, proxy }).catch(() => null);
-    if (!owner.valid()) return;
-    if (found) {
-      setLatestSummary(found);
-      return;
-    }
-    const fallback = await invoke<Note | null>("notes_latest", { tool, proxy }).catch(() => null);
-    if (owner.valid() && fallback) setLatestNote(fallback);
-  }
-
   async function loadNote(v: string) {
     if (noteRows.current.some((n) => n.version === v)) return;
     const owner = scope.current;
@@ -376,12 +360,7 @@ export function Notes({
       if (!owner.save(noteKey(tool), result)) setError("仅本次保留，无法写入缓存");
     } catch (e) {
       if (!owner.valid()) return;
-      const msg = String(e);
-      if (tool === "agy" && msg.includes("尚未收录")) {
-        await probeAgyLatest();
-      } else {
-        setError(msg);
-      }
+      setError(String(e));
     } finally {
       if (owner.valid()) setBusy(false);
     }
@@ -392,7 +371,6 @@ export function Notes({
     const owner = scope.current;
     setSelected(v);
     setError("");
-    setShowLatest(false);
     if (summaryRows.current.some((s) => s.version === v) ||
         noteRows.current.some((n) => n.version === v)) {
       void fetchSummary(v);
@@ -410,7 +388,6 @@ export function Notes({
     await load(v);
   }
 
-  const latestFallbackVer = latestSummary?.version || latestNote?.version;
   const pubDate = formatDate(summary?.sourcePublishedAt || note?.date);
   const closedHint =
     (summary ? "中文摘要 · " : "") + "v" + active;
@@ -425,7 +402,7 @@ export function Notes({
         )
       }
     >
-      {tool === "agy" ? "打开 Google 官方日志" : "官方发布页"} ↗
+      官方发布页 ↗
     </button>
   );
 
@@ -506,54 +483,7 @@ export function Notes({
             <div className="notes-foot">{extButton}</div>
           </>
         )}
-        {!probing && !busy && !summary && !note && latestFallbackVer && (
-          <div className="lag-box">
-            <div className="lag-notice">
-              <span>
-                Google 官方日志暂更新至 v{latestFallbackVer}，当前版 v{active}{" "}
-                尚未收录。
-              </span>
-              <button
-                type="button"
-                className="inline-link"
-                onClick={() => setShowLatest((v) => !v)}
-              >
-                {showLatest
-                  ? `收起 v${latestFallbackVer}`
-                  : `查看 v${latestFallbackVer} ${latestSummary ? "中文摘要" : "官方日志"}`}
-              </button>
-            </div>
-            {showLatest && latestSummary && (
-              <div className="lag-body">
-                <div className="lag-ver-tag">
-                  已收录最近版 · v{latestSummary.version}
-                  {formatDate(latestSummary.sourcePublishedAt)
-                    ? ` · ${formatDate(latestSummary.sourcePublishedAt)}`
-                    : ""}
-                </div>
-                <OrbitalTrack
-                  lead={latestSummary.tldr}
-                  entries={normalizeTrackEntries(latestSummary)}
-                  footer={extButton}
-                />
-              </div>
-            )}
-            {showLatest && !latestSummary && latestNote && (
-              <div className="lag-body">
-                <div className="lag-ver-tag">
-                  已收录最近版 · v{latestNote.version}
-                  {formatDate(latestNote.date)
-                    ? ` · ${formatDate(latestNote.date)}`
-                    : ""}
-                </div>
-                <Markdown body={latestNote.body} />
-                <div className="notes-foot">{extButton}</div>
-              </div>
-            )}
-            {!showLatest && <div className="notes-foot">{extButton}</div>}
-          </div>
-        )}
-        {!probing && !summary && !note && !latestFallbackVer && (
+        {!probing && !busy && !summary && !note && (
           <div className="notes-foot">{extButton}</div>
         )}
       </div>

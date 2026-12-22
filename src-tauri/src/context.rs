@@ -1,7 +1,7 @@
 use crate::{
     config_store::{read_optional, restore_config, save_config, strip_bom, undo_revision},
     engine::{user_home, Result},
-    jsonc::{jsonc_set_path, strip_jsonc},
+    jsonc::{jsonc_remove_path, jsonc_set_path, strip_jsonc},
 };
 use serde::Serialize;
 use serde_json::Value;
@@ -580,6 +580,13 @@ fn opencode_set_compaction_in(
 ) -> Result<OpenCodeContextState> {
     let path = opencode_config_path(home);
     let before = read_optional(&path)?;
+    let clearing_buffer = buffer.is_some_and(|b| {
+        let t = b.trim();
+        t.is_empty() || t.eq_ignore_ascii_case("default")
+    });
+    if before.is_none() && auto.is_none() && keep_tokens.is_none() && clearing_buffer {
+        return opencode_inspect_in(home);
+    }
     let mut raw = before.clone().unwrap_or_else(|| {
         r#"{
   "$schema": "https://opencode.ai/config.json"
@@ -602,8 +609,12 @@ fn opencode_set_compaction_in(
         raw = jsonc_set_path(&raw, &["compaction", "keep", "tokens"], &tokens.to_string())?;
     }
     if let Some(buf) = buffer {
-        let json_val = validate_opencode_buffer(buf)?;
-        raw = jsonc_set_path(&raw, &["compaction", "buffer"], &json_val)?;
+        if clearing_buffer {
+            raw = jsonc_remove_path(&raw, &["compaction", "buffer"])?;
+        } else {
+            let json_val = validate_opencode_buffer(buf)?;
+            raw = jsonc_set_path(&raw, &["compaction", "buffer"], &json_val)?;
+        }
     }
     save_config(&path, before.as_deref(), &raw)?;
     opencode_inspect_in(home)
@@ -691,38 +702,57 @@ fn kimi_inspect_in(home: &Path) -> Result<KimiContextState> {
     })
 }
 
-fn kimi_set_in(home: &Path, ratio: Option<f64>, reserved: Option<u64>) -> Result<KimiContextState> {
+fn kimi_set_in(
+    home: &Path,
+    ratio: Option<f64>,
+    reserved: Option<u64>,
+    clear_ratio: bool,
+    clear_reserved: bool,
+) -> Result<KimiContextState> {
     use toml_edit::{Item, Table, Value};
     let path = home.join(".kimi-code/config.toml");
     let raw = read_optional(&path)?;
     let mut doc = validate_kimi(raw.as_deref().unwrap_or_default())?;
-    if ratio.is_none() && reserved.is_none() {
+    if ratio.is_none() && reserved.is_none() && !clear_ratio && !clear_reserved {
         return Err("未指定修改项".into());
     }
-    let table = doc
-        .entry("loop_control")
-        .or_insert(Item::Table(Table::new()))
-        .as_table_like_mut()
-        .ok_or("压缩设置格式异常")?;
-    let mut set = |key: &str, mut value: Value| {
-        if let Some(old) = table.get_mut(key).and_then(Item::as_value_mut) {
-            *value.decor_mut() = old.decor().clone();
-            *old = value;
-        } else {
-            table.insert(key, Item::Value(value));
-        }
-    };
-    if let Some(r) = ratio {
-        if !(0.5..=0.98).contains(&r) {
-            return Err("压缩触发比例须在 50%–98% 之间".into());
-        }
-        set("compaction_trigger_ratio", Value::from(r));
+    if raw.is_none() && ratio.is_none() && reserved.is_none() {
+        return kimi_inspect_in(home);
     }
-    if let Some(n) = reserved {
-        if !(8_000..=200_000).contains(&n) {
-            return Err("预留输出空间须在 8k–200k 之间".into());
+    if ratio.is_some() || reserved.is_some() {
+        let table = doc
+            .entry("loop_control")
+            .or_insert(Item::Table(Table::new()))
+            .as_table_like_mut()
+            .ok_or("压缩设置格式异常")?;
+        let mut set = |key: &str, mut value: Value| {
+            if let Some(old) = table.get_mut(key).and_then(Item::as_value_mut) {
+                *value.decor_mut() = old.decor().clone();
+                *old = value;
+            } else {
+                table.insert(key, Item::Value(value));
+            }
+        };
+        if let Some(r) = ratio {
+            if !(0.5..=0.98).contains(&r) {
+                return Err("压缩触发比例须在 50%–98% 之间".into());
+            }
+            set("compaction_trigger_ratio", Value::from(r));
         }
-        set("reserved_context_size", Value::from(n as i64));
+        if let Some(n) = reserved {
+            if !(8_000..=200_000).contains(&n) {
+                return Err("预留输出空间须在 8k–200k 之间".into());
+            }
+            set("reserved_context_size", Value::from(n as i64));
+        }
+    }
+    if let Some(table) = doc.get_mut("loop_control").and_then(Item::as_table_like_mut) {
+        if clear_ratio && ratio.is_none() {
+            table.remove("compaction_trigger_ratio");
+        }
+        if clear_reserved && reserved.is_none() {
+            table.remove("reserved_context_size");
+        }
     }
     let mut next = doc.to_string();
     if raw.as_ref().is_some_and(|s| s.contains("\r\n")) {
@@ -771,8 +801,13 @@ pub fn kimi_inspect() -> Result<KimiContextState> {
     kimi_inspect_in(&home_dir()?)
 }
 
-pub fn kimi_set(ratio: Option<f64>, reserved: Option<u64>) -> Result<KimiContextState> {
-    kimi_set_in(&home_dir()?, ratio, reserved)
+pub fn kimi_set(
+    ratio: Option<f64>,
+    reserved: Option<u64>,
+    clear_ratio: bool,
+    clear_reserved: bool,
+) -> Result<KimiContextState> {
+    kimi_set_in(&home_dir()?, ratio, reserved, clear_ratio, clear_reserved)
 }
 
 #[cfg(test)]
@@ -894,6 +929,11 @@ mod tests {
         assert_eq!(st.keep_tokens, Some(30_000));
         assert_eq!(st.compaction_buffer.as_deref(), Some("20%"));
 
+        let st_def = opencode_set_compaction_in(&home, None, None, Some("")).unwrap();
+        assert_eq!(st_def.compaction_buffer, None);
+        assert!(!st_def.compaction_auto);
+        assert_eq!(st_def.keep_tokens, Some(30_000));
+
         let st2 = opencode_set_model_context_in(
             &home,
             "relay",
@@ -920,13 +960,21 @@ mod tests {
         let file = dir.join("config.toml");
         fs::write(&file, initial).unwrap();
 
-        let st1 = kimi_set_in(&home, Some(0.85), Some(50_000)).unwrap();
+        let st1 = kimi_set_in(&home, Some(0.85), Some(50_000), false, false).unwrap();
         assert_eq!(st1.compaction_trigger_ratio, Some(0.85));
         assert_eq!(st1.reserved_context_size, Some(50_000));
 
-        let st2 = kimi_set_in(&home, Some(0.75), None).unwrap();
+        let st2 = kimi_set_in(&home, Some(0.75), None, false, false).unwrap();
         assert_eq!(st2.compaction_trigger_ratio, Some(0.75));
         assert_eq!(st2.reserved_context_size, Some(50_000));
+
+        let st3 = kimi_set_in(&home, None, None, true, false).unwrap();
+        assert_eq!(st3.compaction_trigger_ratio, None);
+        assert_eq!(st3.reserved_context_size, Some(50_000));
+
+        let st4 = kimi_set_in(&home, None, None, false, true).unwrap();
+        assert_eq!(st4.compaction_trigger_ratio, None);
+        assert_eq!(st4.reserved_context_size, None);
 
         let final_raw = fs::read_to_string(&file).unwrap();
         assert!(final_raw.contains("[[hooks]]"));
@@ -944,7 +992,7 @@ mod tests {
         fs::create_dir_all(path.parent().unwrap()).unwrap();
         let original="note = \"\"\"\n[loop_control]\n\"\"\"\n[\"loop_control\"] # custom\ncompaction_trigger_ratio = 0.85 # retained\n[[hooks]]\ncommand = 'hello'\n";
         fs::write(&path, original).unwrap();
-        let rev = kimi_set_in(&home, Some(0.75), None)
+        let rev = kimi_set_in(&home, Some(0.75), None, false, false)
             .unwrap()
             .undo_revision
             .unwrap();
@@ -955,7 +1003,7 @@ mod tests {
             Some("[loop_control]\n")
         );
         assert_eq!(
-            kimi_set_in(&home, Some(0.75), None)
+            kimi_set_in(&home, Some(0.75), None, false, false)
                 .unwrap()
                 .undo_revision
                 .as_ref(),
@@ -972,7 +1020,7 @@ mod tests {
         assert!(save_config(&path, Some(&next), "").is_err());
         assert_eq!(fs::read_to_string(&path).unwrap(), "# external");
         fs::write(&path, "[broken").unwrap();
-        assert!(kimi_set_in(&home, Some(0.85), None).is_err());
+        assert!(kimi_set_in(&home, Some(0.85), None, false, false).is_err());
         assert_eq!(fs::read_to_string(&path).unwrap(), "[broken");
         fs::remove_dir_all(home).unwrap();
     }

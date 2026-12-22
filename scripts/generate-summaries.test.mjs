@@ -3,12 +3,10 @@ import assert from "node:assert/strict";
 import { readFileSync, mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { resolve } from "node:path";
 import {
-  AGY_PAGE_URL,
   buildReleaseUrl,
   generateBatch,
   extractJsonObject,
   normalizeDraft,
-  parseAgyCliReleases,
   parseArgs,
   pickLatestRelease,
   validateSummary,
@@ -97,45 +95,35 @@ test("parseArgs supports --force and --dry-run flags", () => {
   assert.equal(parsed.out, "custom");
 });
 
-test("parseAgyCliReleases extracts CLI versions and ignores non-CLI sections", () => {
-  const sample = [
-    "### [v2.0.0](/releases?tab=ide&version=2.0.0 \"View release 2.0.0\")",
-    "",
-    "December 19, 2026",
-    "",
-    "IDE release body.",
-    "",
-    "---",
-    "",
-    "### [v1.5.30](/releases?tab=cli&version=1.5.30 \"View release 1.5.30\")",
-    "",
-    "Latest",
-    "",
-    "December 12, 2026",
-    "",
-    "### Bundled Python fallback",
-    "",
-    "CLI summary body.",
-    "",
-    "---",
-    "",
-    "### [v1.5.29](/releases?tab=cli&version=1.5.29 \"View release 1.5.29\")",
-    "",
-    "December 11, 2026",
-    "",
-    "Previous CLI release.",
-  ].join("\n");
-  const list = parseAgyCliReleases(sample);
-  assert.equal(list.length, 2);
-  assert.equal(list[0].version, "1.5.30");
-  assert.equal(list[0].publishedAt, "2026-12-12T00:00:00Z");
-  assert.equal(list[0].sourceUrl, AGY_PAGE_URL);
-  assert.ok(list[0].body.includes("Bundled Python fallback"));
-  const summary = normalizeDraft(
-    { tldr: "MCP 插件自动回退内置 Python 运行时。", changes: [{ kind: "feat", text: "**内置回退** 无需手动配置系统 Python。" }], riskNote: "" },
-    { tool: "agy", ...list[0] },
+test("pickLatestRelease handles Antigravity bare semver tags", () => {
+  const releases = [
+    { tag_name: "1.6.3-rc.1", body: "rc", draft: false, prerelease: true },
+    {
+      tag_name: "1.6.1",
+      body: "Previous release.",
+      published_at: "2026-12-22T00:52:18Z",
+      draft: false,
+      prerelease: false,
+    },
+    {
+      tag_name: "1.6.2",
+      body: "- Added `/rewind` support.",
+      published_at: "2026-12-22T07:01:54Z",
+      draft: false,
+      prerelease: false,
+    },
+  ];
+  const picked = pickLatestRelease("agy", releases);
+  assert.equal(picked.version, "1.6.2");
+  assert.equal(
+    picked.sourceUrl,
+    "https://github.com/google-antigravity/antigravity-cli/releases/tag/1.6.2",
   );
-  assert.equal(validateSummary(summary, "agy", "1.5.30"), true);
+  const summary = normalizeDraft(
+    { tldr: "远程会话支持 /rewind 回退与并行工具加速。", changes: [{ kind: "feat", text: "**远程回退** 支持 `/rewind` 与双击 `Esc`。" }], riskNote: "" },
+    { tool: "agy", ...picked },
+  );
+  assert.equal(validateSummary(summary, "agy", "1.6.2"), true);
 });
 
 test("source and model failures preserve valid files, report error classes, and prevent cache-masked false greens", async (t) => {
@@ -173,7 +161,7 @@ test("source and model failures preserve valid files, report error classes, and 
   assert.equal(result.completed, 2);
   for (const tool of ["codex", "claude", "kimi"]) assert.equal(cached(tool), "original");
   assert.equal(cached("opencode"), "new");
-  assert.equal(cached("agy", "latest"), "new");
+  assert.equal(cached("agy"), "new");
 
   // When existing tools hit cache (wrote === 0) and a newly released tool fails, batch must reject.
   await assert.rejects(
@@ -186,5 +174,5 @@ test("source and model failures preserve valid files, report error classes, and 
     ),
     /Wrote: 0.*Cached: 4/,
   );
-  assert.equal(cached("agy", "latest"), "new");
+  assert.equal(cached("agy"), "new");
 });

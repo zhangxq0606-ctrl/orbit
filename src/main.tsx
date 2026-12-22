@@ -144,9 +144,27 @@ const Page = React.memo(function Page({
     }
   }
 
-  const singleSynced = fresh && Boolean(a && a === b);
-  const showDual = !initialChecking && !missing && !singleSynced;
+  const sameVersion = Boolean(a && b && a === b);
+  const singleSynced = fresh && sameVersion;
+  const singleStable =
+    Boolean(a) &&
+    ((sameVersion && (fresh || phase === "checking")) ||
+      (!b && phase === "checking"));
+  const showDual = !initialChecking && !missing && !singleStable && Boolean(b);
   const diagEntries = r.logEntries || [];
+  const hasRawDiag = diagEntries.some((e) => e.kind === "raw" && e.text.trim());
+  const isLocalGuardFailure =
+    Boolean(r.failure) &&
+    !hasRawDiag &&
+    /正在运行|入口冲突|已取消|已中止/.test(r.failure || "");
+  const canRetryUpdate = Boolean(r.failure && a && b && a !== b && !warning);
+  const showNetworkAction =
+    Boolean(r.network) ||
+    /网络|代理|连接|超时|HTTP|DNS|SSL|TLS|不可达/i.test(r.failure || "");
+  const showDiagDrawer =
+    Boolean(r.failure || r.cancelError) &&
+    diagEntries.length > 0 &&
+    !isLocalGuardFailure;
 
   return (
     <article
@@ -189,13 +207,13 @@ const Page = React.memo(function Page({
                 ) : null}
               </p>
             </>
-          ) : singleSynced ? (
+          ) : singleStable ? (
             <div className="ver-pair">
               <div className="ver-col">
                 <span className="ver-lbl">当前版本</span>
                 <code className="ver-val hero accent-text">{a}</code>
               </div>
-              <span className="ver-side-note">已是最新</span>
+              {singleSynced && <span className="ver-side-note">已是最新</span>}
             </div>
           ) : (
             <div className="ver-pair">
@@ -212,7 +230,7 @@ const Page = React.memo(function Page({
                   </div>
                   <div className="ver-col">
                     <span className="ver-lbl">
-                      {fresh ? "最新版本" : b ? "上次查到" : "最新版本"}
+                      {fresh || r.failure ? "最新版本" : b ? "上次查到" : "最新版本"}
                     </span>
                     <code
                       className={
@@ -287,9 +305,12 @@ const Page = React.memo(function Page({
               </>
             ) : (
               <>
-                {!singleSynced && !initialChecking && !missing && (
-                  <span className="state-text">{status(r)}</span>
-                )}
+                {!singleSynced &&
+                  !initialChecking &&
+                  !missing &&
+                  !canRetryUpdate && (
+                    <span className="state-text">{status(r)}</span>
+                  )}
                 {phase === "queued" && (
                   <button
                     className="btn-ghost"
@@ -308,7 +329,7 @@ const Page = React.memo(function Page({
                 )}
                 {(r.failure || r.network) && !phase && (
                   <>
-                    {r.failure && a && b && a !== b && !warning && (
+                    {canRetryUpdate && (
                       <button
                         className="btn-primary hero"
                         onClick={() => library.retry(id)}
@@ -322,9 +343,11 @@ const Page = React.memo(function Page({
                     >
                       重新检查
                     </button>
-                    <button className="btn-ghost" onClick={network}>
-                      检查网络
-                    </button>
+                    {showNetworkAction && (
+                      <button className="btn-ghost" onClick={network}>
+                        检查网络
+                      </button>
+                    )}
                   </>
                 )}
               </>
@@ -357,15 +380,14 @@ const Page = React.memo(function Page({
               {m}
             </p>
           ))}
-          {(r.failure || r.cancelError) && diagEntries.length > 0 && (
+          {showDiagDrawer && (
             <DiagDrawer
               entries={diagEntries}
               copied={copied}
               onCopy={() => void copyLog()}
-              onNetwork={network}
             />
           )}
-          {remote && !fresh && !phase && (
+          {remote && !fresh && !phase && !r.failure && (
             <p className="stamp">
               上次成功查询{" "}
               {new Date(remote.checked * 1000).toLocaleString("zh-CN")}
@@ -378,7 +400,7 @@ const Page = React.memo(function Page({
         {(b || a) && (
           <Notes
             key={[id, b || a, library.proxy(), cacheGen].join(":")}
-            fresh={fresh}
+            fresh={fresh || Boolean(r.failure)}
             tool={id}
             version={(b || a)!}
             current={a}
@@ -414,11 +436,39 @@ function App() {
   });
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [infoTool, setInfoTool] = useState<Id | null>(null);
-  const [reducedMotion, setReducedMotion] = useState(
-    () => storageGet("pref:reduced-motion") === "1",
-  );
   const [cacheGen, setCacheGen] = useState(0);
   const [appUpdate, setAppUpdate] = useState<AppUpdate | null>(null);
+  const [launchPhase, setLaunchPhase] = useState<"hold" | "reveal" | "done">(
+    () =>
+      typeof window !== "undefined" &&
+      window.matchMedia?.("(prefers-reduced-motion: reduce)").matches
+        ? "done"
+        : "hold",
+  );
+
+  useEffect(() => {
+    const reduced =
+      typeof window !== "undefined" &&
+      window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
+    let tReveal = 0;
+    let tDone = 0;
+    const raf1 = requestAnimationFrame(() => {
+      invoke("show_main_window").catch(() => {
+        /* Best-effort reveal; backend fallback timer also guarantees visibility. */
+      });
+      if (reduced) {
+        setLaunchPhase("done");
+        return;
+      }
+      tReveal = window.setTimeout(() => setLaunchPhase("reveal"), 55);
+      tDone = window.setTimeout(() => setLaunchPhase("done"), 560);
+    });
+    return () => {
+      cancelAnimationFrame(raf1);
+      window.clearTimeout(tReveal);
+      window.clearTimeout(tDone);
+    };
+  }, []);
 
   useEffect(() => {
     let alive = true;
@@ -443,7 +493,7 @@ function App() {
   }, []);
 
   const { still, paused: spacePaused, hidden: docHidden } =
-    useSpaceMotion(reducedMotion);
+    useSpaceMotion();
   const railRef = useRailIndicator(active, settingsOpen, still);
   const [scan, setScan] = useState(0);
 
@@ -494,11 +544,6 @@ function App() {
       return next;
     });
   }, []);
-
-  function updateReducedMotion(next: boolean) {
-    setReducedMotion(next);
-    storageSet("pref:reduced-motion", next ? "1" : "");
-  }
 
   const pending = ids.filter((id) => rows[id].phase === "checking");
   const refreshRef = useRefreshSpin(pending.length > 0, still);
@@ -644,7 +689,8 @@ function App() {
       className={
         "cli-app" +
         (still ? " is-reduced-motion" : "") +
-        (spacePaused ? " space-paused" : "")
+        (spacePaused ? " space-paused" : "") +
+        (launchPhase !== "done" ? ` is-launch-${launchPhase}` : "")
       }
       style={
         {
@@ -656,6 +702,19 @@ function App() {
     >
       <SharedDefs />
       <div className="deep-space" aria-hidden="true" />
+      {launchPhase !== "done" && (
+        <div
+          className={
+            "launch-veil" + (launchPhase === "reveal" ? " is-revealing" : "")
+          }
+          aria-hidden="true"
+        >
+          <span className="launch-flare" />
+          <span className="launch-mark">
+            <OrbitMark />
+          </span>
+        </div>
+      )}
       {message && (
         <div className="notice" role="status">
           {message}
@@ -881,7 +940,7 @@ function App() {
             scan={scan}
             hidden={settingsOpen}
             docHidden={docHidden}
-            reducedMotion={still}
+            still={still}
             paused={spacePaused || settingsOpen}
           />
           <div className="ambient-spill" aria-hidden="true" />
@@ -902,16 +961,14 @@ function App() {
           )}
           {settingsOpen && (
             <SettingsPage
+              stationary={still || spacePaused}
               currentProxy={library.proxy()}
               busy={busy}
-              reducedMotion={reducedMotion}
               appUpdate={appUpdate}
-              onSetReducedMotion={updateReducedMotion}
               onApplyProxy={(val) => {
                 setCacheGen(0);
                 library.setProxy(val);
               }}
-              onClearCache={() => setCacheGen((g) => g + 1)}
               onClose={() => setSettingsOpen(false)}
             />
           )}

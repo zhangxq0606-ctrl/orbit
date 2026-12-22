@@ -6,12 +6,10 @@ export function DiagDrawer({
   entries,
   copied,
   onCopy,
-  onNetwork,
 }: {
   entries: LogEntry[];
   copied: boolean;
   onCopy: () => void;
-  onNetwork: () => void;
 }) {
   const [open, setOpen] = useState(false);
   const steps = entries.filter((e) => e.kind === "step" && e.text.trim());
@@ -29,17 +27,16 @@ export function DiagDrawer({
           aria-expanded={open}
           onClick={() => setOpen((v) => !v)}
         >
-          <span>查看诊断详情（已脱敏）</span>
+          <span>查看诊断详情</span>
           <ChevronIcon />
         </button>
-        <span className="diag-actions">
-          <button type="button" className="inline-link" onClick={onCopy}>
-            {copied ? "已复制" : "复制记录"}
-          </button>
-          <button type="button" className="inline-link" onClick={onNetwork}>
-            检查网络
-          </button>
-        </span>
+        {open && (
+          <span className="diag-actions">
+            <button type="button" className="inline-link" onClick={onCopy}>
+              {copied ? "已复制" : "复制已脱敏记录"}
+            </button>
+          </span>
+        )}
       </div>
       {open && (
         <div className="diag-panel">

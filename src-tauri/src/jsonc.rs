@@ -194,6 +194,7 @@ fn scan_value_span(raw: &str, start: usize) -> Result<(usize, usize)> {
 
 struct ObjectProp {
     key: String,
+    key_start: usize,
     val_start: usize,
     val_end: usize,
 }
@@ -215,6 +216,7 @@ fn parse_object_props(raw: &str, obj_start: usize, obj_end: usize) -> Result<Vec
             p += 1;
             continue;
         }
+        let key_start = p;
         let (key, after_key) = scan_string(raw, p)?;
         let colon = skip_ws_and_comments(bytes, after_key);
         if bytes.get(colon) != Some(&b':') {
@@ -223,6 +225,7 @@ fn parse_object_props(raw: &str, obj_start: usize, obj_end: usize) -> Result<Vec
         let (val_start, val_end) = scan_value_span(raw, colon + 1)?;
         props.push(ObjectProp {
             key,
+            key_start,
             val_start,
             val_end,
         });
@@ -353,6 +356,116 @@ pub(crate) fn jsonc_set_path(raw: &str, path: &[&str], val_literal: &str) -> Res
     Err("未能定位目标配置节点".into())
 }
 
+fn expand_whole_line_span(
+    raw: &str,
+    start: usize,
+    end: usize,
+    close_pos: usize,
+) -> Option<(usize, usize)> {
+    let bytes = raw.as_bytes();
+    let line_start = raw[..start].rfind('\n').map(|i| i + 1).unwrap_or(0);
+    if !bytes[line_start..start]
+        .iter()
+        .all(|b| matches!(b, b' ' | b'\t'))
+    {
+        return None;
+    }
+    let mut line_end = same_line_comment_end(bytes, end, close_pos);
+    while line_end < close_pos && matches!(bytes[line_end], b' ' | b'\t') {
+        line_end += 1;
+    }
+    if line_end < close_pos && bytes[line_end] == b'\r' {
+        line_end += 1;
+    }
+    if line_end < close_pos && bytes[line_end] == b'\n' {
+        return Some((line_start, line_end + 1));
+    }
+    None
+}
+
+pub(crate) fn jsonc_remove_path(raw: &str, path: &[&str]) -> Result<String> {
+    if path.is_empty() {
+        return Err("配置路径不能为空".into());
+    }
+    let bytes = raw.as_bytes();
+    let (mut cur_start, mut cur_end) = scan_value_span(raw, 0)?;
+
+    for (depth, key) in path.iter().enumerate() {
+        let props = parse_object_props(raw, cur_start, cur_end)?;
+        let matches: Vec<(usize, &ObjectProp)> = props
+            .iter()
+            .enumerate()
+            .filter(|(_, p)| p.key == *key)
+            .collect();
+        if matches.len() > 1 {
+            return Err(format!(
+                "配置对象中存在重复键 \"{key}\"，请先手工清理重复字段后再保存"
+            ));
+        }
+        let Some((idx, found)) = matches.first().copied() else {
+            return Ok(raw.to_string());
+        };
+        if depth + 1 < path.len() {
+            cur_start = found.val_start;
+            cur_end = found.val_end;
+            continue;
+        }
+
+        let close_pos = cur_end - 1;
+        let after_val = skip_ws_and_comments(bytes, found.val_end);
+        let has_trailing_comma = after_val < close_pos && bytes[after_val] == b',';
+
+        let out = if has_trailing_comma {
+            let mut end = after_val + 1;
+            let (del_start, del_end) =
+                if let Some(span) = expand_whole_line_span(raw, found.key_start, end, close_pos) {
+                    span
+                } else {
+                    while end < close_pos && matches!(bytes[end], b' ' | b'\t') {
+                        end += 1;
+                    }
+                    (found.key_start, end)
+                };
+            format!("{}{}", &raw[..del_start], &raw[del_end..])
+        } else if idx == 0 {
+            let (del_start, del_end) =
+                expand_whole_line_span(raw, found.key_start, found.val_end, close_pos)
+                    .unwrap_or((found.key_start, found.val_end));
+            format!("{}{}", &raw[..del_start], &raw[del_end..])
+        } else {
+            let prev = &props[idx - 1];
+            let prev_comma = skip_ws_and_comments(bytes, prev.val_end);
+            let (del_start, del_end) =
+                expand_whole_line_span(raw, found.key_start, found.val_end, close_pos)
+                    .unwrap_or((found.key_start, found.val_end));
+            if prev_comma < del_start && bytes[prev_comma] == b',' {
+                let between = &bytes[prev_comma + 1..del_start];
+                if between
+                    .iter()
+                    .all(|b| matches!(b, b' ' | b'\t' | b'\r' | b'\n'))
+                    && !between.contains(&b'\n')
+                {
+                    format!("{}{}", &raw[..prev_comma], &raw[del_end..])
+                } else {
+                    format!(
+                        "{}{}{}",
+                        &raw[..prev_comma],
+                        &raw[prev_comma + 1..del_start],
+                        &raw[del_end..]
+                    )
+                }
+            } else {
+                format!("{}{}", &raw[..del_start], &raw[del_end..])
+            }
+        };
+
+        serde_json::from_str::<Value>(&strip_jsonc(&out))
+            .map_err(|_| "移除字段后 JSONC 校验失败")?;
+        return Ok(out);
+    }
+    Ok(raw.to_string())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -389,5 +502,30 @@ mod tests {
         let dup = "{\n  \"compaction\": {\n    \"auto\": true,\n    \"auto\": false\n  }\n}\n";
         let err = jsonc_set_path(dup, &["compaction", "auto"], "true").unwrap_err();
         assert!(err.contains("重复键"));
+    }
+
+    #[test]
+    fn removes_key_preserving_comments_and_json_validity() {
+        let multi = "{\n  // keep top\n  \"compaction\": {\n    \"auto\": true, // keep auto\n    \"buffer\": \"15%\"\n  }\n}\n";
+        let out = jsonc_remove_path(multi, &["compaction", "buffer"]).unwrap();
+        let val: Value = serde_json::from_str(&strip_jsonc(&out)).unwrap();
+        assert_eq!(val["compaction"]["auto"], true);
+        assert!(val["compaction"].get("buffer").is_none());
+        assert!(out.contains("// keep top"));
+        assert!(out.contains("// keep auto"));
+
+        let first = "{\n  \"compaction\": {\n    \"buffer\": \"20%\",\n    \"auto\": false\n  }\n}\n";
+        let out2 = jsonc_remove_path(first, &["compaction", "buffer"]).unwrap();
+        let val2: Value = serde_json::from_str(&strip_jsonc(&out2)).unwrap();
+        assert_eq!(val2["compaction"]["auto"], false);
+        assert!(val2["compaction"].get("buffer").is_none());
+
+        let single = r#"{"compaction":{"auto":true,"buffer":"10%"}}"#;
+        let out3 = jsonc_remove_path(single, &["compaction", "buffer"]).unwrap();
+        assert_eq!(out3, r#"{"compaction":{"auto":true}}"#);
+
+        // Idempotent when absent
+        let out4 = jsonc_remove_path(&out3, &["compaction", "buffer"]).unwrap();
+        assert_eq!(out4, out3);
     }
 }

@@ -230,55 +230,64 @@ export function PulseBox({
                 : "版本复核"}
           </span>
         </div>
-        <p className="pulse-sub">
-          {r.cancelError ||
-            (r.op === "install"
-              ? "安装期间请保持窗口开启"
-              : r.op === "uninstall"
-                ? "卸载期间请保持窗口开启（保留个人配置）"
-                : "更新期间请保持窗口开启")}
-          {!pulseLive && ` · 已 ${feedbackAge} 秒无新输出`}
-          {seconds > 25 && (
-            <>
-              {" · "}
-              <button className="inline-link" onClick={onNetwork}>
-                检查网络
-              </button>
-            </>
-          )}
-          {canOfferAbort && !r.cancelling && (
-            <>
-              {" · "}
-              {abortConfirm ? (
-                <>
-                  <button
-                    className="inline-link warn-link"
-                    onClick={() => {
-                      setAbortConfirm(false);
-                      onAbort();
-                    }}
-                  >
-                    确认中止
-                  </button>
-                  {" / "}
-                  <button
-                    className="inline-link"
-                    onClick={() => setAbortConfirm(false)}
-                  >
-                    继续等待
-                  </button>
-                </>
-              ) : (
-                <button
-                  className="inline-link warn-link"
-                  onClick={() => setAbortConfirm(true)}
-                >
-                  {r.cancelError ? "重试中止" : "中止更新"}
-                </button>
-              )}
-            </>
-          )}
-        </p>
+        {(r.cancelError || !pulseLive || seconds > 25 || (canOfferAbort && !r.cancelling)) && (
+          <p className="pulse-sub">
+            {(() => {
+              const parts: React.ReactNode[] = [];
+              if (r.cancelError) {
+                parts.push(<span key="err">{r.cancelError}</span>);
+              }
+              if (!pulseLive) {
+                parts.push(<span key="idle">已 {feedbackAge} 秒无新输出</span>);
+              }
+              if (seconds > 25) {
+                parts.push(
+                  <button key="net" className="inline-link" onClick={onNetwork}>
+                    检查网络
+                  </button>,
+                );
+              }
+              if (canOfferAbort && !r.cancelling) {
+                parts.push(
+                  abortConfirm ? (
+                    <span key="abort-confirm">
+                      <button
+                        className="inline-link warn-link"
+                        onClick={() => {
+                          setAbortConfirm(false);
+                          onAbort();
+                        }}
+                      >
+                        确认中止
+                      </button>
+                      {" / "}
+                      <button
+                        className="inline-link"
+                        onClick={() => setAbortConfirm(false)}
+                      >
+                        继续等待
+                      </button>
+                    </span>
+                  ) : (
+                    <button
+                      key="abort"
+                      className="inline-link warn-link"
+                      onClick={() => setAbortConfirm(true)}
+                    >
+                      {r.cancelError ? "重试中止" : "中止更新"}
+                    </button>
+                  ),
+                );
+              }
+              return parts.map((node, i) => (
+                <React.Fragment key={i}>
+                  {i > 0 && " · "}
+                  {node}
+                </React.Fragment>
+              ));
+            })()}
+          </p>
+        )}
       </div>
     </div>
   );

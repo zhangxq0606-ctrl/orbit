@@ -57,7 +57,7 @@ test("collectTargets detects and syncs all version targets including package-loc
   writeFileSync(join(dir, "src-tauri/Cargo.lock"), '[[package]]\nname = "cli-library"\nversion = "0.1.1"\n');
   writeFileSync(
     join(dir, "src/SettingsPage.tsx"),
-    'const APP_VERSION = "0.1.1";\nconst ORBIT_CHANGELOG = {\n  version: "v0.1.1 · 2026.12",\n};\n',
+    'const APP_VERSION = "0.1.1";\nconst ORBIT_CHANGELOG = [{\n  version: "v0.1.1 · 2026.12",\n}, { version: "v0.1.0", lead: "首发" }];\n',
   );
 
   const targets = collectTargets(dir, "0.2.0");
@@ -78,5 +78,8 @@ test("collectTargets detects and syncs all version targets including package-loc
   assert.equal(lockJson.packages[""].version, "0.2.0");
   const settings = readFileSync(join(dir, "src/SettingsPage.tsx"), "utf8");
   assert.ok(settings.includes('const APP_VERSION = "0.2.0";'));
+  assert.ok(settings.endsWith('{ version: "v0.1.0", lead: "首发" }];\n'));
+  writeFileSync(join(dir, "src/SettingsPage.tsx"), settings.replace("v0.2.0", "broken"));
+  assert.throws(() => collectTargets(dir, "0.2.0"), /ORBIT_CHANGELOG\[0\]/);
   assert.ok(settings.includes('version: "v0.2.0 · 2026.12"'));
 });

@@ -176,6 +176,7 @@ async function run(mode) {
       ["auto", "自动检测"],
     ]) {
       await page.getByRole("button", { name: /^设置$/ }).click();
+      await page.getByRole("button", { name: "网络连接", exact: true }).press("Enter");
       await page.getByRole("radio", { name: label }).click();
       if (proxyMode === "manual") await page.getByLabel("本机端口").fill("1");
       await page.getByText("应用并重新检查").click();
