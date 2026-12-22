@@ -11,6 +11,24 @@ export type OrbitRelease = {
 
 export const ORBIT_CHANGELOG: readonly OrbitRelease[] = [
   {
+    version: "v0.2.1",
+    lead: "修复官方更新日志多字节字符崩溃并接入 Claude Code 官方 npm 渠道，同步升级云端原文先行与 30 分钟巡检。",
+    entries: [
+      {
+        kind: "fix",
+        text: "**修复日志解析崩溃** 修复官方更新日志含 `→` 等多字节字符时触发的后台异常退出，并将重试冷却缩短至 1 分钟。",
+      },
+      {
+        kind: "feat",
+        text: "**云端原文先行与 30 分钟巡检** 优先读取云端预清洗的官方 Markdown 原文，摘要同步提频至每 30 分钟错峰运行。",
+      },
+      {
+        kind: "fix",
+        text: "**Claude Code npm 渠道适配** 双端支持识别、更新与卸载 `@anthropic-ai/claude-code` 全局安装，Windows 未装时一键安装仍优先 WinGet。",
+      },
+    ],
+  },
+  {
     version: "v0.2.0",
     lead: "单核聚焦 AI CLI 全生命周期：支持受控一键安装与干净卸载、光学天体环绕设置页、原生最大化星轨开屏与五款官方源统一。",
     entries: [
