@@ -21,6 +21,23 @@ pub fn acquire(dir: &Path) -> Result<Lock> {
     Ok(Lock { _file: file })
 }
 
+#[cfg(windows)]
+fn windows_entry_candidates(raw_entry: &Path) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut push = |p: &Path| {
+        let s = p.to_string_lossy().replace('/', "\\");
+        let s = s.strip_prefix(r"\\?\").unwrap_or(&s).to_owned();
+        if !s.is_empty() && !out.iter().any(|existing: &String| existing.eq_ignore_ascii_case(&s)) {
+            out.push(s);
+        }
+    };
+    push(raw_entry);
+    if let Ok(real) = raw_entry.canonicalize() {
+        push(&real);
+    }
+    out
+}
+
 // Only a boolean leaves the process probe. Never log process arguments.
 #[cfg(windows)]
 pub fn in_use(tool: Tool, root: &Path) -> Result<bool> {
@@ -29,17 +46,15 @@ pub fn in_use(tool: Tool, root: &Path) -> Result<bool> {
     // For native executables: if a same-named process exists but its Path is null (e.g. elevated
     // admin terminal running this CLI), conservatively treat it as in-use rather than clobbering it.
     let script = if node_script {
-        r#"$ErrorActionPreference='Stop'; $m=Get-CimInstance Win32_Process -Filter "Name='node.exe'" | Where-Object { $_.CommandLine -and $_.CommandLine.Replace('/','\').IndexOf($env:LIBRARY_ENTRY,[StringComparison]::OrdinalIgnoreCase) -ge 0 }; if($m){exit 17};exit 0"#
+        r#"$ErrorActionPreference='Stop'; $entries=@($env:LIBRARY_ENTRIES -split "`n" | Where-Object { $_ }); $m=Get-CimInstance Win32_Process -Filter "Name='node.exe'" | Where-Object { $cl=$_.CommandLine; if (-not $cl) { $false } else { $cl=$cl.Replace('/','\'); @($entries | Where-Object { $cl.IndexOf($_,[StringComparison]::OrdinalIgnoreCase) -ge 0 }).Count -gt 0 } }; if($m){exit 17};exit 0"#
     } else {
-        r#"$ErrorActionPreference='Stop'; $procs=Get-Process -Name $env:LIBRARY_PROCESS -ErrorAction SilentlyContinue; $m=$procs | Where-Object { ($_.Path -and $_.Path.Equals($env:LIBRARY_ENTRY,[StringComparison]::OrdinalIgnoreCase)) -or (-not $_.Path) }; if($m){exit 17};exit 0"#
+        r#"$ErrorActionPreference='Stop'; $entries=@($env:LIBRARY_ENTRIES -split "`n" | Where-Object { $_ }); $procs=Get-Process -Name $env:LIBRARY_PROCESS -ErrorAction SilentlyContinue; $m=$procs | Where-Object { $p=$_.Path; if (-not $p) { $true } else { @($entries | Where-Object { $p.Equals($_,[StringComparison]::OrdinalIgnoreCase) }).Count -gt 0 } }; if($m){exit 17};exit 0"#
     };
     let raw_entry = match package {
         Some((pkg, bin)) => root.join("node_modules").join(pkg).join(bin),
         None => root.join(format!("{}.exe", tool.name())),
     };
-    let entry = raw_entry.canonicalize().unwrap_or(raw_entry);
-    let entry_str = entry.to_string_lossy().replace('/', "\\");
-    let entry_env = entry_str.strip_prefix(r"\\?\").unwrap_or(&entry_str);
+    let entries = windows_entry_candidates(&raw_entry).join("\n");
     let system = std::env::var_os("SystemRoot").ok_or("无法定位系统目录")?;
     let mut proc = quiet(&Path::new(&system).join("System32/WindowsPowerShell/v1.0/powershell.exe"));
     proc.args([
@@ -49,7 +64,7 @@ pub fn in_use(tool: Tool, root: &Path) -> Result<bool> {
         "-Command",
         script,
     ])
-    .env("LIBRARY_ENTRY", entry_env)
+    .env("LIBRARY_ENTRIES", entries)
     .env("LIBRARY_PROCESS", tool.name());
     let exit = crate::engine::probe(&mut proc, 8).map_err(|e| format!("无法检查进程占用：{e}"))?;
     match exit.status.code() {
@@ -253,6 +268,27 @@ mod tests {
 
     #[cfg(windows)]
     #[test]
+    fn windows_entry_candidates_dedupes_and_strips_verbatim_prefix() {
+        let stamp = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!("orbit-win-cand-{stamp}"));
+        fs::create_dir_all(&dir).unwrap();
+        let raw = dir.join("node_modules/@moonshot-ai/kimi-code/dist/main.mjs");
+        fs::create_dir_all(raw.parent().unwrap()).unwrap();
+        fs::write(&raw, "").unwrap();
+        let candidates = windows_entry_candidates(&raw);
+        assert!(!candidates.is_empty());
+        assert!(candidates.iter().all(|c| !c.starts_with(r"\\?\") && !c.contains('/')));
+        // Calling with a verbatim path produces the exact same normalized list.
+        let verbatim = Path::new(&format!(r"\\?\{}", candidates[0])).to_path_buf();
+        assert_eq!(windows_entry_candidates(&verbatim), candidates);
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[cfg(windows)]
+    #[test]
     fn detects_active_kimi_node_process() {
         let stamp = SystemTime::now()
             .duration_since(UNIX_EPOCH)
@@ -265,10 +301,57 @@ mod tests {
         let node = Path::new(&std::env::var_os("ProgramFiles").unwrap()).join("nodejs/node.exe");
         let mut child = quiet(&node).arg(&entry).spawn().unwrap();
         std::thread::sleep(std::time::Duration::from_millis(300));
+        let alive = child.try_wait().unwrap().is_none();
         let busy = in_use(Tool::Kimi, &dir);
         let _ = child.kill();
         let _ = child.wait();
         let _ = fs::remove_dir_all(dir);
-        assert!(busy.unwrap());
+        assert!(alive, "node fixture exited before occupancy probe");
+        assert!(
+            busy.unwrap(),
+            "expected active node process running Kimi entry to be detected"
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn detects_active_kimi_node_process_via_non_canonical_path() {
+        let stamp = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let base = std::env::temp_dir().join(format!("orbit-kimi-junc-{stamp}"));
+        let real_dir = base.join("real");
+        let link_dir = base.join("link");
+        let real_entry = real_dir.join("node_modules/@moonshot-ai/kimi-code/dist/main.mjs");
+        let link_entry = link_dir.join("node_modules/@moonshot-ai/kimi-code/dist/main.mjs");
+        fs::create_dir_all(real_entry.parent().unwrap()).unwrap();
+        fs::write(&real_entry, "setInterval(() => {}, 1000);\n").unwrap();
+        let status = quiet(Path::new("cmd.exe"))
+            .args(["/C", "mklink", "/J"])
+            .arg(&link_dir)
+            .arg(&real_dir)
+            .status()
+            .unwrap();
+        assert!(status.success(), "failed to create NTFS junction for test");
+        let candidates = windows_entry_candidates(&link_entry);
+        assert!(
+            candidates.len() >= 2,
+            "expected both raw and canonical paths, got {candidates:?}"
+        );
+        let node = Path::new(&std::env::var_os("ProgramFiles").unwrap()).join("nodejs/node.exe");
+        let mut child = quiet(&node).arg(&link_entry).spawn().unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        let alive = child.try_wait().unwrap().is_none();
+        let busy = in_use(Tool::Kimi, &link_dir);
+        let _ = child.kill();
+        let _ = child.wait();
+        let _ = fs::remove_dir(&link_dir);
+        let _ = fs::remove_dir_all(&base);
+        assert!(alive, "node fixture exited before occupancy probe");
+        assert!(
+            busy.unwrap(),
+            "expected active node process started via junction path to be detected"
+        );
     }
 }
