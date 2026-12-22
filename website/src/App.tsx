@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import { BlackHole } from "@orbit/BlackHole";
 import { Horizon } from "@orbit/Horizon";
 import { Logo, OrbitMark, SharedDefs } from "@orbit/Icons";
@@ -99,8 +99,34 @@ export function App() {
 
   const palette = CELESTIAL_PALETTES[world];
 
+  const guideScrollRaf = useRef<number>(0);
+
+  useEffect(() => {
+    return () => {
+      if (guideScrollRaf.current) cancelAnimationFrame(guideScrollRaf.current);
+    };
+  }, []);
+
   function jump(id: string) {
     scrollToSection(id);
+  }
+
+  function handleHeroDownload(
+    targetOs: OsKind,
+    e: React.MouseEvent<HTMLAnchorElement>,
+  ) {
+    // Preserve native new-tab/modifier behavior and never block the real download.
+    if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button !== 0) {
+      return;
+    }
+    setGuideOs(targetOs);
+    setGuideOpen(true);
+    if (guideScrollRaf.current) cancelAnimationFrame(guideScrollRaf.current);
+    // Let React commit the expanded OS guide before measuring #download bounds.
+    guideScrollRaf.current = requestAnimationFrame(() => {
+      guideScrollRaf.current = 0;
+      scrollToSection("download");
+    });
   }
 
   function triggerStage(kind: "update" | "settings" | "context" | "notes") {
@@ -186,6 +212,7 @@ export function App() {
               <a
                 className={"btn-crystal" + (os === "windows" ? " is-active-os" : "")}
                 href={DOWNLOADS.windows.url}
+                onClick={(e) => handleHeroDownload("windows", e)}
               >
                 <WindowsIcon />
                 <span>Windows</span>
@@ -194,6 +221,7 @@ export function App() {
               <a
                 className={"btn-crystal" + (os === "macos" ? " is-active-os" : "")}
                 href={DOWNLOADS.macos.url}
+                onClick={(e) => handleHeroDownload("macos", e)}
               >
                 <AppleIcon />
                 <span>macOS</span>
@@ -348,6 +376,19 @@ export function App() {
                   key={k}
                   href={item.url}
                   className={"dl-slab" + (os === k ? " is-active-os" : "")}
+                  onClick={(e) => {
+                    if (
+                      e.metaKey ||
+                      e.ctrlKey ||
+                      e.shiftKey ||
+                      e.altKey ||
+                      e.button !== 0
+                    ) {
+                      return;
+                    }
+                    setGuideOs(k);
+                    setGuideOpen(true);
+                  }}
                 >
                   <span className="dl-slab-ico" aria-hidden="true">
                     {k === "windows" ? <WindowsIcon /> : <AppleIcon />}

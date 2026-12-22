@@ -67,7 +67,10 @@ export function useAirScroll(sectionIds: readonly string[], reduced: boolean) {
       const startY = window.scrollY;
       const dist = clamped - startY;
       if (Math.abs(dist) < 2) return;
-      const duration = 960;
+      // Keep single-screen glide calm (~960ms) and gently stretch multi-screen jumps
+      // (e.g. hero -> download) up to ~1320ms so long trips feel buoyant, not rushed.
+      const pages = Math.abs(dist) / Math.max(1, window.innerHeight);
+      const duration = Math.round(Math.min(1320, 960 + Math.max(0, pages - 1) * 165));
       const startTime = performance.now();
 
       const step = (now: number) => {
