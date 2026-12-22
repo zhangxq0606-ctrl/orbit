@@ -335,13 +335,14 @@ export function App() {
       {/* 第四幕 · 落轨下载与系统放行指引 */}
       <section id="download" className="act-download">
         <div className="section-wrap download-inner">
-          <div className="dl-emblem">
-            <span className="dl-corona" aria-hidden="true" />
-            <OrbitMark />
-          </div>
+          <div className="dl-core">
+            <div className="dl-emblem">
+              <span className="dl-corona" aria-hidden="true" />
+              <OrbitMark />
+            </div>
 
-          <div className="sec-kicker">03 · 免费开源 · v{APP_VERSION}</div>
-          <h2 className="dl-title">让你的 AI CLI，始终在轨。</h2>
+            <div className="sec-kicker">03 · 免费开源 · v{APP_VERSION}</div>
+            <h2 className="dl-title">让你的 AI CLI，始终在轨。</h2>
 
           <div className="dl-grid">
             {(["windows", "macos"] as const).map((k) => {
@@ -433,6 +434,7 @@ export function App() {
               )}
             </div>
           )}
+          </div>
 
           <footer className="site-footer">
             <div className="footer-brand">

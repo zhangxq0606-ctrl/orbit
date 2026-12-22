@@ -1697,7 +1697,8 @@ summary:focus-visible {
 /* ==================== 第四幕 · 落轨下载 ==================== */
 .act-download {
   position: relative;
-  padding: clamp(88px, 12vh, 148px) 0 44px;
+  justify-content: flex-start;
+  padding: 92px 0 32px;
   background: radial-gradient(
     ellipse 70% 50% at 50% 18%,
     rgba(var(--tool-rgb), 0.1),
@@ -1705,10 +1706,19 @@ summary:focus-visible {
   );
 }
 .download-inner {
+  flex: 1;
   display: flex;
   flex-direction: column;
   align-items: center;
   text-align: center;
+}
+.dl-core {
+  width: 100%;
+  margin: auto 0;
+  padding: 20px 0 44px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
 }
 .dl-emblem {
   position: relative;
@@ -1968,8 +1978,8 @@ summary:focus-visible {
 
 /* 电影尾标 */
 .site-footer {
-  margin-top: clamp(72px, 10vh, 118px);
-  padding-top: 28px;
+  margin-top: 0;
+  padding-top: 26px;
   width: 100%;
   border-top: 1px solid rgba(255, 255, 255, 0.075);
   display: flex;
