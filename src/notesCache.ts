@@ -3,7 +3,7 @@ import type { Id } from "./library";
 export const noteKey = (tool: Id) => "notes:" + tool;
 export const summaryKey = (tool: Id) => "summaries:" + tool;
 export const summaryLifetime = 2 * 60 * 60 * 1000;
-export const retryDelay = 5 * 60 * 1000;
+export const retryDelay = 60 * 1000;
 
 let generation = 0;
 const listeners = new Set<() => void>();

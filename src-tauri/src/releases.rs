@@ -25,7 +25,7 @@ fn unescape_entities(raw: &str) -> String {
     while let Some(amp) = rest.find('&') {
         out.push_str(&rest[..amp]);
         rest = &rest[amp..];
-        if let Some(semi) = rest[..rest.len().min(12)].find(';') {
+        if let Some(semi) = rest.as_bytes().iter().take(12).position(|&b| b == b';') {
             let entity = &rest[1..semi];
             let decoded = match entity {
                 "lt" => Some('<'),
@@ -354,7 +354,13 @@ pub fn one(t: Tool, s: &str, net: &Network) -> Result<Note> {
     let ver = stable(s)?.to_string();
     let (repo, p) = repo(t)?;
 
-    // 1. Prefer github.com/<repo>/releases.atom (not subject to api.github.com 60 req/hr IP limit).
+    // 1. Prefer pre-cleaned Markdown JSON from the static summary host (no HTML scraping,
+    // hot-fixable from CI whenever upstream release formatting changes).
+    if let Ok(Some(note)) = crate::summaries::raw_note(t, &ver, net) {
+        return Ok(note);
+    }
+
+    // 2. Fallback to github.com/<repo>/releases.atom (not subject to api.github.com 60 req/hr IP limit).
     let atom_url = format!("https://github.com/{repo}/releases.atom");
     if let Ok(xml) = response_text(net, &atom_url, GITHUB_FEED_MAX_BYTES) {
         if let Some(note) = parse_github_atom(&xml, p, &ver) {
@@ -362,7 +368,7 @@ pub fn one(t: Tool, s: &str, net: &Network) -> Result<Note> {
         }
     }
 
-    // 2. Fallback to the release tag web page for older versions outside the latest 10 Atom entries.
+    // 3. Fallback to the release tag web page for older versions outside the latest 10 Atom entries.
     let tag = format!("{p}{ver}")
         .replace('@', "%40")
         .replace('/', "%2F");
@@ -428,6 +434,20 @@ mod tests {
         assert!(!md.contains("alert"));
         assert!(!md.contains("color:red"));
         assert!(!md.contains("title="));
+    }
+
+    #[test]
+    fn unescape_entities_handles_multibyte_chars_near_entity() {
+        // Exact sequence from OpenCode v2.6.7 Atom feed that previously panicked on byte index 12.
+        let sample = "&lt;code&gt;Export → JSON&lt;/code&gt; and &lt;code&gt;Export → Markdown&lt;/code&gt;";
+        let atom = format!(
+            r#"<feed><entry><id>tag:github.com,2008:Repository/975734319/v2.6.7</id><updated>2026-12-22T10:06:34Z</updated><content type="html">{sample}</content></entry></feed>"#
+        );
+        let parsed = parse_github_atom(&atom, "v", "2.6.7").unwrap();
+        assert!(parsed.body.contains("`Export → JSON`"));
+        assert!(parsed.body.contains("`Export → Markdown`"));
+        // Also cover trailing `&` with multi-byte text and no semicolon within 12 bytes.
+        assert_eq!(unescape_entities("&你好世界测试长文本"), "&你好世界测试长文本");
     }
 
     #[test]

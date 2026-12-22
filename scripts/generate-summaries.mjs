@@ -3,6 +3,8 @@ import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 
 export const MAX_BYTES = 64 * 1024;
+export const RAW_MAX_BYTES = 256 * 1024;
+const RAW_BODY_MAX_BYTES = 180 * 1024;
 export const ALLOWED_KINDS = new Set(["feat", "fix", "perf", "breaking", "change"]);
 export const REPOS = {
   codex: { repo: "openai/codex", prefix: "rust-v" },
@@ -60,6 +62,48 @@ export function pickLatestRelease(tool, releases) {
 
 function clip(text, max) {
   return typeof text === "string" ? [...text.trim()].slice(0, max).join("") : "";
+}
+
+function clipUtf8Bytes(text, maxBytes) {
+  const trimmed = typeof text === "string" ? text.trim() : "";
+  if (Buffer.byteLength(trimmed, "utf8") <= maxBytes) return trimmed;
+  let bytes = 0;
+  let out = "";
+  for (const ch of trimmed) {
+    const size = Buffer.byteLength(ch, "utf8");
+    if (bytes + size > maxBytes) break;
+    out += ch;
+    bytes += size;
+  }
+  return out.trimEnd();
+}
+
+export function buildRawNote(meta) {
+  const body = clipUtf8Bytes(meta.body, RAW_BODY_MAX_BYTES);
+  if (!body) throw new Error("Raw release notes body cannot be empty");
+  return {
+    schema: 1,
+    tool: meta.tool,
+    version: meta.version,
+    sourceUrl: meta.sourceUrl,
+    sourcePublishedAt: clip(meta.publishedAt || "", 32),
+    body,
+  };
+}
+
+export function validateRawNote(rawNote, expectedTool, expectedVersion) {
+  if (!rawNote || typeof rawNote !== "object") return false;
+  if (rawNote.schema !== 1) return false;
+  if (rawNote.tool !== expectedTool || rawNote.version !== expectedVersion) return false;
+  let expectedUrl;
+  try {
+    expectedUrl = buildReleaseUrl(expectedTool, expectedVersion);
+  } catch {
+    return false;
+  }
+  if (rawNote.sourceUrl !== expectedUrl) return false;
+  if (typeof rawNote.body !== "string" || !rawNote.body.trim()) return false;
+  return Buffer.byteLength(JSON.stringify(rawNote), "utf8") <= RAW_MAX_BYTES;
 }
 
 export function extractJsonObject(raw) {
@@ -304,6 +348,7 @@ export async function generateBatch(args, latest, summarize) {
   const failed = [];
   let completed = 0;
   let wrote = 0;
+  let rawWrote = 0;
   let cachedCount = 0;
   for (const tool of tools) {
     if (!Object.hasOwn(REPOS, tool)) throw new Error(`Unsupported tool: ${tool}`);
@@ -315,6 +360,34 @@ export async function generateBatch(args, latest, summarize) {
         continue;
       }
       if (!STABLE_RE.test(release.version)) throw new Error("Invalid release version");
+
+      // Publish clean Markdown release notes first so clients never need to scrape HTML
+      // during a summary delay or temporary model outage.
+      const rawDir = join(outRoot, "raw", tool);
+      const rawTarget = join(rawDir, `${release.version}.json`);
+      stage = "raw-cache";
+      let existingRaw;
+      if (!args.force && existsSync(rawTarget)) {
+        try {
+          existingRaw = JSON.parse(readFileSync(rawTarget, "utf8"));
+        } catch (error) {
+          if (!(error instanceof SyntaxError)) throw error;
+        }
+      }
+      if (!validateRawNote(existingRaw, tool, release.version)) {
+        if (args.dryRun) {
+          console.log(`[plan-raw] ${tool} ${release.version} -> ${rawTarget}${args.force ? " (force)" : ""}`);
+        } else {
+          stage = "raw-write";
+          const rawNote = buildRawNote({ ...release, tool });
+          if (!validateRawNote(rawNote, tool, release.version)) throw new Error("Invalid raw note");
+          mkdirSync(rawDir, { recursive: true });
+          replaceJson(rawTarget, JSON.stringify(rawNote, null, 2) + "\n");
+          console.log(`[wrote-raw] ${tool} ${release.version}`);
+          rawWrote++;
+        }
+      }
+
       const dir = join(outRoot, tool);
       const target = join(dir, `${release.version}.json`);
       stage = "cache";
@@ -352,11 +425,11 @@ export async function generateBatch(args, latest, summarize) {
     }
   }
   if (failed.length) {
-    const report = `Summary failures: ${failed.join(", ")}. Wrote: ${wrote}, Cached: ${cachedCount}, Completed: ${completed}.`;
-    if (wrote === 0) throw new Error(report);
+    const report = `Summary failures: ${failed.join(", ")}. Wrote: ${wrote}, RawWrote: ${rawWrote}, Cached: ${cachedCount}, Completed: ${completed}.`;
+    if (wrote === 0 && rawWrote === 0) throw new Error(report);
     console.warn(`::warning::${report}`);
   }
-  return { completed, wrote, cached: cachedCount, failed };
+  return { completed, wrote, rawWrote, cached: cachedCount, failed };
 }
 
 async function main() {

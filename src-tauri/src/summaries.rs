@@ -7,6 +7,7 @@ use serde::{Deserialize, Serialize};
 use std::{env, fs, io::Read, path::Path};
 
 const MAX_BYTES: usize = 64 * 1024;
+const RAW_MAX_BYTES: usize = 256 * 1024;
 const DEFAULT_SUMMARY_URL: &str = "https://orbit-data.captainxq.me";
 
 #[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
@@ -112,19 +113,54 @@ pub(crate) fn parse(raw: &[u8], tool: Tool, version: &str) -> Result<Summary> {
     validate_parsed(raw, tool, Some(version))
 }
 
-fn read_from_dir(
-    dir: &Path,
-    tool: Tool,
-    file_stem: &str,
-    expected_version: Option<&str>,
-) -> Result<Summary> {
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct RawNotePayload {
+    pub schema: u32,
+    pub tool: Tool,
+    pub version: String,
+    pub source_url: String,
+    #[serde(default)]
+    pub source_published_at: String,
+    pub body: String,
+}
+
+fn validate_raw_note(raw: &[u8], tool: Tool, expected_version: &str) -> Result<releases::Note> {
+    if raw.len() > RAW_MAX_BYTES {
+        return Err("原文体积超过限制".into());
+    }
+    let payload: RawNotePayload = serde_json::from_slice(raw).map_err(|_| "原文格式异常")?;
+    if payload.schema != 1 || payload.tool != tool {
+        return Err("原文与目标工具不匹配".into());
+    }
+    let parsed_ver = stable(&payload.version)?.to_string();
+    let want = stable(expected_version)?.to_string();
+    if parsed_ver != want {
+        return Err("原文与目标版本不匹配".into());
+    }
+    let expected_url = releases::page(tool, &parsed_ver)?;
+    if payload.source_url != expected_url {
+        return Err("原文来源与官方发布页不一致".into());
+    }
+    let body = payload.body.trim().to_owned();
+    if body.is_empty() {
+        return Err("原文内容为空".into());
+    }
+    Ok(releases::Note {
+        version: parsed_ver,
+        body,
+        date: clip(&payload.source_published_at, 32),
+    })
+}
+
+fn read_bytes_from_dir(dir: &Path, rel_path: &str, max_bytes: usize) -> Result<Vec<u8>> {
     if !dir.is_absolute() {
         return Err("摘要目录须为绝对路径".into());
     }
     let base = dir.canonicalize().map_err(|_| "摘要目录不可用")?;
-    let candidate = base.join(tool.name()).join(format!("{file_stem}.json"));
+    let candidate = base.join(rel_path);
     if !candidate.is_file() {
-        return Err("暂无对应中文摘要".into());
+        return Err("暂无对应静态文件".into());
     }
     let real = candidate.canonicalize().map_err(|_| "摘要路径不可用")?;
     if !real.starts_with(&base) {
@@ -133,58 +169,37 @@ fn read_from_dir(
     let mut buf = Vec::new();
     fs::File::open(real)
         .map_err(|_| "无法读取摘要文件")?
-        .take((MAX_BYTES + 1) as u64)
+        .take((max_bytes + 1) as u64)
         .read_to_end(&mut buf)
         .map_err(|_| "读取摘要失败")?;
-    validate_parsed(&buf, tool, expected_version)
+    Ok(buf)
 }
 
-fn read_from_url(
-    base: &str,
-    tool: Tool,
-    file_stem: &str,
-    expected_version: Option<&str>,
-    net: &Network,
-) -> Result<Summary> {
+fn read_bytes_from_url(base: &str, rel_path: &str, max_bytes: usize, net: &Network) -> Result<Vec<u8>> {
     let mut url = validate_base_url(base)?;
     if !url.path().ends_with('/') {
         let next = format!("{}/", url.path());
         url.set_path(&next);
     }
-    let target = url
-        .join(&format!("{}/{file_stem}.json", tool.name()))
-        .map_err(|_| "摘要地址拼接失败")?;
+    let target = url.join(rel_path).map_err(|_| "摘要地址拼接失败")?;
     let res = net
         .client()?
         .get(target)
         .send()
         .map_err(|_| "摘要源暂不可达")?;
     if !res.status().is_success() {
-        return Err("暂无对应中文摘要".into());
+        return Err("暂无对应静态文件".into());
     }
     let mut buf = Vec::new();
-    res.take((MAX_BYTES + 1) as u64)
+    res.take((max_bytes + 1) as u64)
         .read_to_end(&mut buf)
         .map_err(|_| "读取摘要响应失败")?;
-    validate_parsed(&buf, tool, expected_version)
+    Ok(buf)
 }
 
-fn fetch_stem(
-    tool: Tool,
-    file_stem: &str,
-    expected_version: Option<&str>,
-    net: &Network,
-) -> Result<Option<Summary>> {
+fn fetch_bytes(rel_path: &str, max_bytes: usize, net: &Network) -> Option<Vec<u8>> {
     if let Some(dir) = env::var_os("CLI_LIBRARY_SUMMARY_DIR").filter(|v| !v.is_empty()) {
-        return Ok(
-            match read_from_dir(Path::new(&dir), tool, file_stem, expected_version) {
-                Ok(s) => Some(s),
-                Err(e) => {
-                    eprintln!("摘要目录回退官方原文（{}）：{e}", tool.name());
-                    None
-                }
-            },
-        );
+        return read_bytes_from_dir(Path::new(&dir), rel_path, max_bytes).ok();
     }
     if let Some(base) = env::var("CLI_LIBRARY_SUMMARY_URL")
         .ok()
@@ -192,33 +207,31 @@ fn fetch_stem(
         .filter(|v| !v.is_empty())
     {
         if base.eq_ignore_ascii_case("off") || base.eq_ignore_ascii_case("none") {
-            return Ok(None);
+            return None;
         }
-        return Ok(
-            match read_from_url(&base, tool, file_stem, expected_version, net) {
-                Ok(s) => Some(s),
-                Err(e) => {
-                    eprintln!("摘要源回退官方原文（{}）：{e}", tool.name());
-                    None
-                }
-            },
-        );
+        return read_bytes_from_url(&base, rel_path, max_bytes, net).ok();
     }
-    Ok(
-        match read_from_url(DEFAULT_SUMMARY_URL, tool, file_stem, expected_version, net) {
-            Ok(s) => Some(s),
-            Err(e) => {
-                eprintln!("默认摘要源回退官方原文（{}）：{e}", tool.name());
-                None
-            }
-        },
-    )
+    read_bytes_from_url(DEFAULT_SUMMARY_URL, rel_path, max_bytes, net).ok()
 }
 
 pub fn one(tool: Tool, version: &str, net: &Network) -> Result<Option<Summary>> {
     let ver = stable(version)?.to_string();
     let _ = releases::page(tool, &ver)?;
-    fetch_stem(tool, &ver, Some(&ver), net)
+    let rel = format!("{}/{ver}.json", tool.name());
+    let Some(bytes) = fetch_bytes(&rel, MAX_BYTES, net) else {
+        return Ok(None);
+    };
+    Ok(validate_parsed(&bytes, tool, Some(&ver)).ok())
+}
+
+pub fn raw_note(tool: Tool, version: &str, net: &Network) -> Result<Option<releases::Note>> {
+    let ver = stable(version)?.to_string();
+    let _ = releases::page(tool, &ver)?;
+    let rel = format!("raw/{}/{ver}.json", tool.name());
+    let Some(bytes) = fetch_bytes(&rel, RAW_MAX_BYTES, net) else {
+        return Ok(None);
+    };
+    Ok(validate_raw_note(&bytes, tool, &ver).ok())
 }
 
 #[cfg(test)]
@@ -296,9 +309,31 @@ mod tests {
     #[test]
     fn reads_fixture_from_dir_and_blocks_traversal() {
         let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../tests/fixtures/summaries");
-        let parsed = read_from_dir(&dir, Tool::Opencode, "2.6.6", Some("2.6.6")).unwrap();
+        let raw = read_bytes_from_dir(&dir, "opencode/2.6.6.json", MAX_BYTES).unwrap();
+        let parsed = validate_parsed(&raw, Tool::Opencode, Some("2.6.6")).unwrap();
         assert_eq!(parsed.tool, Tool::Opencode);
-        assert!(read_from_dir(&dir, Tool::Opencode, "../2.6.6", Some("2.6.6")).is_err());
+        assert!(read_bytes_from_dir(&dir, "opencode/../2.6.6.json", MAX_BYTES).is_err());
+        assert!(read_bytes_from_dir(&dir, "raw/opencode/../2.6.6.json", RAW_MAX_BYTES).is_err());
+    }
+
+    #[test]
+    fn validates_raw_note_contract_and_rejects_bad_source_or_oversize() {
+        let ok = r####"{
+  "schema": 1,
+  "tool": "opencode",
+  "version": "2.6.7",
+  "sourceUrl": "https://github.com/anomalyco/opencode/releases/tag/v2.6.7",
+  "sourcePublishedAt": "2026-12-22T10:06:34Z",
+  "body": "### Highlights\n- `Export → JSON`"
+}"####;
+        let parsed = validate_raw_note(ok.as_bytes(), Tool::Opencode, "2.6.7").unwrap();
+        assert_eq!(parsed.version, "2.6.7");
+        assert!(parsed.body.contains("Export → JSON"));
+
+        let bad_url = ok.replace("https://github.com/anomalyco/opencode", "https://evil.example");
+        assert!(validate_raw_note(bad_url.as_bytes(), Tool::Opencode, "2.6.7").is_err());
+        assert!(validate_raw_note(ok.as_bytes(), Tool::Opencode, "2.6.6").is_err());
+        assert!(validate_raw_note(vec![b' '; RAW_MAX_BYTES + 1].as_slice(), Tool::Opencode, "2.6.7").is_err());
     }
 
     #[test]

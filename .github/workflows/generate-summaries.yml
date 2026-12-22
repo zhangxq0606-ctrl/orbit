@@ -9,7 +9,7 @@ on:
         type: boolean
         default: false
   schedule:
-    - cron: "17 */2 * * *"
+    - cron: "7,37 * * * *"
 
 permissions:
   contents: read
@@ -59,7 +59,11 @@ jobs:
       - name: Write Cloudflare Pages headers
         run: |
           cat > dist-summaries/_headers << 'EOF'
-          /*.json
+          /*/*.json
+            Content-Type: application/json; charset=utf-8
+            Cache-Control: public, max-age=300, s-maxage=86400
+            Access-Control-Allow-Origin: *
+          /raw/*/*.json
             Content-Type: application/json; charset=utf-8
             Cache-Control: public, max-age=300, s-maxage=86400
             Access-Control-Allow-Origin: *

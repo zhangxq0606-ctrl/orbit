@@ -3,12 +3,14 @@ import assert from "node:assert/strict";
 import { readFileSync, mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { resolve } from "node:path";
 import {
+  buildRawNote,
   buildReleaseUrl,
   generateBatch,
   extractJsonObject,
   normalizeDraft,
   parseArgs,
   pickLatestRelease,
+  validateRawNote,
   validateSummary,
 } from "./generate-summaries.mjs";
 
@@ -163,7 +165,23 @@ test("source and model failures preserve valid files, report error classes, and 
   assert.equal(cached("opencode"), "new");
   assert.equal(cached("agy"), "new");
 
-  // When existing tools hit cache (wrote === 0) and a newly released tool fails, batch must reject.
+  // When existing tools hit cache and a newly released tool fails the model step,
+  // raw Markdown is still published so clients have clean notes while the next run retries summary.
+  const partial = await generateBatch(
+    { out },
+    (tool) => (tool === "codex" ? source(tool, "1.2.4") : source(tool, "1.2.3")),
+    () => {
+      throw Error("HTTP 503 from https://example.com");
+    },
+  );
+  assert.equal(partial.rawWrote, 1);
+  assert.equal(partial.wrote, 0);
+  assert.deepEqual(partial.failed, ["codex (model: HTTP 503)"]);
+  const rawCodex = JSON.parse(readFileSync(resolve(out, "raw/codex/1.2.4.json"), "utf8"));
+  assert.equal(validateRawNote(rawCodex, "codex", "1.2.4"), true);
+  assert.equal(rawCodex.body, "test");
+
+  // Once raw is also cached and model still fails (wrote === 0 && rawWrote === 0), batch must reject.
   await assert.rejects(
     generateBatch(
       { out },
@@ -172,7 +190,21 @@ test("source and model failures preserve valid files, report error classes, and 
         throw Error("HTTP 503 from https://example.com");
       },
     ),
-    /Wrote: 0.*Cached: 4/,
+    /Wrote: 0, RawWrote: 0.*Cached: 4/,
   );
   assert.equal(cached("agy"), "new");
+});
+
+test("buildRawNote validates sourceUrl and clips oversized multi-byte markdown safely", () => {
+  const meta = {
+    tool: "opencode",
+    version: "2.6.7",
+    sourceUrl: buildReleaseUrl("opencode", "2.6.7"),
+    publishedAt: "2026-12-22T10:06:34Z",
+    body: "Export → JSON\n".repeat(20000),
+  };
+  const raw = buildRawNote(meta);
+  assert.equal(validateRawNote(raw, "opencode", "2.6.7"), true);
+  assert.equal(validateRawNote({ ...raw, sourceUrl: "https://evil.example" }, "opencode", "2.6.7"), false);
+  assert.ok(raw.body.endsWith("Export → JSON") || !raw.body.includes("\uFFFD"));
 });
