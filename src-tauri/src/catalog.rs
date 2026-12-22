@@ -77,7 +77,12 @@ pub const SPECS: &[ToolSpec] = &[
         manual_url: "https://code.claude.com/docs/en/setup",
         version_host: "downloads.claude.ai",
         npm: None,
-        alt_npm: None,
+        // Official npm package ships a native binary at bin/claude.exe (same layout as @opencode/cli).
+        alt_npm: Some(NpmSpec {
+            package: "@anthropic-ai/claude-code",
+            win_bin: "bin/claude.exe",
+            unix_bin: "bin/claude.exe",
+        }),
         github_release: Some(("anthropics/claude-code", "v")),
         native_update_args: &["update"],
         winget_id: Some("Anthropic.ClaudeCode"),
@@ -224,5 +229,9 @@ mod tests {
             assert!(!tool.name().is_empty());
             assert!(tool.manual().starts_with("https://"));
         }
+        assert_eq!(
+            Tool::Claude.any_npm(),
+            Some(("@anthropic-ai/claude-code", "bin/claude.exe"))
+        );
     }
 }

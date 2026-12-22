@@ -62,18 +62,22 @@ fn macos_install_spec(tool: Tool) -> Option<(&'static str, bool, &'static str)> 
 pub fn install_plan(tool: Tool) -> InstallPlan {
     #[cfg(windows)]
     {
-        if let Some((pkg, _)) = tool.any_npm() {
-            if let Ok(npm_root) = engine::windows_default_npm_prefix() {
-                if resolve_node_and_npm(&npm_root).is_ok() {
-                    return InstallPlan {
-                        supported: true,
-                        channel: "npm",
-                        pin_version: true,
-                        label: format!("npm · 用户级 ({pkg})"),
-                        target_dir: npm_root.to_string_lossy().into_owned(),
-                        reason: None,
-                    };
-                }
+        let npm_plan = |pkg: &str| {
+            let npm_root = engine::windows_default_npm_prefix().ok()?;
+            resolve_node_and_npm(&npm_root).ok()?;
+            Some(InstallPlan {
+                supported: true,
+                channel: "npm",
+                pin_version: true,
+                label: format!("npm · 用户级 ({pkg})"),
+                target_dir: npm_root.to_string_lossy().into_owned(),
+                reason: None,
+            })
+        };
+        // Primary npm tools (OpenCode, Kimi) install via npm directly.
+        if let Some((pkg, _)) = tool.package() {
+            if let Some(plan) = npm_plan(pkg) {
+                return plan;
             }
             return InstallPlan {
                 supported: false,
@@ -86,6 +90,8 @@ pub fn install_plan(tool: Tool) -> InstallPlan {
                 ),
             };
         }
+        // Prefer WinGet for tools that publish a native WinGet package (e.g. Claude Code)
+        // before falling back to an optional npm distribution.
         if let Some(winget_id) = tool.spec().winget_id {
             if engine::windows_winget_exe().is_ok() {
                 return InstallPlan {
@@ -97,13 +103,33 @@ pub fn install_plan(tool: Tool) -> InstallPlan {
                     reason: None,
                 };
             }
+            if let Some((pkg, _)) = tool.any_npm() {
+                if let Some(plan) = npm_plan(pkg) {
+                    return plan;
+                }
+            }
             return InstallPlan {
                 supported: false,
                 channel: "manual",
                 pin_version: false,
                 label: "官方指引".into(),
                 target_dir: String::new(),
-                reason: Some("未检测到本机 WinGet，请按官方指引安装".into()),
+                reason: Some("未检测到本机 WinGet 或 Node.js，请按官方指引安装".into()),
+            };
+        }
+        if let Some((pkg, _)) = tool.any_npm() {
+            if let Some(plan) = npm_plan(pkg) {
+                return plan;
+            }
+            return InstallPlan {
+                supported: false,
+                channel: "manual",
+                pin_version: false,
+                label: "官方指引".into(),
+                target_dir: String::new(),
+                reason: Some(
+                    "未检测到本机 Node.js 与 npm，请先安装 Node.js 或按官方指引安装".into(),
+                ),
             };
         }
         return InstallPlan {
@@ -604,5 +630,12 @@ mod tests {
         }
         let opencode = install_plan(Tool::Opencode);
         assert!(!opencode.label.is_empty());
+        #[cfg(windows)]
+        {
+            let claude = install_plan(Tool::Claude);
+            if engine::windows_winget_exe().is_ok() {
+                assert_eq!(claude.channel, "winget");
+            }
+        }
     }
 }

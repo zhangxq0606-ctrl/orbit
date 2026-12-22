@@ -1935,6 +1935,7 @@ mod tests {
         // Valid custom prefix layout (e.g. nvm-windows / fnm / custom npm_config_prefix)
         for (tool, pkg, bin) in [
             (Codex, "@openai/codex", "bin/codex.js"),
+            (Claude, "@anthropic-ai/claude-code", "bin/claude.exe"),
             (Opencode, "@opencode/cli", "bin/opencode.exe"),
             (Kimi, "@moonshot-ai/kimi-code", "dist/main.mjs"),
         ] {
@@ -1945,8 +1946,11 @@ mod tests {
             fs::write(pkg_dir.join("package.json"), "{}").unwrap();
             fs::write(&bin_path, "stub").unwrap();
             assert_eq!(windows_npm_prefix_for(&dir, tool), Some(dir.clone()));
-            assert_eq!(windows_npm_prefix_for(&dir, Claude), None);
-            assert_eq!(windows_npm_prefix_for(&dir, Agy), None);
+            for other in [Codex, Claude, Agy, Opencode, Kimi] {
+                if other != tool {
+                    assert_eq!(windows_npm_prefix_for(&dir, other), None);
+                }
+            }
         }
 
         // Fake shim directory without package.json / bin must be rejected so conflicts stay caught.
