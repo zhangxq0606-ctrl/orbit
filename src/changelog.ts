@@ -11,6 +11,28 @@ export type OrbitRelease = {
 
 export const ORBIT_CHANGELOG: readonly OrbitRelease[] = [
   {
+    version: "v0.3.0",
+    lead: "上线免签名 SHA-256 应用内更新与零层新版入口，明示卸载入口并优化行星合成层占用。",
+    entries: [
+      {
+        kind: "feat",
+        text: "**应用内更新与 SHA-256 校验** 支持在应用内下载当前平台安装包并核对 `SHA256SUMS.txt`、随时取消与本地复用；Windows 拉起安装向导并退出，macOS 唤起 DMG 并附一键放行命令。",
+      },
+      {
+        kind: "feat",
+        text: "**零层新版提醒入口** 发现新版时在顶栏 `Orbit` 旁直接显示 `新版 vX.Y.Z ↑`，设置页星盘中心同步显示 `v当前 → 最新`，点击直达更新弹窗。",
+      },
+      {
+        kind: "feat",
+        text: "**云端摘要质量升级** 启用 JSON 结构化输出并优先拉取 `/releases/latest`，提示词收紧去复读、去夸张词与开发者去噪。",
+      },
+      {
+        kind: "perf",
+        text: "**行星合成层精简与文案优化** 行星地平线改为单层贴图并移除全屏 `mask-composite` 遮罩（黑洞保持满帧满清），可卸载渠道底部明确标注「路径、历史与卸载」。",
+      },
+    ],
+  },
+  {
     version: "v0.2.1",
     lead: "修复官方更新日志多字节字符崩溃并接入 Claude Code 官方 npm 渠道，同步升级云端原文先行与 30 分钟巡检。",
     entries: [
