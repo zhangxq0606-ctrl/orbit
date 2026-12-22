@@ -266,15 +266,36 @@ export function App() {
       <section id="principles" className="act-trust">
         <div className="section-wrap trust-grid">
           <div className="trust-left">
-            <div className="sec-kicker">02 · 工程底线</div>
-            <h2>
-              克制，
-              <br />
-              是工具的最高礼貌。
-            </h2>
-            <p className="trust-note">
-              面对开发者的终端与配置，不添乱比堆功能更难。
-            </p>
+            <div className="trust-thesis">
+              <div className="sec-kicker">02 · 工程底线</div>
+              <h2>
+                克制，
+                <br />
+                是工具的最高礼貌。
+              </h2>
+              <p className="trust-note">
+                面对开发者的终端与配置，不添乱比堆功能更难。
+              </p>
+            </div>
+
+            <div className="trust-readout" aria-live="polite">
+              {TRUST_RULES.map((rule, idx) => {
+                const isOpen = openRule === idx;
+                return (
+                  <div
+                    key={rule.num}
+                    className={"trust-readout-pane" + (isOpen ? " is-active" : "")}
+                    aria-hidden={!isOpen}
+                  >
+                    <div className="trust-readout-tag">
+                      <span>{rule.num}</span>
+                      <span>{rule.title}</span>
+                    </div>
+                    <p className="trust-readout-text">{rule.detail}</p>
+                  </div>
+                );
+              })}
+            </div>
           </div>
 
           <div className="trust-list">
@@ -290,6 +311,7 @@ export function App() {
                     type="button"
                     className="trust-trigger"
                     aria-expanded={isOpen}
+                    onFocus={() => setOpenRule(idx)}
                     onClick={() => setOpenRule(idx)}
                   >
                     <span className="trust-num">{rule.num}</span>
@@ -299,7 +321,9 @@ export function App() {
                     </div>
                   </button>
                   <div className="trust-detail-wrap">
-                    <p className="trust-detail">{rule.detail}</p>
+                    <div className="trust-detail-inner">
+                      <p className="trust-detail">{rule.detail}</p>
+                    </div>
                   </div>
                 </div>
               );
