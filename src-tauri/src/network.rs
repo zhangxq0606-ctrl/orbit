@@ -224,6 +224,35 @@ impl Network {
         cached_client(&self.mode, self.bypass.as_deref())
     }
 
+    pub fn download_client(&self, timeout_secs: u64) -> Result<reqwest::blocking::Client> {
+        let policy = reqwest::redirect::Policy::custom(|attempt| {
+            if attempt.previous().len() >= 5 {
+                return attempt.error("下载跳转次数过多");
+            }
+            let url = attempt.url();
+            let loopback_http = url.scheme() == "http" && url.host_str() == Some("127.0.0.1");
+            if url.scheme() != "https" && !loopback_http {
+                return attempt.error("已拦截非 HTTPS 下载跳转");
+            }
+            attempt.follow()
+        });
+        let mut b = reqwest::blocking::Client::builder()
+            .user_agent("Orbit/0.2")
+            .timeout(Duration::from_secs(timeout_secs))
+            .connect_timeout(Duration::from_secs(10))
+            .redirect(policy);
+        if self.mode == "direct" {
+            b = b.no_proxy();
+        } else if !self.mode.is_empty() {
+            b = b.proxy(
+                reqwest::Proxy::all(&self.mode)
+                    .map_err(|_| "无法使用代理")?
+                    .no_proxy(self.bypass.as_deref().and_then(reqwest::NoProxy::from_string)),
+            );
+        }
+        b.build().map_err(|_| "下载客户端初始化失败".into())
+    }
+
     pub fn meter_upstream(&self) -> Option<(Option<(String, u16)>, Option<String>)> {
         if self.mode == "direct" {
             return Some((None, None));

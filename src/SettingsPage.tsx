@@ -320,6 +320,7 @@ export function SettingsPage({
   busy,
   stationary,
   appUpdate,
+  onOpenUpdate,
   onApplyProxy,
   onClose,
 }: {
@@ -327,6 +328,7 @@ export function SettingsPage({
   busy: boolean;
   stationary: boolean;
   appUpdate?: AppUpdate | null;
+  onOpenUpdate?: () => void;
   onApplyProxy: (value: string) => void;
   onClose: () => void;
 }) {
@@ -605,15 +607,17 @@ export function SettingsPage({
             <button
               type="button"
               className="orbit-core"
-              aria-label="关于 Orbit"
+              aria-label={appUpdate ? `发现 Orbit 新版本 v${appUpdate.latest}` : "关于 Orbit"}
               disabled={dirty || testing}
-              onClick={() => navigate("about")}
+              onClick={() => (appUpdate && onOpenUpdate ? onOpenUpdate() : navigate("about"))}
             >
               <span className="core-corona" aria-hidden="true" />
               <OrbitMark />
               <strong>Orbit</strong>
-              <small className={appUpdate ? "has-update" : ""}>v{APP_VERSION}</small>
-              <span className="core-cue">关于 Orbit ›</span>
+              <small className={appUpdate ? "has-update" : ""}>
+                {appUpdate ? `v${APP_VERSION} → ${appUpdate.latest}` : `v${APP_VERSION}`}
+              </small>
+              <span className="core-cue">{appUpdate ? "立即更新 ›" : "关于 Orbit ›"}</span>
             </button>
 
             {/* 独立多轨环绕卫星 */}
@@ -814,9 +818,13 @@ export function SettingsPage({
                       <button
                         type="button"
                         className="op-quiet-btn"
-                        onClick={() => openProjectLink("releases")}
+                        onClick={() =>
+                          appUpdate && onOpenUpdate
+                            ? onOpenUpdate()
+                            : openProjectLink("releases")
+                        }
                       >
-                        {appUpdate ? `新版 v${appUpdate.latest} ↗` : "发布页 ↗"}
+                        {appUpdate ? `更新至 v${appUpdate.latest}` : "发布页 ↗"}
                       </button>
                       <button
                         type="button"
@@ -871,8 +879,14 @@ export function SettingsPage({
             <div className="about-version">
               <code>v{APP_VERSION}</code>
               {appUpdate ? (
-                <button type="button" className="about-status has-update" onClick={() => openProjectLink("releases")}>
-                  发现新版 v{appUpdate.latest} ↗
+                <button
+                  type="button"
+                  className="about-status has-update"
+                  onClick={() =>
+                    onOpenUpdate ? onOpenUpdate() : openProjectLink("releases")
+                  }
+                >
+                  更新至 v{appUpdate.latest}
                 </button>
               ) : (
                 <span className="about-status">已是最新</span>

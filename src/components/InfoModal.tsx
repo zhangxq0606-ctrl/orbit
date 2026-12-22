@@ -55,6 +55,7 @@ export function InfoModal({
       local.channel &&
       local.channel !== "native",
   );
+  const modalTitle = canUninstall ? "路径、历史与卸载" : "安装位置与历史";
 
   return (
     <div
@@ -68,9 +69,9 @@ export function InfoModal({
         className="modal-panel info-modal"
         role="dialog"
         aria-modal="true"
-        aria-label="安装位置与历史"
+        aria-label={modalTitle}
       >
-        <h2>{catalog[id][0]} · 安装位置与历史</h2>
+        <h2>{catalog[id][0]} · {modalTitle}</h2>
         {local && (
           <>
             <p className="info-label">安装路径（{installChannel(id, local)}）</p>

@@ -12,6 +12,7 @@ import { ContextPanel } from "./ContextPanel";
 import { DiagDrawer } from "./components/DiagDrawer";
 import { ErrorBoundary } from "./components/ErrorBoundary";
 import { InfoModal } from "./components/InfoModal";
+import { AppUpdateModal } from "./components/AppUpdateModal";
 import { PulseBox } from "./components/PulseBox";
 import { Horizon, useSpaceMotion } from "./Horizon";
 import {
@@ -416,7 +417,11 @@ const Page = React.memo(function Page({
             <button className="footnote-trigger" onClick={openInfo}>
               <span>{local ? installChannel(id, local) : "本机记录"}</span>
               <span className="sep">·</span>
-              <span>安装位置与历史</span>
+              <span>
+                {local && !local.conflict && local.channel && local.channel !== "native"
+                  ? "路径、历史与卸载"
+                  : "安装位置与历史"}
+              </span>
             </button>
           </div>
         )}
@@ -438,6 +443,7 @@ function App() {
   const [infoTool, setInfoTool] = useState<Id | null>(null);
   const [cacheGen, setCacheGen] = useState(0);
   const [appUpdate, setAppUpdate] = useState<AppUpdate | null>(null);
+  const [appUpdateOpen, setAppUpdateOpen] = useState(false);
   const [launchPhase, setLaunchPhase] = useState<"hold" | "reveal" | "done">(
     () =>
       typeof window !== "undefined" &&
@@ -727,6 +733,16 @@ function App() {
             <OrbitMark />
             <span>Orbit</span>
           </div>
+          {appUpdate && (
+            <button
+              type="button"
+              className="hdr-update-pill"
+              title={`Orbit 发现新版本 v${appUpdate.latest}，点击下载更新`}
+              onClick={() => setAppUpdateOpen(true)}
+            >
+              新版 v{appUpdate.latest} ↑
+            </button>
+          )}
         </div>
 
         <div className="hdr-right">
@@ -965,6 +981,7 @@ function App() {
               currentProxy={library.proxy()}
               busy={busy}
               appUpdate={appUpdate}
+              onOpenUpdate={() => setAppUpdateOpen(true)}
               onApplyProxy={(val) => {
                 setCacheGen(0);
                 library.setProxy(val);
@@ -981,6 +998,14 @@ function App() {
           busy={busy}
           onUninstall={() => void library.uninstall(infoTool)}
           close={() => setInfoTool(null)}
+        />
+      )}
+      {appUpdateOpen && appUpdate && (
+        <AppUpdateModal
+          update={appUpdate}
+          proxy={library.proxy()}
+          busy={busy}
+          close={() => setAppUpdateOpen(false)}
         />
       )}
     </main>

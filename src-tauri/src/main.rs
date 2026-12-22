@@ -1,4 +1,5 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+mod app_updater;
 mod catalog;
 mod config_store;
 mod context;
@@ -27,6 +28,15 @@ use tauri::{ipc::Channel, AppHandle, Manager};
 static BUSY: AtomicBool = AtomicBool::new(false);
 static QUEUE_BUSY: AtomicBool = AtomicBool::new(false);
 static SHOWN: AtomicBool = AtomicBool::new(false);
+static APP_UPDATE_CANCEL: AtomicBool = AtomicBool::new(false);
+static APP_UPDATE_BUSY: AtomicBool = AtomicBool::new(false);
+
+struct AppUpdateGuard;
+impl Drop for AppUpdateGuard {
+    fn drop(&mut self) {
+        APP_UPDATE_BUSY.store(false, Ordering::SeqCst);
+    }
+}
 
 struct Guard;
 impl Drop for Guard {
@@ -264,6 +274,65 @@ async fn check_app_update(proxy: String) -> Result<Option<lifecycle::AppUpdate>>
 }
 
 #[tauri::command]
+async fn download_app_update(
+    app: AppHandle,
+    version: String,
+    proxy: String,
+    progress: Channel<String>,
+) -> Result<app_updater::DownloadedUpdate> {
+    APP_UPDATE_BUSY
+        .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+        .map_err(|_| "已有应用更新正在下载")?;
+    APP_UPDATE_CANCEL.store(false, Ordering::SeqCst);
+    let guard = AppUpdateGuard;
+    worker(move || {
+        let _hold = guard;
+        let dir = cache_root(&app)?;
+        let net = Network::new(&proxy)?;
+        app_updater::download_verified(&dir, &version, &net, &APP_UPDATE_CANCEL, |s| {
+            let _ = progress.send(s.to_string());
+        })
+    })
+    .await
+}
+
+#[tauri::command]
+fn cancel_app_update() {
+    APP_UPDATE_CANCEL.store(true, Ordering::SeqCst);
+}
+
+#[tauri::command]
+fn install_app_update(app: AppHandle, file_name: String) -> Result<()> {
+    let dir = cache_root(&app)?;
+    let path = app_updater::resolve_install_path(
+        &dir,
+        &file_name,
+        std::env::consts::OS,
+        std::env::consts::ARCH,
+    )?;
+    #[cfg(target_os = "windows")]
+    if BUSY.load(Ordering::SeqCst) || QUEUE_BUSY.load(Ordering::SeqCst) {
+        return Err("当前有 CLI 正在更新，请等待完成后再安装新版 Orbit".into());
+    }
+    let should_exit = app_updater::launch_installer(&path)?;
+    if should_exit {
+        app.exit(0);
+    }
+    Ok(())
+}
+
+#[tauri::command]
+fn open_app_update_asset(version: String) -> Result<()> {
+    let ver = engine::stable(&version)?;
+    let suffix = app_updater::platform_asset_suffix(std::env::consts::OS, std::env::consts::ARCH)
+        .ok_or("当前系统暂不支持直接下载，请前往发布页")?;
+    let url = format!(
+        "https://github.com/zhangxq0606-ctrl/orbit/releases/download/v{ver}/Orbit_{ver}{suffix}"
+    );
+    open_url(&url)
+}
+
+#[tauri::command]
 async fn diagnose(proxy: String) -> Result<String> {
     worker(move || {
         let net = Network::new(&proxy)?;
@@ -480,6 +549,10 @@ fn main() {
             install_tool,
             uninstall_tool,
             check_app_update,
+            download_app_update,
+            cancel_app_update,
+            install_app_update,
+            open_app_update_asset,
             set_queue_busy,
             diagnose,
             release_page,
