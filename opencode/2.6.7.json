@@ -1,0 +1,32 @@
+{
+  "schema": 1,
+  "tool": "opencode",
+  "version": "2.6.7",
+  "sourceUrl": "https://github.com/anomalyco/opencode/releases/tag/v2.6.7",
+  "sourcePublishedAt": "2026-12-22T10:06:34Z",
+  "tldr": "核心在模型目录与登录方式扩展，并下线三项实验功能。",
+  "changes": [
+    {
+      "kind": "breaking",
+      "text": "**实验功能下线** 移除 `env_secrets`（连同 `/secret`、`Settings → Secrets` 及升级后已存值）、`idle_compaction` 和 `wait`。"
+    },
+    {
+      "kind": "feat",
+      "text": "**持久模式** 支持 `disabled` effort 的 Responses API 模型可选 `Persistent`，effort 列表按 API 提供，子代理不继承。"
+    },
+    {
+      "kind": "feat",
+      "text": "**多云决策** `decision()` 与 `decisions` 支持 Azure OpenAI 和 Google Vertex AI，复用现有认证配置。"
+    },
+    {
+      "kind": "change",
+      "text": "**输出上限** Code Mode 的 `tools.shell` 输出上限提高到 1 MiB，并取消行数限制。"
+    },
+    {
+      "kind": "fix",
+      "text": "**运行修复** `opencode run` 遇排队提示未被唤醒时，经 2 秒宽限后不再挂起。"
+    }
+  ],
+  "riskNote": "",
+  "generatedAt": "2026-12-22T11:06:52.420Z"
+}

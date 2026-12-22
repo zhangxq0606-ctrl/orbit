@@ -1,0 +1,36 @@
+{
+  "schema": 1,
+  "tool": "agy",
+  "version": "1.6.2",
+  "sourceUrl": "https://github.com/google-antigravity/antigravity-cli/releases/tag/1.6.2",
+  "sourcePublishedAt": "2026-12-22T07:01:46Z",
+  "tldr": "权限规则改为 ask 优先，远程会话支持回退重来",
+  "changes": [
+    {
+      "kind": "breaking",
+      "text": "**权限优先级** 已保存的 `allow` 不再覆盖同目标的 `ask`，`ask` 始终优先（除当前会话已批准）；`strict` 模式对浏览器下载也弹窗询问"
+    },
+    {
+      "kind": "feat",
+      "text": "**远程回退** `--remote-agent` 会话支持 `/rewind`、`/undo` 与双击 `Esc` 回到更早消息，回退失败时恢复原草稿"
+    },
+    {
+      "kind": "feat",
+      "text": "**插件审查** `/plugin` 安装或启用前新增审查步骤，展示插件 hooks 及其执行的命令，待审插件保持关闭并显示 `needs review` 标记"
+    },
+    {
+      "kind": "perf",
+      "text": "**并行工具调用** 同一轮中最多 16 个并行安全的工具调用改为同时执行，不再逐个串行"
+    },
+    {
+      "kind": "fix",
+      "text": "**规则丢失** 修改任意设置时不再静默删除 `settings.json` 中部分有效的 `allow`/`deny` 规则（如多行命令规则）"
+    },
+    {
+      "kind": "change",
+      "text": "**默认模型** 使用 Gemini API key 时的默认模型改为当前推荐的 Gemini 模型"
+    }
+  ],
+  "riskNote": "",
+  "generatedAt": "2026-12-22T11:07:00.912Z"
+}
