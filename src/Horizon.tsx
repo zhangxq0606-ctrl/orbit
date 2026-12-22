@@ -27,7 +27,15 @@ export function useSpaceMotion() {
   return { still, paused, hidden };
 }
 
-export function Horizon({ active, still }: { active: Id; still: boolean }) {
+export function Horizon({
+  active,
+  still,
+}: {
+  active: Id;
+  still: boolean;
+  paused?: boolean;
+  docHidden?: boolean;
+}) {
   // Keep only the departing and arriving worlds, even during rapid switches.
   const [world, setWorld] = useState(active);
   const [departing, setDeparting] = useState<Id | null>(null);
@@ -53,11 +61,7 @@ export function Horizon({ active, still }: { active: Id; still: boolean }) {
               onAnimationEnd={(event) => {
                 if (event.animationName === "planet-arrive") setDeparting(null);
               }}
-            >
-              <i />
-              <i />
-              <i />
-            </div>
+            />
           ),
       )}
     </div>

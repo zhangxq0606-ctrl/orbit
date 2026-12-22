@@ -801,11 +801,7 @@ input:focus-visible {
 }
 .spread::before {
   z-index: 6;
-  padding: 1px;
-  background: linear-gradient(124deg, #ffffff29, transparent 12% 64%,
-    rgba(var(--tool-rgb), .32) 82%, transparent 96%);
-  mask: linear-gradient(black 0 0) content-box, linear-gradient(black 0 0);
-  mask-composite: exclude;
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.085);
 }
 .spread::after {
   z-index: 2;
@@ -823,9 +819,6 @@ input:focus-visible {
   aspect-ratio: 1600 / 840;
   pointer-events: none;
   mix-blend-mode: screen;
-  --limb-fade: linear-gradient(105deg, transparent 14%, #0003 38%, black 83%);
-  mask-image: linear-gradient(transparent, black 19%), var(--limb-fade);
-  mask-composite: intersect;
   opacity: .74;
 }
 .planet[data-world="codex"] { --surface: url("./space/codex.webp"); }
@@ -834,16 +827,9 @@ input:focus-visible {
 .planet[data-world="opencode"] { --surface: url("./space/opencode.webp"); }
 .planet[data-world="kimi"] { --surface: url("./space/kimi.webp"); }
 
-/* The texture spans 42 degrees with a 4-degree feather on either end.
-   Three adjoining sectors cover the viewport throughout one 38-degree turn. */
+/* Single compositor layer per planet (replaces 3 overlapping 200% plus-lighter layers
+   and dual mask-composite buffers). Keep crisp arc coverage via gentle single-sector framing. */
 .planet {
-  position: absolute;
-  inset: 0;
-  background: black;
-  isolation: isolate;
-  transform-origin: 115% 332.143%;
-}
-.planet i {
   position: absolute;
   left: -6.25%;
   top: 0;
@@ -851,29 +837,18 @@ input:focus-visible {
   height: 178.57143%;
   transform-origin: 92.38095% 186%;
   background: var(--surface) center / 100% 100% no-repeat;
-  mix-blend-mode: plus-lighter;
-  animation: polar-turn 240s linear infinite;
-}
-.planet i:nth-child(2) { --start: -38deg; }
-.planet i:nth-child(3) { --start: -76deg; }
-@keyframes polar-turn {
-  from { transform: rotate(var(--start, 0deg)); }
-  to { transform: rotate(calc(var(--start, 0deg) + 38deg)); }
+  mask-image: linear-gradient(transparent 4%, black 22%);
 }
 .planet.arriving { animation: planet-arrive 720ms cubic-bezier(.2,.65,.2,1); }
 .planet.departing { animation: planet-leave 720ms ease-in forwards; }
 @keyframes planet-arrive {
-  from { opacity: 0; transform: translateY(28%) rotate(-5deg); }
+  from { opacity: 0; transform: translateY(22%) rotate(-4deg); }
   to { opacity: 1; transform: none; }
 }
 @keyframes planet-leave {
-  to { opacity: 0; transform: translateY(32%) rotate(5deg); }
+  to { opacity: 0; transform: translateY(26%) rotate(4deg); }
 }
-.space-paused .planet, .space-paused .planet i { animation-play-state: paused; }
-.is-reduced-motion .planet i {
-  animation: none;
-  transform: rotate(var(--start, 0deg));
-}
+.space-paused .planet { animation-play-state: paused; }
 /* Only the visible article can dim the planet. Preserve the bright outer limb. */
 .sheets-host:has(.sheet-article:not(.is-hidden) details[open]) .horizon {
   --limb-fade: linear-gradient(100deg, transparent 24%, #0002 62%, #000b 94%);
@@ -2464,8 +2439,7 @@ input:focus-visible {
   position: absolute;
   inset: 0;
   background: url("./space/grain.webp");
-  opacity: 0.14;
-  mix-blend-mode: soft-light;
+  opacity: 0.032;
 }
 .settings-inner {
   height: 100%;

@@ -948,7 +948,14 @@ function App() {
         </aside>
 
         <div className="sheets-host" ref={sheetsHostRef}>
-          {!settingsOpen && <Horizon active={active} still={still} />}
+          {!settingsOpen && (
+            <Horizon
+              active={active}
+              still={still}
+              paused={spacePaused}
+              docHidden={docHidden}
+            />
+          )}
           <BlackHole
             active={active}
             scene={updateScene(activeRow)}
