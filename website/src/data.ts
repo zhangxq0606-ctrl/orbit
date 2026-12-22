@@ -12,18 +12,16 @@ export const TAG_DOWNLOAD_BASE = `${REPO_URL}/releases/download/v${APP_VERSION}`
 
 export const DOWNLOADS = {
   windows: {
-    label: "Windows x64",
     short: "Windows",
-    file: `Orbit_${APP_VERSION}_x64-setup.exe`,
+    arch: "x64",
     url: `${TAG_DOWNLOAD_BASE}/Orbit_${APP_VERSION}_x64-setup.exe`,
-    note: "Windows 10 / 11 · 用户级安装，免管理员权限",
+    note: "Win 10 / 11 · 免管理员权限",
   },
   macos: {
-    label: "macOS Apple Silicon",
     short: "macOS",
-    file: `Orbit_${APP_VERSION}_aarch64.dmg`,
+    arch: "Apple Silicon",
     url: `${TAG_DOWNLOAD_BASE}/Orbit_${APP_VERSION}_aarch64.dmg`,
-    note: "macOS 11+ (M 系列芯片) · 拖入应用程序即可",
+    note: "macOS 11+ · 拖入应用程序",
   },
 } as const;
 

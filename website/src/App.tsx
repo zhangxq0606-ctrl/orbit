@@ -340,29 +340,30 @@ export function App() {
             <OrbitMark />
           </div>
 
-          <div className="sec-kicker">03 · 免费开源下载</div>
+          <div className="sec-kicker">03 · 免费开源 · v{APP_VERSION}</div>
           <h2 className="dl-title">让你的 AI CLI，始终在轨。</h2>
 
           <div className="dl-grid">
-            {(os === "windows"
-              ? (["windows", "macos"] as const)
-              : (["macos", "windows"] as const)
-            ).map((k, idx) => {
+            {(["windows", "macos"] as const).map((k) => {
               const item = DOWNLOADS[k];
               return (
                 <a
                   key={k}
                   href={item.url}
-                  className={"dl-slab" + (idx === 0 ? " is-primary" : "")}
+                  className={"dl-slab" + (os === k ? " is-active-os" : "")}
                 >
-                  <div className="dl-slab-top">
-                    <strong>{item.label}</strong>
-                    <code>v{APP_VERSION}</code>
-                  </div>
-                  <span className="dl-slab-note">{item.note}</span>
-                  <span className="dl-slab-file">
-                    <span>{item.file}</span>
-                    <span>下载 ↓</span>
+                  <span className="dl-slab-ico" aria-hidden="true">
+                    {k === "windows" ? <WindowsIcon /> : <AppleIcon />}
+                  </span>
+                  <span className="dl-slab-info">
+                    <strong>
+                      {item.short}
+                      <small>{item.arch}</small>
+                    </strong>
+                    <span className="dl-slab-note">{item.note}</span>
+                  </span>
+                  <span className="dl-slab-cta" aria-hidden="true">
+                    ↓
                   </span>
                 </a>
               );
@@ -380,7 +381,7 @@ export function App() {
               aria-expanded={guideOpen}
               onClick={() => setGuideOpen((v) => !v)}
             >
-              {guideOpen ? "收起首次运行说明" : "未签名内测版首次运行说明"}
+              {guideOpen ? "收起首次放行说明" : "首次打开放行说明"}
             </button>
           </div>
 
