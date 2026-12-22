@@ -212,6 +212,7 @@ export function App() {
               <a
                 className={"btn-crystal" + (os === "windows" ? " is-active-os" : "")}
                 href={DOWNLOADS.windows.url}
+                data-ev="dl_hero_win"
                 onClick={(e) => handleHeroDownload("windows", e)}
               >
                 <WindowsIcon />
@@ -221,6 +222,7 @@ export function App() {
               <a
                 className={"btn-crystal" + (os === "macos" ? " is-active-os" : "")}
                 href={DOWNLOADS.macos.url}
+                data-ev="dl_hero_mac"
                 onClick={(e) => handleHeroDownload("macos", e)}
               >
                 <AppleIcon />
@@ -375,6 +377,7 @@ export function App() {
                 <a
                   key={k}
                   href={item.url}
+                  data-ev={k === "windows" ? "dl_footer_win" : "dl_footer_mac"}
                   className={"dl-slab" + (os === k ? " is-active-os" : "")}
                   onClick={(e) => {
                     if (
@@ -409,7 +412,7 @@ export function App() {
           </div>
 
           <div className="dl-meta-links">
-            <a href={RELEASES_URL} target="_blank" rel="noreferrer">
+            <a href={RELEASES_URL} target="_blank" rel="noreferrer" data-ev="dl_github">
               GitHub Releases ↗
             </a>
             <span>·</span>
@@ -417,6 +420,7 @@ export function App() {
               type="button"
               className="dl-guide-toggle"
               aria-expanded={guideOpen}
+              data-ev={guideOs === "macos" ? "guide_gatekeeper" : "guide_smartscreen"}
               onClick={() => setGuideOpen((v) => !v)}
             >
               {guideOpen ? "收起首次放行说明" : "首次打开放行说明"}
