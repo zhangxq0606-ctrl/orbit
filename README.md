@@ -50,6 +50,29 @@
 
 > 当前为公开内测版（`v0.2.0`）：Windows 与 macOS（Apple Silicon）均已完成全套离线单测与正式出包验证，Windows 已实测多渠道隔离升级与代理恢复；不同机器的原生自更新器与路径差异仍在持续实测完善，欢迎通过 [Issues](https://github.com/zhangxq0606-ctrl/orbit/issues) 反馈。
 
+## 界面速览
+
+<p align="center">
+  <img src="docs/images/orbit-updating.webp" alt="Orbit 实时下载测速与阶段复核" width="100%" />
+  <br />
+  <sub><b>实时下载测速与阶段复核</b>：纯透传回环测速代理实时显示速率与已下载流量，按「准备 → 下载与安装 → 版本复核」推进。</sub>
+</p>
+
+<table>
+  <tr>
+    <td width="50%" align="center" valign="top">
+      <img src="docs/images/orbit-notes.webp" alt="OpenCode 结构化中文更新摘要" width="100%" />
+      <br />
+      <sub><b>结构化中文更新摘要</b>：按新增与修复梳理版本要点，保留官方发布页入口与离线缓存。</sub>
+    </td>
+    <td width="50%" align="center" valign="top">
+      <img src="docs/images/orbit-context.webp" alt="Codex 上下文窗口原地调校" width="100%" />
+      <br />
+      <sub><b>原地无损调校上下文</b>：直调主模型与各子模型上下文窗口，支持一键恢复默认与即时撤回。</sub>
+    </td>
+  </tr>
+</table>
+
 ## 源码开发
 
 需要 Node.js 22+、Rust stable（Windows 需 MSVC 构建工具与 WebView2，macOS 需 Xcode Command Line Tools）。
@@ -67,3 +90,8 @@ npm run tauri -- build
 
 - 设计边界与技术架构：[ARCHITECTURE.md](ARCHITECTURE.md)
 - 开源协议：[MIT License](LICENSE)
+
+<p align="center">
+  <br />
+  <img src="docs/images/orbit-about.webp" alt="Orbit — 让你的 AI CLI，始终在轨。" width="320" />
+</p>

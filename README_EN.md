@@ -48,6 +48,29 @@
 
 > Public beta (`v0.2.0`): Full offline test suites and native builds are verified on Windows x64 and macOS Apple Silicon, with isolated Windows upgrade and proxy-recovery runs passed. Report environment quirks via [Issues](https://github.com/zhangxq0606-ctrl/orbit/issues).
 
+## Feature Tour
+
+<p align="center">
+  <img src="docs/images/orbit-updating.webp" alt="Orbit live download speed and stage verification" width="100%" />
+  <br />
+  <sub><b>Live download speed & stage verification</b>: Local loopback metering tracks real speed and bytes across Prepare → Download & Install → Verify.</sub>
+</p>
+
+<table>
+  <tr>
+    <td width="50%" align="center" valign="top">
+      <img src="docs/images/orbit-notes.webp" alt="OpenCode structured Chinese release notes" width="100%" />
+      <br />
+      <sub><b>Structured release summaries</b>: Highlights categorized as added/fixed with official release links and offline caching.</sub>
+    </td>
+    <td width="50%" align="center" valign="top">
+      <img src="docs/images/orbit-context.webp" alt="Codex in-place context window tuning" width="100%" />
+      <br />
+      <sub><b>In-place context tuning</b>: Adjust primary and secondary model windows directly with one-click reset and instant undo.</sub>
+    </td>
+  </tr>
+</table>
+
 ## Build from Source
 
 Requires Node.js 22+ and Rust stable (MSVC Build Tools + WebView2 on Windows; Xcode Command Line Tools on macOS).
@@ -65,3 +88,8 @@ npm run tauri -- build
 
 - Architecture: [ARCHITECTURE.md](ARCHITECTURE.md)
 - License: [MIT License](LICENSE)
+
+<p align="center">
+  <br />
+  <img src="docs/images/orbit-about.webp" alt="Orbit — Keep your AI CLIs on track." width="320" />
+</p>
