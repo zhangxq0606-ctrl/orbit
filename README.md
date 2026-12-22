@@ -4,6 +4,7 @@
   <p>面向日常使用多款 AI 命令行工具开发者的轻量桌面管理器——巡检版本、一键安装与安心更新、读中文更新摘要、原地调校上下文配置。</p>
   <p>
     简体中文 · <a href="README_EN.md">English</a> ·
+    <a href="https://orbit.captainxq.me">官方网站</a> ·
     <a href="https://github.com/zhangxq0606-ctrl/orbit/releases">下载安装包</a> ·
     <a href="https://github.com/zhangxq0606-ctrl/orbit/issues">问题反馈</a>
   </p>

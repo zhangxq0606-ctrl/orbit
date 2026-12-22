@@ -5,5 +5,6 @@ build/
 *.syso
 node_modules/
 dist/
+dist-website/
 src-tauri/target/
 src-tauri/gen/

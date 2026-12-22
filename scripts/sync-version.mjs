@@ -114,16 +114,18 @@ export function collectTargets(root, version) {
     },
   });
 
-  const changelogRe = /(const ORBIT_CHANGELOG\s*=\s*\[\s*\{\s*version:\s*")v(\d+\.\d+\.\d+)([^"]*")/;
-  const changelogMatch = settingsRaw.match(changelogRe);
-  if (!changelogMatch) throw new Error("src/SettingsPage.tsx 中找不到 ORBIT_CHANGELOG[0].version");
+  const changelogPath = join(root, "src/changelog.ts");
+  const changelogRaw = readFileSync(changelogPath, "utf8");
+  const changelogRe = /(export const ORBIT_CHANGELOG[^=]*=\s*\[\s*\{\s*version:\s*")v(\d+\.\d+\.\d+)([^"]*")/;
+  const changelogMatch = changelogRaw.match(changelogRe);
+  if (!changelogMatch) throw new Error("src/changelog.ts 中找不到 ORBIT_CHANGELOG[0].version");
   targets.push({
-    rel: "src/SettingsPage.tsx (ORBIT_CHANGELOG[0].version)",
+    rel: "src/changelog.ts (ORBIT_CHANGELOG[0].version)",
     current: changelogMatch[2],
     writable: true,
     apply: () => {
-      const latest = readFileSync(settingsPath, "utf8");
-      writeFileSync(settingsPath, latest.replace(changelogRe, `$1v${version}$3`), "utf8");
+      const latest = readFileSync(changelogPath, "utf8");
+      writeFileSync(changelogPath, latest.replace(changelogRe, `$1v${version}$3`), "utf8");
     },
   });
 

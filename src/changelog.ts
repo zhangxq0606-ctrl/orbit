@@ -1,0 +1,71 @@
+export type ChangelogEntry = {
+  kind: "breaking" | "feat" | "perf" | "fix" | "change";
+  text: string;
+};
+
+export type OrbitRelease = {
+  version: string;
+  lead: string;
+  entries: ChangelogEntry[];
+};
+
+export const ORBIT_CHANGELOG: readonly OrbitRelease[] = [
+  {
+    version: "v0.2.0",
+    lead: "单核聚焦 AI CLI 全生命周期：支持受控一键安装与干净卸载、光学天体环绕设置页、原生最大化星轨开屏与五款官方源统一。",
+    entries: [
+      {
+        kind: "feat",
+        text: "**受控一键安装与干净卸载** 支持 npm、WinGet 与 Homebrew 渠道直接安装未装工具，或干净卸载程序本体且绝不触碰个人配置与密钥。",
+      },
+      {
+        kind: "feat",
+        text: "**光学星盘设置与多版日志** 设置页升级为三维深空星盘，原处展开悬浮浮层并保留多版本更新日志；启动采用零白屏最大化星轨揭幕。",
+      },
+      {
+        kind: "feat",
+        text: "**上下文调校体验重构** Codex 自动静默补齐新模型缓存，Kimi 与 OpenCode 支持一键点回默认，修改后就地提供轻撤回。",
+      },
+      {
+        kind: "fix",
+        text: "**多环境兼容与全源统一** Windows 放宽非默认 npm 全局目录（nvm-windows / fnm / 自定义前缀）识别，Antigravity 切至官方 GitHub 发布源实时同步日志。",
+      },
+    ],
+  },
+  {
+    version: "v0.1.1",
+    lead: "缩小黑洞画布，降低显存占用与安装包体积。",
+    entries: [
+      {
+        kind: "feat",
+        text: "**黑洞画布局部化与离屏缓存** 将实时画布裁回右上角局部并缓存静态光环层，窗口隐藏或切入设置页自动释放显存缓冲。",
+      },
+      {
+        kind: "feat",
+        text: "**星球与星空贴图无损重采样** 五款星球与底图按高清窗口比例重采样，安装包瘦身约 1 MB，切页显存占用更轻。",
+      },
+      {
+        kind: "feat",
+        text: "**星轨遥测与全局设置** 无框实时网速曲线、全干线连通性测试、五款官方矢量标志与失败就地分层诊断。",
+      },
+      {
+        kind: "fix",
+        text: "**全量代理与多渠道可靠性** 覆盖 `.npmrc` 静态代理优先级，双端兼容原生 / npm / Homebrew / WinGet 更新与防锁保护。",
+      },
+    ],
+  },
+  {
+    version: "v0.1.0",
+    lead: "首个公开内测版，支持 Windows x64 和 macOS Apple Silicon。",
+    entries: [
+      {
+        kind: "feat",
+        text: "**五款 CLI 巡检** 集中检查 Codex、Claude Code、Antigravity、OpenCode 和 Kimi Code 的安装与版本状态。",
+      },
+      {
+        kind: "feat",
+        text: "**中文摘要** 阅读版本更新要点，随时对照官方原文。",
+      },
+    ],
+  },
+];

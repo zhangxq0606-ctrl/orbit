@@ -1,0 +1,9 @@
+{
+  "extends": "./tsconfig.json",
+  "compilerOptions": {
+    "paths": {
+      "@orbit/*": ["./src/*"]
+    }
+  },
+  "include": ["website/src", "src/Icons.tsx", "src/tools.ts", "src/changelog.ts", "src/BlackHole.tsx", "src/Horizon.tsx", "src/updateOrbit.ts", "src/Notes.tsx"]
+}

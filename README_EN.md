@@ -4,6 +4,7 @@
   <p>A lightweight desktop manager for AI CLIs — check versions, install and update safely, read concise release summaries, and tune context settings in place.</p>
   <p>
     <a href="README.md">简体中文</a> · English ·
+    <a href="https://orbit.captainxq.me">Website</a> ·
     <a href="https://github.com/zhangxq0606-ctrl/orbit/releases">Download</a> ·
     <a href="https://github.com/zhangxq0606-ctrl/orbit/issues">Issues</a>
   </p>
