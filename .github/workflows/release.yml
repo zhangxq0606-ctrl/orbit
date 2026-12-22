@@ -169,8 +169,8 @@ jobs:
             gh release create "$TAG" release-assets/* \
               -R "$REPO" \
               --draft \
-              --prerelease \
+              --latest \
               --target "${{ github.sha }}" \
-              --title "Orbit $TAG (内测版)" \
+              --title "Orbit $TAG" \
               --notes-file release-notes.md
           fi
