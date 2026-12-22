@@ -1,4 +1,8 @@
-/*.json
+/*/*.json
+  Content-Type: application/json; charset=utf-8
+  Cache-Control: public, max-age=300, s-maxage=86400
+  Access-Control-Allow-Origin: *
+/raw/*/*.json
   Content-Type: application/json; charset=utf-8
   Cache-Control: public, max-age=300, s-maxage=86400
   Access-Control-Allow-Origin: *
