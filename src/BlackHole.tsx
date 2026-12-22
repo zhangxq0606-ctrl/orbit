@@ -1,27 +1,8 @@
 import { createOrbit, drawOrbit, type UpdateScene } from "./updateOrbit";
 import React, { useEffect, useRef } from "react";
-import { type Id } from "./library";
+import { CELESTIAL_PALETTES, type CelestialPalette, type ToolId } from "./tools";
 
-export type CelestialPalette = {
-  rgb: [number, number, number];
-  sec: [number, number, number];
-  hex: string;
-  multi?: boolean;
-};
-
-/* 新增 CLI 只需补充一行光谱色值 */
-export const CELESTIAL_PALETTES: Record<Id, CelestialPalette> = {
-  opencode: { rgb: [148, 163, 255], sec: [56, 189, 248], hex: "#A5B4FC" },
-  claude: { rgb: [251, 138, 52], sec: [254, 212, 130], hex: "#FB923C" },
-  agy: {
-    rgb: [72, 188, 255],
-    sec: [54, 214, 152],
-    hex: "#60C5FF",
-    multi: true,
-  },
-  kimi: { rgb: [59, 142, 252], sec: [110, 230, 255], hex: "#60A5FA" },
-  codex: { rgb: [224, 234, 248], sec: [135, 214, 255], hex: "#E2ECF8" },
-};
+export { CELESTIAL_PALETTES, type CelestialPalette };
 
 const SPECTRUM_BANDS: [number, number, number][] = [
   [250, 99, 81],
@@ -31,22 +12,24 @@ const SPECTRUM_BANDS: [number, number, number][] = [
 ];
 
 type Props = {
-  active: Id;
+  active: ToolId;
   scene: UpdateScene;
   conflict: boolean;
   scan: number;
   paused: boolean;
-  opacity: number;
+  hidden: boolean;
+  docHidden: boolean;
   reducedMotion?: boolean;
 };
 
-export function BlackHole({
+export const BlackHole = React.memo(function BlackHole({
   active,
   scene,
   conflict,
   scan,
   paused,
-  opacity,
+  hidden,
+  docHidden,
   reducedMotion: reducedMotionPref = false,
 }: Props) {
   const syncRef = useRef<(() => void) | null>(null);
@@ -58,7 +41,8 @@ export function BlackHole({
     scene,
     conflict,
     scan,
-    opacity,
+    hidden,
+    docHidden,
     reducedMotionPref,
   });
   stateRef.current = {
@@ -66,7 +50,8 @@ export function BlackHole({
     scene,
     conflict,
     scan,
-    opacity,
+    hidden,
+    docHidden,
     reducedMotionPref,
   };
 
@@ -83,6 +68,7 @@ export function BlackHole({
 
     let raf = 0;
     let t = 0;
+    let lastFrame = 0;
     const orbitAt = createOrbit();
     let lastScan = stateRef.current.scan;
     let waveStart = -Infinity;
@@ -109,6 +95,49 @@ export function BlackHole({
     const staticCtx = staticCanvas.getContext("2d");
     let staticKey = "";
     let releaseTimer = 0;
+    let metrics = { w: 0, h: 0, hostW: 0, hostH: 0, dpr: 1 };
+
+    function measure() {
+      if (!canvas || !ctx) return;
+      const rect = canvas.getBoundingClientRect();
+      const hostRect = canvas.parentElement?.getBoundingClientRect() ?? rect;
+      if (!rect.width || !rect.height) {
+        metrics = { w: 0, h: 0, hostW: 0, hostH: 0, dpr: 1 };
+        return;
+      }
+      const dpr = Math.min(window.devicePixelRatio || 1, 2);
+      metrics = {
+        w: rect.width,
+        h: rect.height,
+        hostW: hostRect.width,
+        hostH: hostRect.height,
+        dpr,
+      };
+      const tw = Math.round(rect.width * dpr);
+      const th = Math.round(rect.height * dpr);
+      if (canvas.width !== tw || canvas.height !== th) {
+        canvas.width = tw;
+        canvas.height = th;
+        ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      }
+    }
+
+    function ensureCanvasSize() {
+      if (!canvas || !ctx) return false;
+      const dpr = Math.min(window.devicePixelRatio || 1, 2);
+      if (!metrics.w || !metrics.h || metrics.dpr !== dpr) {
+        measure();
+      }
+      if (!metrics.w || !metrics.h) return false;
+      const tw = Math.round(metrics.w * metrics.dpr);
+      const th = Math.round(metrics.h * metrics.dpr);
+      if (canvas.width !== tw || canvas.height !== th) {
+        canvas.width = tw;
+        canvas.height = th;
+        ctx.setTransform(metrics.dpr, 0, 0, metrics.dpr, 0, 0);
+      }
+      return true;
+    }
 
     function releaseBuffers() {
       if (canvas && (canvas.width > 1 || canvas.height > 1)) {
@@ -120,22 +149,6 @@ export function BlackHole({
         staticCanvas.height = 1;
         staticKey = "";
       }
-    }
-
-    function fit() {
-      if (!canvas || !ctx) return { w: 0, h: 0, hostW: 0, hostH: 0, dpr: 1 };
-      const rect = canvas.getBoundingClientRect();
-      const hostRect = canvas.parentElement?.getBoundingClientRect() ?? rect;
-      if (!rect.width || !rect.height) return { w: 0, h: 0, hostW: 0, hostH: 0, dpr: 1 };
-      const dpr = Math.min(window.devicePixelRatio || 1, 2);
-      const tw = Math.round(rect.width * dpr);
-      const th = Math.round(rect.height * dpr);
-      if (canvas.width !== tw || canvas.height !== th) {
-        canvas.width = tw;
-        canvas.height = th;
-        ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-      }
-      return { w: rect.width, h: rect.height, hostW: hostRect.width, hostH: hostRect.height, dpr };
     }
 
     function ensureStaticLayer(
@@ -157,8 +170,10 @@ export function BlackHole({
       brightness: number,
     ) {
       if (!staticCtx) return false;
-      const bBucket = Math.round(brightness * 20);
-      const key = `${tw}x${th}:${Math.round(cx)},${Math.round(cy)}:${r1},${g1},${b1}:${r2},${g2},${b2}:${multiBands ? 1 : 0}:${bBucket}`;
+      // Quantize RGB and brightness during transitions so offscreen 30-gradient cache isn't rebuilt every frame.
+      const q = (v: number) => Math.round(v / 6) * 6;
+      const bBucket = Math.round(brightness * 10);
+      const key = `${tw}x${th}:${Math.round(cx)},${Math.round(cy)}:${q(r1)},${q(g1)},${q(b1)}:${q(r2)},${q(g2)},${q(b2)}:${multiBands ? 1 : 0}:${bBucket}`;
       if (key === staticKey) return true;
       if (staticCanvas.width !== tw || staticCanvas.height !== th) {
         staticCanvas.width = tw;
@@ -262,8 +277,7 @@ export function BlackHole({
           const tail = d.r < 115 ? 6 : 3.5;
           const px = Math.cos(d.a - d.spd * tail) * d.r * scale;
           const py =
-            (Math.sin(d.a - d.spd * tail) * d.r * 0.24 + d.yOff * 0.35) *
-            scale;
+            (Math.sin(d.a - d.spd * tail) * d.r * 0.24 + d.yOff * 0.35) * scale;
           ctx.strokeStyle = `rgba(${col[0]},${col[1]},${col[2]},${Math.min(1, d.al * dop)})`;
           ctx.lineWidth = d.sz;
           ctx.beginPath();
@@ -279,16 +293,20 @@ export function BlackHole({
       }
     }
 
-    function renderFrame() {
+    function renderFrame(now: number) {
       if (!ctx || !canvas) return;
-      const { w, h, hostW, hostH, dpr } = fit();
-      if (!w || !h) return;
+      if (!ensureCanvasSize()) return;
+      const { w, h, hostW, hostH, dpr } = metrics;
       ctx.clearRect(0, 0, w, h);
+
+      // Normalize animation speed to 60fps baseline so 120Hz/144Hz/240Hz monitors never overspeed.
+      const dt = lastFrame > 0 ? Math.min((now - lastFrame) / 16.6667, 3) : 1;
+      lastFrame = now;
 
       const st = stateRef.current;
       const pal = CELESTIAL_PALETTES[st.active];
       const still = isStill();
-      const lerpRate = still ? 1 : 0.075;
+      const lerpRate = still ? 1 : 1 - Math.pow(1 - 0.075, dt);
       for (let i = 0; i < 3; i++) {
         const diff = pal.rgb[i] - curRgb[i];
         curRgb[i] = Math.abs(diff) < 0.35 ? pal.rgb[i] : curRgb[i] + diff * lerpRate;
@@ -299,12 +317,11 @@ export function BlackHole({
       const [r2, g2, b2] = curSec.map(Math.round);
       const multiBands = pal.multi ? SPECTRUM_BANDS : null;
 
-      const now = performance.now();
       const orbit = orbitAt(st.active, st.scene, now, still || pausedRef.current);
       const brightness = 1 + (orbit?.approach ?? 0) * 0.22 + (orbit?.flash ?? 0) * 1.35;
       if (!still) {
-        t += 0.013;
-        for (const d of dust) d.a += d.spd;
+        t += 0.013 * dt;
+        for (const d of dust) d.a += d.spd * dt;
       }
 
       const scale = Math.min(1, hostW / 680);
@@ -393,7 +410,7 @@ export function BlackHole({
       }
       const progress = (now - waveStart) / 560;
       if (!still && progress < 1) {
-        ctx.strokeStyle = `rgba(${r1},${g1},${0.55 * (1 - progress) ** 2})`;
+        ctx.strokeStyle = `rgba(${r1},${g1},${b1},${0.55 * (1 - progress) ** 2})`;
         ctx.lineWidth = 1.5;
         ctx.beginPath();
         ctx.arc(cx, cy, coreR + (10 + 155 * progress) * scale, 0, Math.PI * 2);
@@ -401,21 +418,22 @@ export function BlackHole({
       }
     }
 
-    function loop() {
-      if (document.hidden) return;
-      renderFrame();
+    function loop(now: number) {
+      if (document.hidden || stateRef.current.hidden) return;
+      renderFrame(now);
       if (!pausedRef.current && !isStill()) raf = requestAnimationFrame(loop);
     }
 
     function sync() {
       cancelAnimationFrame(raf);
       window.clearTimeout(releaseTimer);
-      // Hidden WebViews or Settings view: suspend RAF and release GPU canvas buffers after a short grace window.
-      if (document.hidden || stateRef.current.opacity === 0) {
+      lastFrame = 0;
+      // Hidden WebViews or Settings view: suspend RAF and release GPU canvas buffers after grace window.
+      if (document.hidden || stateRef.current.docHidden || stateRef.current.hidden) {
         const { active, scene } = stateRef.current;
         orbitAt(active, scene, performance.now(), true);
         releaseTimer = window.setTimeout(() => {
-          if (document.hidden || stateRef.current.opacity === 0) {
+          if (document.hidden || stateRef.current.docHidden || stateRef.current.hidden) {
             releaseBuffers();
           }
         }, 1200);
@@ -429,7 +447,12 @@ export function BlackHole({
     }
 
     syncRef.current = sync;
-    const observer = new ResizeObserver(sync);
+    const onResize = () => {
+      measure();
+      sync();
+    };
+    measure();
+    const observer = new ResizeObserver(onResize);
     observer.observe(canvas);
     if (canvas.parentElement) observer.observe(canvas.parentElement);
     return () => {
@@ -442,14 +465,13 @@ export function BlackHole({
 
   useEffect(() => {
     syncRef.current?.();
-  }, [active, scene, conflict, reducedMotionPref, paused, opacity]);
+  }, [active, scene, conflict, scan, reducedMotionPref, paused, hidden, docHidden]);
 
   return (
     <canvas
       ref={canvasRef}
-      className="fx-canvas"
-      style={{ opacity }}
+      className={"fx-canvas" + (hidden ? " is-hidden" : "")}
       aria-hidden="true"
     />
   );
-}
+});

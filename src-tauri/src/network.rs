@@ -1,5 +1,114 @@
 use crate::engine::{Result, Tool};
-use std::{env, process::Command, time::Duration};
+use std::{
+    env,
+    process::Command,
+    sync::{Mutex, OnceLock},
+    time::{Duration, Instant},
+};
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct SystemProxyInfo {
+    url: Option<String>,
+    bypass: Option<String>,
+}
+
+const SYS_PROXY_TTL: Duration = Duration::from_secs(5);
+
+fn cached_system_proxy() -> SystemProxyInfo {
+    static CACHE: OnceLock<Mutex<Option<(Instant, SystemProxyInfo)>>> = OnceLock::new();
+    let lock = CACHE.get_or_init(|| Mutex::new(None));
+    if let Ok(guard) = lock.lock() {
+        if let Some((at, info)) = guard.as_ref() {
+            if at.elapsed() < SYS_PROXY_TTL {
+                return info.clone();
+            }
+        }
+    }
+    let fresh = probe_system_proxy();
+    if let Ok(mut guard) = lock.lock() {
+        *guard = Some((Instant::now(), fresh.clone()));
+    }
+    fresh
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct ClientCacheKey {
+    mode: String,
+    bypass: Option<String>,
+}
+
+fn cached_client(mode: &str, bypass: Option<&str>) -> Result<reqwest::blocking::Client> {
+    static CLIENT_CACHE: OnceLock<Mutex<Option<(ClientCacheKey, reqwest::blocking::Client)>>> =
+        OnceLock::new();
+    let key = ClientCacheKey {
+        mode: mode.to_owned(),
+        bypass: bypass.map(str::to_owned),
+    };
+    let lock = CLIENT_CACHE.get_or_init(|| Mutex::new(None));
+    if let Ok(guard) = lock.lock() {
+        if let Some((k, client)) = guard.as_ref() {
+            if *k == key {
+                return Ok(client.clone());
+            }
+        }
+    }
+    let mut b = reqwest::blocking::Client::builder()
+        .user_agent("Orbit/0.2")
+        .timeout(Duration::from_secs(15))
+        .connect_timeout(Duration::from_secs(6))
+        .redirect(reqwest::redirect::Policy::none());
+    if mode == "direct" {
+        b = b.no_proxy();
+    } else if !mode.is_empty() {
+        b = b.proxy(
+            reqwest::Proxy::all(mode)
+                .map_err(|_| "无法使用代理")?
+                .no_proxy(bypass.and_then(reqwest::NoProxy::from_string)),
+        );
+    }
+    let built = b.build().map_err(|_| "网络初始化失败")?;
+    if let Ok(mut guard) = lock.lock() {
+        *guard = Some((key, built.clone()));
+    }
+    Ok(built)
+}
+
+fn merge_bypass(env_bypass: Option<String>, sys_bypass: Option<String>) -> Option<String> {
+    let mut parts: Vec<String> = Vec::new();
+    for src in [env_bypass, sys_bypass].into_iter().flatten() {
+        for raw in src.split([',', ';']) {
+            let item = raw.trim();
+            if item.is_empty() {
+                continue;
+            }
+            if item.eq_ignore_ascii_case("<local>") {
+                for local in ["localhost", "127.0.0.1", "::1"] {
+                    if !parts.iter().any(|p| p.eq_ignore_ascii_case(local)) {
+                        parts.push(local.to_owned());
+                    }
+                }
+                continue;
+            }
+            if item == "*" {
+                if !parts.iter().any(|p| p == "*") {
+                    parts.push("*".to_owned());
+                }
+                continue;
+            }
+            let normalized = item.trim_start_matches('*');
+            if !normalized.is_empty()
+                && !parts.iter().any(|p| p.eq_ignore_ascii_case(normalized))
+            {
+                parts.push(normalized.to_owned());
+            }
+        }
+    }
+    if parts.is_empty() {
+        None
+    } else {
+        Some(parts.join(","))
+    }
+}
 
 pub struct Network {
     mode: String,
@@ -9,6 +118,7 @@ pub struct Network {
 
 impl Network {
     pub fn new(input: &str) -> Result<Self> {
+        let mut sys_bypass = None;
         let (mode, label) = match input {
             "auto" => {
                 if [
@@ -23,16 +133,20 @@ impl Network {
                 .any(|k| env::var_os(k).is_some_and(|x| !x.is_empty()))
                 {
                     (String::new(), "继承进程代理")
-                } else if let Some(url) = system_http() {
-                    #[cfg(windows)]
-                    let sys_label = "Windows 系统代理";
-                    #[cfg(target_os = "macos")]
-                    let sys_label = "macOS 系统代理";
-                    #[cfg(not(any(windows, target_os = "macos")))]
-                    let sys_label = "系统代理";
-                    (url, sys_label)
                 } else {
-                    (String::new(), "系统默认 · 未确认代理")
+                    let sys = cached_system_proxy();
+                    if let Some(url) = sys.url {
+                        sys_bypass = sys.bypass;
+                        #[cfg(windows)]
+                        let sys_label = "Windows 系统代理";
+                        #[cfg(target_os = "macos")]
+                        let sys_label = "macOS 系统代理";
+                        #[cfg(not(any(windows, target_os = "macos")))]
+                        let sys_label = "系统代理";
+                        (url, sys_label)
+                    } else {
+                        (String::new(), "系统默认 · 未确认代理")
+                    }
                 }
             }
             "direct" => (input.into(), "直连"),
@@ -54,7 +168,8 @@ impl Network {
             }
         };
         let bypass = if input == "auto" {
-            env::var("NO_PROXY").or_else(|_| env::var("no_proxy")).ok()
+            let env_bp = env::var("NO_PROXY").or_else(|_| env::var("no_proxy")).ok();
+            merge_bypass(env_bp, sys_bypass)
         } else {
             None
         };
@@ -64,6 +179,7 @@ impl Network {
             bypass,
         })
     }
+
     pub fn disconnected(&self, tool: Tool) -> bool {
         if self.mode == "direct" || self.bypasses(tool) {
             return false;
@@ -92,14 +208,10 @@ impl Network {
         )
         .is_err()
     }
+
     // The probe is only for the HTTPS source used by the queued tool.
     fn bypasses(&self, tool: Tool) -> bool {
-        let host = match tool {
-            Tool::Codex => "github.com",
-            Tool::Claude => "downloads.claude.ai",
-            Tool::Agy => "antigravity-cli-auto-updater-974169037036.us-central1.run.app",
-            Tool::Opencode | Tool::Kimi => "registry.npmjs.org",
-        };
+        let host = tool.version_host();
         self.bypass.as_deref().is_some_and(|list| {
             list.split(',').any(|entry| {
                 let suffix = entry.trim().trim_start_matches('.').to_ascii_lowercase();
@@ -109,26 +221,9 @@ impl Network {
     }
 
     pub fn client(&self) -> Result<reqwest::blocking::Client> {
-        let mut b = reqwest::blocking::Client::builder()
-            .user_agent("Orbit/0.1")
-            .timeout(Duration::from_secs(15))
-            .connect_timeout(Duration::from_secs(6))
-            .redirect(reqwest::redirect::Policy::none());
-        if self.mode == "direct" {
-            b = b.no_proxy()
-        } else if !self.mode.is_empty() {
-            b = b.proxy(
-                reqwest::Proxy::all(&self.mode)
-                    .map_err(|_| "无法使用代理")?
-                    .no_proxy(
-                        self.bypass
-                            .as_deref()
-                            .and_then(reqwest::NoProxy::from_string),
-                    ),
-            )
-        }
-        b.build().map_err(|_| "网络初始化失败".into())
+        cached_client(&self.mode, self.bypass.as_deref())
     }
+
     pub fn meter_upstream(&self) -> Option<(Option<(String, u16)>, Option<String>)> {
         if self.mode == "direct" {
             return Some((None, None));
@@ -157,6 +252,7 @@ impl Network {
         let port = u.port_or_known_default()?;
         Some((Some((host, port)), self.bypass.clone()))
     }
+
     pub fn apply_with_meter(&self, c: &mut Command, meter_url: &str) {
         for key in [
             "HTTP_PROXY",
@@ -183,6 +279,7 @@ impl Network {
             .env("no_proxy", "127.0.0.1,localhost")
             .env("npm_config_noproxy", "127.0.0.1,localhost");
     }
+
     pub fn apply(&self, c: &mut Command) {
         if self.mode.is_empty() {
             return;
@@ -221,35 +318,66 @@ impl Network {
         }
     }
 }
-#[cfg(windows)]
-fn system_http() -> Option<String> {
-    let reg = std::path::PathBuf::from(env::var_os("SystemRoot")?).join("System32/reg.exe");
-    let query = |field: &str| -> Option<String> {
-        let out = crate::engine::probe(
-            crate::engine::quiet(&reg).args([
-                "query",
-                r"HKCU\Software\Microsoft\Windows\CurrentVersion\Internet Settings",
-                "/v",
-                field,
-            ]),
-            3,
-        )
-        .ok()?;
-        if !out.status.success() {
-            return None;
-        }
-        let text = out.out;
-        text.lines()
-            .find(|l| l.trim_start().starts_with(field))?
-            .split_whitespace()
-            .nth(2)
-            .map(str::to_owned)
-    };
-    if query("ProxyEnable")? != "0x1" {
-        return None;
+
+#[cfg(any(windows, test))]
+fn parse_reg_value(output: &str, field: &str) -> Option<String> {
+    let line = output
+        .lines()
+        .find(|l| l.trim_start().starts_with(field))?;
+    let after_field = line.trim_start().strip_prefix(field)?.trim_start();
+    // Skip REG_SZ / REG_DWORD token and keep the entire rest of the line (preserving spaces).
+    let (_, value) = after_field.split_once(char::is_whitespace)?;
+    let trimmed = value.trim();
+    if trimmed.is_empty() {
+        None
+    } else {
+        Some(trimmed.to_owned())
     }
-    parse_proxy_server(&query("ProxyServer")?)
 }
+
+#[cfg(windows)]
+fn probe_system_proxy() -> SystemProxyInfo {
+    let Some(sys_root) = env::var_os("SystemRoot") else {
+        return SystemProxyInfo {
+            url: None,
+            bypass: None,
+        };
+    };
+    let reg = std::path::PathBuf::from(sys_root).join("System32/reg.exe");
+    // Single reg query fetches ProxyEnable, ProxyServer, and ProxyOverride together.
+    let Ok(out) = crate::engine::probe(
+        crate::engine::quiet(&reg).args([
+            "query",
+            r"HKCU\Software\Microsoft\Windows\CurrentVersion\Internet Settings",
+        ]),
+        3,
+    ) else {
+        return SystemProxyInfo {
+            url: None,
+            bypass: None,
+        };
+    };
+    if !out.status.success() {
+        return SystemProxyInfo {
+            url: None,
+            bypass: None,
+        };
+    }
+    if parse_reg_value(&out.out, "ProxyEnable").as_deref() != Some("0x1") {
+        return SystemProxyInfo {
+            url: None,
+            bypass: None,
+        };
+    }
+    let url = parse_reg_value(&out.out, "ProxyServer").and_then(|v| parse_proxy_server(&v));
+    let bypass = if url.is_some() {
+        parse_reg_value(&out.out, "ProxyOverride")
+    } else {
+        None
+    };
+    SystemProxyInfo { url, bypass }
+}
+
 fn parse_proxy_server(raw: &str) -> Option<String> {
     let host = if raw.contains(';') || raw.contains('=') {
         let mut https = None;
@@ -271,38 +399,68 @@ fn parse_proxy_server(raw: &str) -> Option<String> {
     } else {
         raw.trim()
     };
-    if host.is_empty() || host.contains([';', '=', '@', '/', '?', '#']) {
+    // Accept optional http:// prefix written by some Windows proxy tools, then validate strict host:port.
+    let stripped = host
+        .strip_prefix("http://")
+        .or_else(|| host.strip_prefix("HTTP://"))
+        .unwrap_or(host)
+        .trim_end_matches('/');
+    if stripped.is_empty() || stripped.contains([';', '=', '@', '/', '?', '#']) {
         return None;
     }
-    let u = reqwest::Url::parse(&format!("http://{host}")).ok()?;
+    let u = reqwest::Url::parse(&format!("http://{stripped}")).ok()?;
     if u.host_str().is_none() || u.port() == Some(0) {
         return None;
     }
     Some(u.to_string())
 }
+
 #[cfg(target_os = "macos")]
-fn system_http() -> Option<String> {
-    let out = crate::engine::probe(
+fn probe_system_proxy() -> SystemProxyInfo {
+    let Ok(out) = crate::engine::probe(
         crate::engine::quiet(std::path::Path::new("/usr/sbin/scutil")).arg("--proxy"),
         3,
-    )
-    .ok()?;
+    ) else {
+        return SystemProxyInfo {
+            url: None,
+            bypass: None,
+        };
+    };
     if !out.status.success() {
-        return None;
+        return SystemProxyInfo {
+            url: None,
+            bypass: None,
+        };
     }
     parse_macos_scutil_proxy(&out.out)
 }
 
 #[cfg(any(target_os = "macos", test))]
-fn parse_macos_scutil_proxy(raw: &str) -> Option<String> {
+fn parse_macos_scutil_proxy(raw: &str) -> SystemProxyInfo {
     let mut http_en = false;
     let mut http_host = None;
     let mut http_port = None;
     let mut https_en = false;
     let mut https_host = None;
     let mut https_port = None;
+    let mut in_exceptions = false;
+    let mut exceptions: Vec<String> = Vec::new();
     for line in raw.lines() {
-        let Some((k, v)) = line.split_once(':') else {
+        let trimmed = line.trim();
+        if in_exceptions {
+            if trimmed == "}" {
+                in_exceptions = false;
+                continue;
+            }
+            if let Some((_, val)) = trimmed.split_once(':') {
+                let v = val.trim();
+                if !v.is_empty() {
+                    exceptions.push(v.to_owned());
+                }
+            }
+            continue;
+        }
+        let Some((k, v)) = trimmed.split_once(':') else {
             continue;
         };
         let key = k.trim();
@@ -314,27 +472,41 @@ fn parse_macos_scutil_proxy(raw: &str) -> Option<String> {
             "HTTPSEnable" => https_en = val == "1",
             "HTTPSProxy" if !val.is_empty() => https_host = Some(val),
             "HTTPSPort" if !val.is_empty() => https_port = Some(val),
+            "ExceptionsList" if val.contains('<') || val.contains('{') => in_exceptions = true,
             _ => {}
         }
     }
-    if https_en {
-        if let (Some(h), Some(p)) = (https_host, https_port) {
-            if let Some(u) = parse_proxy_server(&format!("{h}:{p}")) {
-                return Some(u);
-            }
-        }
-    }
-    if http_en {
-        if let (Some(h), Some(p)) = (http_host, http_port) {
-            return parse_proxy_server(&format!("{h}:{p}"));
-        }
-    }
-    None
+    let url = if https_en {
+        https_host
+            .zip(https_port)
+            .and_then(|(h, p)| parse_proxy_server(&format!("{h}:{p}")))
+            .or_else(|| {
+                http_en
+                    .then(|| http_host.zip(http_port))
+                    .flatten()
+                    .and_then(|(h, p)| parse_proxy_server(&format!("{h}:{p}")))
+            })
+    } else if http_en {
+        http_host
+            .zip(http_port)
+            .and_then(|(h, p)| parse_proxy_server(&format!("{h}:{p}")))
+    } else {
+        None
+    };
+    let bypass = if url.is_some() && !exceptions.is_empty() {
+        Some(exceptions.join(","))
+    } else {
+        None
+    };
+    SystemProxyInfo { url, bypass }
 }
 
 #[cfg(not(any(windows, target_os = "macos")))]
-fn system_http() -> Option<String> {
-    None
+fn probe_system_proxy() -> SystemProxyInfo {
+    SystemProxyInfo {
+        url: None,
+        bypass: None,
+    }
 }
 
 #[cfg(test)]
@@ -353,9 +525,13 @@ mod tests {
         }
     }
     #[test]
-    fn parses_windows_proxy_server_formats() {
+    fn parses_windows_proxy_server_formats_and_reg_values() {
         assert_eq!(
             parse_proxy_server("127.0.0.1:7897").as_deref(),
+            Some("http://127.0.0.1:7897/")
+        );
+        assert_eq!(
+            parse_proxy_server("http://127.0.0.1:7897").as_deref(),
             Some("http://127.0.0.1:7897/")
         );
         assert_eq!(
@@ -375,21 +551,36 @@ mod tests {
         ] {
             assert!(parse_proxy_server(bad).is_none(), "should reject {bad}");
         }
-    }
-    #[test]
-    fn parses_macos_scutil_proxy_output() {
-        let both = "<dictionary> {\n  HTTPEnable : 1\n  HTTPPort : 7890\n  HTTPProxy : 127.0.0.1\n  HTTPSEnable : 1\n  HTTPSPort : 7897\n  HTTPSProxy : 127.0.0.1\n}\n";
+
+        let reg_out = "    ProxyEnable    REG_DWORD    0x1\r\n    ProxyServer    REG_SZ    http=127.0.0.1:7890; https=127.0.0.1:7897\r\n    ProxyOverride    REG_SZ    localhost;*.corp.local;<local>\r\n";
+        assert_eq!(parse_reg_value(reg_out, "ProxyEnable").as_deref(), Some("0x1"));
         assert_eq!(
-            parse_macos_scutil_proxy(both).as_deref(),
+            parse_reg_value(reg_out, "ProxyServer").and_then(|v| parse_proxy_server(&v)).as_deref(),
             Some("http://127.0.0.1:7897/")
         );
+        let merged = merge_bypass(None, parse_reg_value(reg_out, "ProxyOverride")).unwrap();
+        assert!(merged.contains(".corp.local"));
+        assert!(merged.contains("127.0.0.1"));
+        assert_eq!(merge_bypass(Some("*".into()), None).as_deref(), Some("*"));
+        assert_eq!(
+            merge_bypass(Some("*, example.com".into()), None).as_deref(),
+            Some("*,example.com")
+        );
+    }
+    #[test]
+    fn parses_macos_scutil_proxy_output_and_exceptions() {
+        let both = "<dictionary> {\n  ExceptionsList : <array> {\n    0 : *.local\n    1 : 169.254/16\n  }\n  HTTPEnable : 1\n  HTTPPort : 7890\n  HTTPProxy : 127.0.0.1\n  HTTPSEnable : 1\n  HTTPSPort : 7897\n  HTTPSProxy : 127.0.0.1\n}\n";
+        let info = parse_macos_scutil_proxy(both);
+        assert_eq!(info.url.as_deref(), Some("http://127.0.0.1:7897/"));
+        assert_eq!(info.bypass.as_deref(), Some("*.local,169.254/16"));
+
         let http_only = "<dictionary> {\n  HTTPEnable : 1\n  HTTPPort : 7890\n  HTTPProxy : 127.0.0.1\n  HTTPSEnable : 0\n}\n";
         assert_eq!(
-            parse_macos_scutil_proxy(http_only).as_deref(),
+            parse_macos_scutil_proxy(http_only).url.as_deref(),
             Some("http://127.0.0.1:7890/")
         );
         let disabled = "<dictionary> {\n  HTTPEnable : 0\n  HTTPSEnable : 0\n  HTTPProxy : 127.0.0.1\n  HTTPPort : 7890\n}\n";
-        assert!(parse_macos_scutil_proxy(disabled).is_none());
+        assert!(parse_macos_scutil_proxy(disabled).url.is_none());
     }
     #[test]
     fn apply_sets_both_case_proxy_variants() {
@@ -498,7 +689,11 @@ mod tests {
                             .unwrap();
                         let mut buf = [0; 2048];
                         let n = stream.read(&mut buf).unwrap();
-                        stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").unwrap();
+                        stream
+                            .write_all(
+                                b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                            )
+                            .unwrap();
                         return String::from_utf8_lossy(&buf[..n]).into_owned();
                     }
                     assert!(start.elapsed() < Duration::from_secs(5));

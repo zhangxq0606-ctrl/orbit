@@ -3,7 +3,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { ChevronIcon, OrbitMark } from "./Icons";
 import { OrbitalTrack } from "./Notes";
 import { clearNotesCache, countNotesCache, observeNotes } from "./notesCache";
-import { ids } from "./library";
+import { ids, type AppUpdate } from "./library";
 
 const APP_VERSION = "0.1.1";
 
@@ -121,6 +121,7 @@ export function SettingsPage({
   currentProxy,
   busy,
   reducedMotion,
+  appUpdate,
   onSetReducedMotion,
   onApplyProxy,
   onClearCache,
@@ -129,6 +130,7 @@ export function SettingsPage({
   currentProxy: string;
   busy: boolean;
   reducedMotion: boolean;
+  appUpdate?: AppUpdate | null;
   onSetReducedMotion: (next: boolean) => void;
   onApplyProxy: (value: string) => void;
   onClearCache: () => void;
@@ -170,6 +172,7 @@ export function SettingsPage({
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
+        if (testing) return;
         if (view === "changelog") setView("about");
         else if (view === "about") setView("main");
         else onClose();
@@ -177,7 +180,7 @@ export function SettingsPage({
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [onClose, view]);
+  }, [onClose, view, testing]);
 
   const value = mode === "manual" ? "http://127.0.0.1:" + port : mode;
   const invalid =
@@ -394,6 +397,9 @@ export function SettingsPage({
             >
               <span className="kv-name">关于 Orbit</span>
               <span className="kv-nav-right">
+                {appUpdate && (
+                  <span className="kv-nav-update">有新版 v{appUpdate.latest}</span>
+                )}
                 <span className="kv-nav-ver">v{APP_VERSION}</span>
                 <ChevronIcon />
               </span>
@@ -417,6 +423,15 @@ export function SettingsPage({
                 <div className="about-s1-title">
                   <span className="about-s1-name">Orbit</span>
                   <code className="about-ver-badge">v{APP_VERSION}</code>
+                  {appUpdate && (
+                    <button
+                      type="button"
+                      className="about-update-pill"
+                      onClick={() => openProjectLink("releases")}
+                    >
+                      新版本 v{appUpdate.latest} ↗
+                    </button>
+                  )}
                 </div>
                 <p className="about-s1-tagline">
                   你的 AI 命令行工具库 · 版本巡检、中文摘要与上下文调校

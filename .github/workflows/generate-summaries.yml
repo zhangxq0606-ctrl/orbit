@@ -12,15 +12,21 @@ on:
     - cron: "*/30 * * * *"
 
 permissions:
-  contents: write
+  contents: read
+
+concurrency:
+  group: generate-summaries
+  cancel-in-progress: false
 
 jobs:
   generate:
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    outputs:
+      changed: ${{ steps.detect.outputs.changed }}
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: "22"
 
@@ -53,24 +59,59 @@ jobs:
       - name: Write Cloudflare Pages headers
         run: |
           cat > dist-summaries/_headers << 'EOF'
+          /agy/latest.json
+            Content-Type: application/json; charset=utf-8
+            Cache-Control: public, max-age=120, s-maxage=300
+            Access-Control-Allow-Origin: *
+
           /*.json
             Content-Type: application/json; charset=utf-8
             Cache-Control: public, max-age=300, s-maxage=3600
             Access-Control-Allow-Origin: *
           EOF
 
-      - name: Persist summaries to orphan branch
+      - name: Detect summary changes
+        id: detect
         run: |
           cd dist-summaries
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git add -A
           if ! git diff --cached --quiet; then
-            git commit -m "chore(summaries): update static CLI summaries"
-            git push origin summaries
+            echo "changed=true" >> "$GITHUB_OUTPUT"
+            git status --short
           else
-            echo "No new summary changes to commit"
+            echo "changed=false" >> "$GITHUB_OUTPUT"
+            echo "No new summary changes detected"
           fi
+
+      - name: Package clean summary snapshot
+        if: steps.detect.outputs.changed == 'true'
+        run: |
+          mkdir -p summary-upload
+          cp -a dist-summaries/. summary-upload/
+          rm -rf summary-upload/.git
+
+      - name: Upload summary snapshot artifact
+        if: steps.detect.outputs.changed == 'true'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: dist-summaries
+          path: summary-upload
+          retention-days: 1
+          if-no-files-found: error
+
+  publish:
+    needs: generate
+    if: needs.generate.outputs.changed == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: dist-summaries
+          path: summary-upload
 
       - name: Check Cloudflare deploy credentials
         id: cf
@@ -84,10 +125,33 @@ jobs:
             echo "ready=false" >> "$GITHUB_OUTPUT"
           fi
 
+      # Deploy BEFORE pushing the summaries branch so a Cloudflare deploy failure leaves the branch
+      # unchanged and the next scheduled run automatically detects the diff and retries deployment.
       - name: Deploy summaries to Cloudflare Pages
         if: steps.cf.outputs.ready == 'true'
-        uses: cloudflare/wrangler-action@v3
+        uses: cloudflare/wrangler-action@9acf94ace14e7dc412b076f2c5c20b8ce93c79cd # v3
         with:
           apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
-          command: pages deploy dist-summaries --project-name=orbit-summaries --branch=main --commit-dirty=true
+          command: pages deploy summary-upload --project-name=orbit-summaries --branch=main --commit-dirty=true
+
+      - name: Persist summaries to orphan branch
+        run: |
+          if git ls-remote --exit-code --heads origin summaries >/dev/null 2>&1; then
+            git fetch origin summaries --depth=1
+            git worktree add dist-summaries origin/summaries
+            git -C dist-summaries checkout -B summaries
+          else
+            git worktree add --orphan -b summaries dist-summaries
+          fi
+          cp -a summary-upload/. dist-summaries/
+          cd dist-summaries
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A
+          if ! git diff --cached --quiet; then
+            git commit -m "chore(summaries): update static CLI summaries"
+            git push origin summaries
+          else
+            echo "No summary diff after restore"
+          fi

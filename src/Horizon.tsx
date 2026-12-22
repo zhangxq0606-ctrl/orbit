@@ -5,8 +5,10 @@ export function useSpaceMotion(reduced: boolean) {
   const [system] = useState(() => matchMedia("(prefers-reduced-motion: reduce)"));
   const [still, setStill] = useState(system.matches);
   const [paused, setPaused] = useState(!document.hasFocus() || document.hidden);
+  const [hidden, setHidden] = useState(document.hidden);
   useEffect(() => {
     const sync = () => {
+      setHidden(document.hidden);
       setPaused(!document.hasFocus() || document.hidden);
       setStill(system.matches);
     };
@@ -22,7 +24,7 @@ export function useSpaceMotion(reduced: boolean) {
       document.removeEventListener("visibilitychange", sync);
     };
   }, [system]);
-  return { still: reduced || still, paused };
+  return { still: reduced || still, paused, hidden };
 }
 
 export function Horizon({ active, still }: { active: Id; still: boolean }) {
@@ -38,18 +40,26 @@ export function Horizon({ active, still }: { active: Id; still: boolean }) {
 
   return (
     <div className="horizon" data-world={active} aria-hidden="true">
-      {[departing, active].map((id) => id && (
-        <div
-          key={id}
-          data-world={id}
-          className={"planet " + (!departing ? "" : id === active ? "arriving" : "departing")}
-          onAnimationEnd={(event) => {
-            if (event.animationName === "planet-arrive") setDeparting(null);
-          }}
-        >
-          <i /><i /><i />
-        </div>
-      ))}
+      {[departing, active].map(
+        (id) =>
+          id && (
+            <div
+              key={id}
+              data-world={id}
+              className={
+                "planet " +
+                (!departing ? "" : id === active ? "arriving" : "departing")
+              }
+              onAnimationEnd={(event) => {
+                if (event.animationName === "planet-arrive") setDeparting(null);
+              }}
+            >
+              <i />
+              <i />
+              <i />
+            </div>
+          ),
+      )}
     </div>
   );
 }

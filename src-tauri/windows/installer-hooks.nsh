@@ -40,12 +40,13 @@
       Goto orbit_wait_done
     ${EndIf}
 
-    System::Call 'RSTRTMGR::RmGetList(p R6, *i .r1, *i .r2, p 0, *i .r3) i .r0'
+    System::Call 'RSTRTMGR::RmGetList(i R6, *i .r1, *i .r2, p 0, *i .r3) i .r0'
     Push $0
     !insertmacro RestartManager_EndSession $R6
     Pop $0
 
-    ${If} $0 = 0
+    ; Only ERROR_MORE_DATA (234) means processes still hold the file; exit polling otherwise.
+    ${If} $0 <> 234
       Goto orbit_wait_done
     ${EndIf}
     Goto orbit_wait_next

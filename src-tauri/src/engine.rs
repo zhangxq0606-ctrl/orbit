@@ -1,141 +1,30 @@
+pub use crate::catalog::Tool;
+pub(crate) use crate::catalog::package_for;
+pub use crate::process::{cancel_active, quiet, Task};
+#[cfg(unix)]
+pub(crate) use crate::process::probe_with_limit;
+pub(crate) use crate::process::{
+    emit_diag, probe, run_process, PROBE_OUTPUT_LIMIT, UPDATE_LIMIT,
+};
+#[cfg(test)]
+use crate::process::{read_stream_tail, sanitize_diag};
+
 use crate::network::Network;
 use semver::Version;
 use serde::{Deserialize, Serialize};
+#[cfg(test)]
+use std::{sync::mpsc, time::Instant};
 use std::{
     env, fs,
     io::Read,
     path::{Path, PathBuf},
-    process::{Command, Stdio},
-    sync::{
-        atomic::{AtomicBool, Ordering},
-        mpsc, Arc, Mutex,
-    },
-    time::{Duration, Instant},
+    process::Command,
+    time::Duration,
 };
-
-// The bridge never receives a PID. Only the owner of the current job can stop it.
-static ACTIVE: Mutex<Option<(String, Arc<AtomicBool>)>> = Mutex::new(None);
-
-pub struct Task(Arc<AtomicBool>);
-impl Task {
-    pub fn begin(id: String) -> Result<Self> {
-        if id.is_empty() || id.len() > 128 {
-            return Err("更新任务标识无效".into());
-        }
-        let mut active = ACTIVE.lock().map_err(|_| "更新状态不可用")?;
-        if active.is_some() {
-            return Err("已有任务执行中".into());
-        }
-        let flag = Arc::new(AtomicBool::new(false));
-        *active = Some((id, flag.clone()));
-        Ok(Self(flag))
-    }
-
-    fn requested(&self) -> bool {
-        self.0.load(Ordering::Acquire)
-    }
-
-    fn try_stop(&self, stop: impl FnOnce() -> std::io::Result<()>, stage: &impl Fn(&str)) -> bool {
-        if !self.requested() {
-            return false;
-        }
-        if stop().is_err() {
-            self.0.store(false, Ordering::Release);
-            stage("cancel_failed");
-            return false;
-        }
-        true
-    }
-
-    fn finish(&self) {
-        let mut active = ACTIVE.lock().unwrap_or_else(|e| e.into_inner());
-        if active
-            .as_ref()
-            .is_some_and(|(_, flag)| Arc::ptr_eq(flag, &self.0))
-        {
-            *active = None;
-        }
-    }
-}
-impl Drop for Task {
-    fn drop(&mut self) {
-        self.finish();
-    }
-}
-
-pub fn cancel_active(task_id: &str) -> Result<bool> {
-    let active = ACTIVE.lock().map_err(|_| "更新状态不可用")?;
-    if let Some((id, flag)) = active.as_ref() {
-        if id == task_id {
-            flag.store(true, Ordering::Release);
-            return Ok(true);
-        }
-    }
-    Ok(false)
-}
 
 pub type Result<T> = std::result::Result<T, String>;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum Tool {
-    Codex,
-    Claude,
-    Agy,
-    Opencode,
-    Kimi,
-}
 use Tool::*;
-impl Tool {
-    pub fn name(self) -> &'static str {
-        match self {
-            Codex => "codex",
-            Claude => "claude",
-            Agy => "agy",
-            Opencode => "opencode",
-            Kimi => "kimi",
-        }
-    }
-    pub fn package(self) -> Option<(&'static str, &'static str)> {
-        match self {
-            Opencode => Some(("@opencode/cli", "bin/opencode.exe")),
-            Kimi => Some(("@moonshot-ai/kimi-code", "dist/main.mjs")),
-            _ => None,
-        }
-    }
-    pub fn manual(self) -> &'static str {
-        match self {
-            Codex => "https://developers.openai.com/codex/cli/",
-            Claude => "https://code.claude.com/docs/en/setup",
-            Agy => "https://antigravity.google/docs/getting-started/?app=antigravity&tab=cli",
-            Opencode => "https://opencode.ai/docs/",
-            Kimi => "https://moonshotai.github.io/kimi-code/en/guides/getting-started.html",
-        }
-    }
-}
-// Codex 与 macOS 上的 OpenCode / Kimi 既可能是 npm 全局安装，也可能是原生/脚本/Homebrew 安装；
-// 仅当根目录确实具备 npm 前缀布局时按 npm 渠道管理，其余保持原生逻辑。
-pub(crate) fn package_for(tool: Tool, root: &Path) -> Option<(&'static str, &'static str)> {
-    if let Some((pkg, bin)) = tool.package() {
-        let has_npm_layout = if cfg!(target_os = "macos") {
-            root.join("lib/node_modules").is_dir()
-        } else {
-            root.join("node_modules").is_dir()
-        };
-        return if has_npm_layout { Some((pkg, bin)) } else { None };
-    }
-    if tool == Codex {
-        let npm_entry = if cfg!(target_os = "macos") {
-            root.join("lib/node_modules/@openai/codex/bin/codex.js")
-        } else {
-            root.join("node_modules/@openai/codex/bin/codex.js")
-        };
-        if npm_entry.is_file() {
-            return Some(("@openai/codex", "bin/codex.js"));
-        }
-    }
-    None
-}
 #[derive(Deserialize)]
 struct Package {
     name: String,
@@ -162,49 +51,77 @@ pub(crate) fn stable(s: &str) -> Result<Version> {
     }
     Ok(v)
 }
-fn response(net: &Network, url: &str) -> Result<impl Read> {
+struct HttpError {
+    retryable: bool,
+    message: String,
+}
+
+fn read_bounded_bytes(mut r: impl Read, max_bytes: u64) -> Result<Vec<u8>> {
+    let mut buf = Vec::new();
+    r.by_ref()
+        .take(max_bytes.saturating_add(1))
+        .read_to_end(&mut buf)
+        .map_err(|_| "官方内容读取失败")?;
+    if buf.len() as u64 > max_bytes {
+        return Err("官方响应体积超出安全上限".into());
+    }
+    Ok(buf)
+}
+
+fn response(net: &Network, url: &str) -> Result<reqwest::blocking::Response> {
     match request(net, url) {
-        Err(msg)
-            if msg.starts_with("连接超时")
-                || msg.starts_with("无法连接")
-                || msg.starts_with("官方来源返回 HTTP 5") =>
-        {
+        Err(err) if err.retryable => {
             std::thread::sleep(Duration::from_millis(400));
-            request(net, url)
+            request(net, url).map_err(|e| e.message)
         }
-        result => result,
+        Err(err) => Err(err.message),
+        Ok(res) => Ok(res),
     }
 }
-fn request(net: &Network, url: &str) -> Result<impl Read> {
-    let r = net.client()?.get(url).send().map_err(|e| {
-        if e.is_timeout() {
-            "连接超时，请检查网络或代理"
+
+fn request(net: &Network, url: &str) -> std::result::Result<reqwest::blocking::Response, HttpError> {
+    let client = net.client().map_err(|message| HttpError {
+        retryable: false,
+        message,
+    })?;
+    let r = client.get(url).send().map_err(|e| HttpError {
+        retryable: true,
+        message: if e.is_timeout() {
+            "连接超时，请检查网络或代理".into()
         } else {
-            "无法连接官方来源，请检查网络或代理"
-        }
+            "无法连接官方来源，请检查网络或代理".into()
+        },
     })?;
     if !r.status().is_success() {
+        let code = r.status().as_u16();
         if r.status().is_redirection() {
-            return Err(format!(
-                "官方来源发生地址跳转（HTTP {}），已停止自动跟随",
-                r.status().as_u16()
-            ));
+            return Err(HttpError {
+                retryable: false,
+                message: format!("官方来源发生地址跳转（HTTP {code}），已停止自动跟随"),
+            });
         }
         if url.starts_with("https://api.github.com/")
-            && matches!(r.status().as_u16(), 403 | 429)
+            && matches!(code, 403 | 429)
             && r.headers()
                 .get("x-ratelimit-remaining")
                 .is_some_and(|v| v == "0")
         {
-            return Err("GitHub 请求次数已达上限，请稍后重试".into());
+            return Err(HttpError {
+                retryable: false,
+                message: "GitHub 请求次数已达上限，请稍后重试".into(),
+            });
         }
-        return Err(format!("官方来源返回 HTTP {}", r.status().as_u16()));
+        return Err(HttpError {
+            retryable: code >= 500 || code == 429,
+            message: format!("官方来源返回 HTTP {code}"),
+        });
     }
-
-    Ok(r.take(2_000_000))
+    Ok(r)
 }
+
 pub(crate) fn get<T: serde::de::DeserializeOwned>(net: &Network, url: &str) -> Result<T> {
-    serde_json::from_reader(response(net, url)?).map_err(|_| "官方响应格式异常".into())
+    let bytes = read_bounded_bytes(response(net, url)?, 2_000_000)?;
+    serde_json::from_slice(&bytes).map_err(|_| "官方响应格式异常".into())
 }
 #[cfg(target_os = "macos")]
 fn claude_channel_for_real(real: &Path) -> Option<&'static str> {
@@ -221,11 +138,7 @@ fn claude_homebrew_channel() -> Option<&'static str> {
     claude_channel_for_real(&root.join("claude").canonicalize().ok()?)
 }
 pub(crate) fn response_text(net: &Network, url: &str, max_bytes: u64) -> Result<String> {
-    let mut buf = Vec::new();
-    response(net, url)?
-        .take(max_bytes)
-        .read_to_end(&mut buf)
-        .map_err(|_| "官方内容读取失败")?;
+    let buf = read_bounded_bytes(response(net, url)?, max_bytes)?;
     String::from_utf8(buf).map_err(|_| "官方内容编码异常".into())
 }
 fn claude_channel() -> Result<&'static str> {
@@ -256,34 +169,46 @@ fn parse_codex_latest_location(loc: &str) -> Result<String> {
 }
 fn codex_latest(net: &Network) -> Result<String> {
     let url = "https://github.com/openai/codex/releases/latest";
-    let fetch = || -> Result<String> {
-        let r = net.client()?.head(url).send().map_err(|e| {
-            if e.is_timeout() {
-                "连接超时，请检查网络或代理"
+    let fetch = || -> std::result::Result<String, HttpError> {
+        let client = net.client().map_err(|message| HttpError {
+            retryable: false,
+            message,
+        })?;
+        let r = client.head(url).send().map_err(|e| HttpError {
+            retryable: true,
+            message: if e.is_timeout() {
+                "连接超时，请检查网络或代理".into()
             } else {
-                "无法连接官方来源，请检查网络或代理"
-            }
+                "无法连接官方来源，请检查网络或代理".into()
+            },
         })?;
         if r.status().is_redirection() {
             let loc = r
                 .headers()
                 .get(reqwest::header::LOCATION)
                 .and_then(|v| v.to_str().ok())
-                .ok_or("Codex 发布页跳转缺少目标地址")?;
-            return parse_codex_latest_location(loc);
+                .ok_or_else(|| HttpError {
+                    retryable: false,
+                    message: "Codex 发布页跳转缺少目标地址".into(),
+                })?;
+            return parse_codex_latest_location(loc).map_err(|message| HttpError {
+                retryable: false,
+                message,
+            });
         }
-        Err(format!("官方来源返回 HTTP {}", r.status().as_u16()))
+        let code = r.status().as_u16();
+        Err(HttpError {
+            retryable: code >= 500 || code == 429,
+            message: format!("官方来源返回 HTTP {code}"),
+        })
     };
     match fetch() {
-        Err(msg)
-            if msg.starts_with("连接超时")
-                || msg.starts_with("无法连接")
-                || msg.starts_with("官方来源返回 HTTP 5") =>
-        {
+        Err(err) if err.retryable => {
             std::thread::sleep(Duration::from_millis(400));
-            fetch()
+            fetch().map_err(|e| e.message)
         }
-        result => result,
+        Err(err) => Err(err.message),
+        Ok(ver) => Ok(ver),
     }
 }
 pub fn latest(tool: Tool, net: &Network) -> Result<Release> {
@@ -353,14 +278,14 @@ fn agy_manifest_for(os: &str, arch: &str) -> Result<&'static str> {
 }
 
 #[cfg(windows)]
-fn home(key: &str) -> Result<PathBuf> {
+pub(crate) fn home(key: &str) -> Result<PathBuf> {
     env::var_os(key)
         .map(PathBuf::from)
         .filter(|p| p.is_absolute())
         .ok_or("无法定位用户目录".into())
 }
 
-fn user_home() -> Result<PathBuf> {
+pub(crate) fn user_home() -> Result<PathBuf> {
     #[cfg(windows)]
     let primary = env::var_os("USERPROFILE").or_else(|| env::var_os("HOME"));
     #[cfg(not(windows))]
@@ -371,12 +296,12 @@ fn user_home() -> Result<PathBuf> {
         .ok_or("无法定位用户目录".into())
 }
 
-fn user_home_str() -> Option<String> {
+pub(crate) fn user_home_str() -> Option<String> {
     user_home().ok().map(|p| p.to_string_lossy().into_owned())
 }
 
 #[cfg(windows)]
-fn scan_entries(t: Tool) -> Result<(PathBuf, Vec<PathBuf>)> {
+pub(crate) fn scan_entries(t: Tool) -> Result<(PathBuf, Vec<PathBuf>)> {
     if !cfg!(all(windows, target_arch = "x86_64")) {
         return Err("当前仅验证 Windows x64".into());
     }
@@ -387,7 +312,7 @@ fn scan_entries(t: Tool) -> Result<(PathBuf, Vec<PathBuf>)> {
         Kimi => Some(home("USERPROFILE")?.join(".kimi-code/bin")),
         _ => None,
     };
-    let npm_root = if t.package().is_some() || t == Codex {
+    let npm_root = if t.any_npm().is_some() {
         Some(home("APPDATA")?.join("npm"))
     } else {
         None
@@ -399,20 +324,19 @@ fn scan_entries(t: Tool) -> Result<(PathBuf, Vec<PathBuf>)> {
     let mut chosen_root: Option<PathBuf> = None;
     let mut chosen_canon: Option<PathBuf> = None;
     let mut conflicts: Vec<PathBuf> = Vec::new();
-    let names = if t == Opencode {
-        vec!["opencode", "opencode2"]
-    } else {
-        vec![t.name()]
-    };
+    let names = t.entry_names();
+    let windows_apps = env::var_os("ProgramFiles")
+        .map(|p| normalize_win_path(&PathBuf::from(p).join("WindowsApps")))
+        .unwrap_or_else(|| r"c:\program files\windowsapps".to_owned());
     for d in env::split_paths(&env::var_os("PATH").unwrap_or_default()) {
         if t == Codex
-            && d.starts_with(r"C:\Program Files\WindowsApps")
+            && normalize_win_path(&d).starts_with(&windows_apps)
             && d.to_string_lossy().contains("OpenAI.Codex_")
         {
             continue;
         }
         let d_canon = d.canonicalize().ok();
-        for n in &names {
+        for n in names {
             for ext in ["exe", "cmd", "ps1", "bat", "com"] {
                 let candidate = d.join(format!("{n}.{ext}"));
                 if !candidate.is_file() {
@@ -588,12 +512,8 @@ fn macos_supported_native_dirs(t: Tool) -> Result<Vec<PathBuf>> {
 }
 
 #[cfg(target_os = "macos")]
-fn scan_entries(t: Tool) -> Result<(PathBuf, Vec<PathBuf>)> {
-    let names = if t == Opencode {
-        vec!["opencode", "opencode2"]
-    } else {
-        vec![t.name()]
-    };
+pub(crate) fn scan_entries(t: Tool) -> Result<(PathBuf, Vec<PathBuf>)> {
+    let names = t.entry_names();
     let supported_native = macos_supported_native_dirs(t)?
         .into_iter()
         .filter_map(|p| p.canonicalize().ok().or(Some(p)))
@@ -604,16 +524,12 @@ fn scan_entries(t: Tool) -> Result<(PathBuf, Vec<PathBuf>)> {
     let mut conflicts: Vec<PathBuf> = Vec::new();
 
     for d in macos_search_dirs() {
-        for n in &names {
+        for n in names {
             let candidate = d.join(n);
             if !is_executable_file(&candidate) {
                 continue;
             }
-            let npm_spec = t.package().or(if t == Codex {
-                Some(("@openai/codex", "bin/codex.js"))
-            } else {
-                None
-            });
+            let npm_spec = t.any_npm();
             if let Some((pkg, bin)) = npm_spec {
                 if let Some(prefix) = macos_npm_prefix_for(&candidate, pkg, bin) {
                     let prefix_canon = prefix.canonicalize().ok().unwrap_or_else(|| prefix.clone());
@@ -655,7 +571,7 @@ fn scan_entries(t: Tool) -> Result<(PathBuf, Vec<PathBuf>)> {
 }
 
 #[cfg(not(any(windows, target_os = "macos")))]
-fn scan_entries(_: Tool) -> Result<(PathBuf, Vec<PathBuf>)> {
+pub(crate) fn scan_entries(_: Tool) -> Result<(PathBuf, Vec<PathBuf>)> {
     Err("当前仅支持 Windows x64 与 macOS".into())
 }
 pub fn prefix(t: Tool) -> Result<PathBuf> {
@@ -679,16 +595,6 @@ pub fn locate(tool: Tool) -> Result<Local> {
     }
     Ok(info)
 }
-pub fn quiet(exe: &Path) -> Command {
-    let mut c = Command::new(exe);
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        c.creation_flags(0x08000000);
-    }
-    c.stdin(Stdio::null());
-    c
-}
 #[cfg(windows)]
 fn check_path(root: &Path, rel: &str) -> Result<PathBuf> {
     let p = root.join(rel);
@@ -703,8 +609,86 @@ fn check_path(root: &Path, rel: &str) -> Result<PathBuf> {
 }
 
 #[cfg(windows)]
-fn node_dir() -> Result<PathBuf> {
-    Ok(home("ProgramFiles")?.join("nodejs"))
+fn strip_win_verbatim(p: PathBuf) -> PathBuf {
+    let raw = p.to_string_lossy();
+    if let Some(rest) = raw.strip_prefix(r"\\?\UNC\") {
+        return PathBuf::from(format!(r"\\{rest}"));
+    }
+    if let Some(rest) = raw.strip_prefix(r"\\?\") {
+        return PathBuf::from(rest);
+    }
+    p
+}
+
+#[cfg(windows)]
+fn windows_resolve_node_and_npm(root: &Path) -> Result<(PathBuf, PathBuf)> {
+    let mut candidate_dirs: Vec<PathBuf> = Vec::new();
+    let mut push_dir = |p: PathBuf| {
+        if p.is_absolute() && !candidate_dirs.contains(&p) {
+            candidate_dirs.push(p);
+        }
+    };
+    // 1. Prefer Node on user's PATH first so Orbit matches the user's terminal runtime.
+    if let Some(raw_path) = env::var_os("PATH") {
+        for d in env::split_paths(&raw_path) {
+            if d.join("node.exe").is_file() {
+                push_dir(d);
+            }
+        }
+    }
+    // 2. Sibling/parent of npm prefix (e.g. nvm/fnm/volta/custom prefix).
+    if let Some(parent) = root.parent() {
+        push_dir(parent.to_path_buf());
+    }
+    push_dir(root.to_path_buf());
+    // 3. Standard %ProgramFiles%\nodejs fallback.
+    if let Ok(pf) = home("ProgramFiles") {
+        push_dir(pf.join("nodejs"));
+    }
+
+    for dir in candidate_dirs {
+        let node = dir.join("node.exe");
+        if !node.is_file() {
+            continue;
+        }
+        let Ok(node_canon) = node.canonicalize() else {
+            continue;
+        };
+        let node_clean = strip_win_verbatim(node_canon);
+        let mut search_bases = vec![dir.clone()];
+        if let Some(real_dir) = node_clean.parent() {
+            if !search_bases.contains(&real_dir.to_path_buf()) {
+                search_bases.push(real_dir.to_path_buf());
+            }
+        }
+        for base in search_bases {
+            let js = base.join("node_modules/npm/bin/npm-cli.js");
+            if js.is_file() {
+                if let Ok(js_canon) = js.canonicalize() {
+                    return Ok((node_clean, strip_win_verbatim(js_canon)));
+                }
+            }
+        }
+    }
+    Err("未找到可用的 Node.js 与 npm 运行环境".into())
+}
+
+#[cfg(windows)]
+fn windows_node_exe(root: &Path) -> Result<PathBuf> {
+    if let Ok((node, _)) = windows_resolve_node_and_npm(root) {
+        return Ok(node);
+    }
+    // Fallback: any node.exe on PATH or ProgramFiles even if npm-cli.js is elsewhere
+    if let Some(raw_path) = env::var_os("PATH") {
+        for d in env::split_paths(&raw_path) {
+            let node = d.join("node.exe");
+            if node.is_file() {
+                return Ok(strip_win_verbatim(node.canonicalize().unwrap_or(node)));
+            }
+        }
+    }
+    let dir = home("ProgramFiles")?.join("nodejs");
+    check_path(&dir, "node.exe")
 }
 
 #[cfg(any(windows, test))]
@@ -728,7 +712,7 @@ fn windows_winget_claude_dir_allowed(local_app_data: &Path, dir: &Path) -> bool 
 }
 
 #[cfg(windows)]
-fn windows_winget_claude_entry(root: &Path) -> Result<Option<PathBuf>> {
+pub(crate) fn windows_winget_claude_entry(root: &Path) -> Result<Option<PathBuf>> {
     let exe = root.join("claude.exe");
     if !exe.is_file() {
         return Ok(None);
@@ -748,7 +732,28 @@ fn windows_winget_claude_entry(root: &Path) -> Result<Option<PathBuf>> {
 }
 
 #[cfg(windows)]
-fn windows_winget_exe() -> Result<PathBuf> {
+pub(crate) fn windows_find_winget_claude_root() -> Option<PathBuf> {
+    let local = home("LOCALAPPDATA").ok()?;
+    let links = local.join("Microsoft/WinGet/Links");
+    if matches!(windows_winget_claude_entry(&links), Ok(Some(_))) {
+        return Some(links);
+    }
+    let packages = local.join("Microsoft/WinGet/Packages");
+    let entries = fs::read_dir(&packages).ok()?;
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let name = entry.file_name().to_string_lossy().to_ascii_lowercase();
+        if name.starts_with("anthropic.claudecode_")
+            && matches!(windows_winget_claude_entry(&path), Ok(Some(_)))
+        {
+            return Some(path);
+        }
+    }
+    None
+}
+
+#[cfg(windows)]
+pub(crate) fn windows_winget_exe() -> Result<PathBuf> {
     if let Ok(local) = home("LOCALAPPDATA") {
         let alias = local.join("Microsoft/WindowsApps/winget.exe");
         if alias.is_file() {
@@ -805,7 +810,7 @@ pub fn inspect(tool: Tool, root: &Path) -> Result<Local> {
         }
         let exe = check_path(root, &rel)?;
         let command = if tool == Kimi || pkg == "@openai/codex" {
-            let mut c = quiet(&check_path(&node_dir()?, "node.exe")?);
+            let mut c = quiet(&windows_node_exe(root)?);
             c.arg(&exe);
             c
         } else {
@@ -847,7 +852,7 @@ pub fn inspect(tool: Tool, root: &Path) -> Result<Local> {
 }
 
 #[cfg(target_os = "macos")]
-fn macos_node_and_npm(root: &Path) -> Result<(PathBuf, PathBuf)> {
+pub(crate) fn macos_node_and_npm(root: &Path) -> Result<(PathBuf, PathBuf)> {
     let mut candidates = Vec::new();
     let root_node = root.join("bin/node");
     if is_executable_file(&root_node) {
@@ -895,7 +900,7 @@ fn macos_trusted_native_target(real: &Path) -> bool {
 }
 
 #[cfg(target_os = "macos")]
-fn macos_homebrew_managed(real: &Path) -> bool {
+pub(crate) fn macos_homebrew_managed(real: &Path) -> bool {
     real.starts_with("/opt/homebrew/Caskroom/")
         || real.starts_with("/opt/homebrew/Cellar/")
         || real.starts_with("/usr/local/Caskroom/")
@@ -903,7 +908,7 @@ fn macos_homebrew_managed(real: &Path) -> bool {
 }
 
 #[cfg(target_os = "macos")]
-fn macos_brew(real: &Path) -> PathBuf {
+pub(crate) fn macos_brew(real: &Path) -> PathBuf {
     let prefix = if real.starts_with("/opt/homebrew/") {
         "/opt/homebrew"
     } else {
@@ -913,7 +918,7 @@ fn macos_brew(real: &Path) -> PathBuf {
 }
 
 #[cfg(target_os = "macos")]
-fn macos_homebrew_cask(tool: Tool, real: &Path) -> Option<&'static str> {
+pub(crate) fn macos_homebrew_cask(tool: Tool, real: &Path) -> Option<&'static str> {
     let token = real.to_str()?.split("/Caskroom/").nth(1)?.split('/').next()?;
     match (tool, token) {
         (Codex, "codex") => Some("codex"),
@@ -925,21 +930,13 @@ fn macos_homebrew_cask(tool: Tool, real: &Path) -> Option<&'static str> {
 }
 
 #[cfg(target_os = "macos")]
-fn macos_homebrew_formula(tool: Tool, real: &Path) -> Option<&'static str> {
+pub(crate) fn macos_homebrew_formula(tool: Tool, real: &Path) -> Option<&'static str> {
     let token = real.to_str()?.split("/Cellar/").nth(1)?.split('/').next()?;
     match (tool, token) {
         (Opencode, "opencode-v2") => Some("anomalyco/tap/opencode-v2"),
         (Opencode, "opencode") => Some("opencode"),
         (Kimi, "kimi-code") => Some("kimi-code"),
         _ => None,
-    }
-}
-
-fn native_update_args(tool: Tool) -> &'static [&'static str] {
-    match tool {
-        Opencode => &["upgrade"],
-        Kimi => &["upgrade", "--yes"],
-        _ => &["update"],
     }
 }
 
@@ -1035,7 +1032,7 @@ pub fn inspect(tool: Tool, root: &Path) -> Result<Local> {
 }
 
 #[cfg(not(any(windows, target_os = "macos")))]
-pub fn inspect(_: Tool, _: Path) -> Result<Local> {
+pub fn inspect(_: Tool, _: &Path) -> Result<Local> {
     Err("当前仅支持 Windows x64 与 macOS".into())
 }
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1107,404 +1104,10 @@ fn read_tail(mut r: impl Read, limit: usize) -> Vec<u8> {
     }
     tail
 }
-fn read_stream_tail(
-    mut r: impl Read,
-    limit: usize,
-    tx: mpsc::SyncSender<Option<String>>,
-    profile: Option<String>,
-) -> Vec<u8> {
-    let mut tail = Vec::new();
-    let mut line_buf = Vec::new();
-    let mut buf = [0u8; 4096];
-    let mut redactor = LogRedactor::default();
-    let mut flush_line =
-        |buf: &mut Vec<u8>, tx: &mpsc::SyncSender<Option<String>>, profile: Option<&str>| {
-            if buf.is_empty() {
-                return;
-            }
-            let raw = String::from_utf8_lossy(buf);
-            let cleaned = strip_ansi(&raw);
-            let mut redacted = redactor.line(&cleaned, profile);
-            if buf.len() > 4096 {
-                redacted = "[超长输出已隐藏]".into();
-            }
-            // Bound the retained diagnostics only after masking complete lines.
-            tail.extend_from_slice(redacted.as_bytes());
-            tail.push(b'\n');
-            if tail.len() > limit {
-                tail.drain(..tail.len() - limit);
-            }
-            let trimmed = redacted.trim();
-            if !trimmed.is_empty() {
-                let mut clipped: String = trimmed.chars().take(120).collect();
-                if trimmed.chars().count() > 120 {
-                    clipped.push('…');
-                }
-                let _ = tx.try_send(Some(clipped));
-            }
-            buf.clear();
-        };
-    loop {
-        match r.read(&mut buf) {
-            Ok(0) | Err(_) => break,
-            Ok(n) => {
-                let slice = &buf[..n];
-                let mut emitted_line = false;
-                for &b in slice {
-                    if b == b'\n' || b == b'\r' {
-                        if !line_buf.is_empty() {
-                            flush_line(&mut line_buf, &tx, profile.as_deref());
-                            emitted_line = true;
-                        }
-                    } else if line_buf.len() <= 4096 {
-                        line_buf.push(b);
-                    }
-                }
-                if !emitted_line {
-                    let _ = tx.try_send(None);
-                }
-            }
-        }
-    }
-    flush_line(&mut line_buf, &tx, profile.as_deref());
-    tail
-}
-fn strip_ansi(s: &str) -> String {
-    let mut out = String::with_capacity(s.len());
-    let mut chars = s.chars().peekable();
-    while let Some(c) = chars.next() {
-        if c == '\x1b' {
-            if chars.peek() == Some(&'[') {
-                chars.next();
-                for ch in chars.by_ref() {
-                    if ('@'..='~').contains(&ch) {
-                        break;
-                    }
-                }
-            }
-            continue;
-        }
-        if c == '\n' || c == '\t' || !c.is_control() {
-            out.push(c);
-        }
-    }
-    out
-}
-#[derive(Default)]
-struct LogRedactor {
-    pending: bool,
-    private_key: bool,
-}
-
-impl LogRedactor {
-    fn line(&mut self, line: &str, profile: Option<&str>) -> String {
-        let lower = line.trim().to_ascii_lowercase();
-        if lower.is_empty() {
-            return String::new();
-        }
-        if lower.contains("-----begin") && lower.contains("private key") {
-            self.private_key = true;
-        }
-        if self.private_key {
-            self.private_key = !lower.contains("-----end");
-            return "[已隐藏]".into();
-        }
-        let key: String = lower.chars().filter(char::is_ascii_alphanumeric).collect();
-        let labeled = [
-            "password",
-            "passwd",
-            "token",
-            "secret",
-            "apikey",
-            "authorization",
-            "bearer",
-            "credential",
-            "cookie",
-            "privatekey",
-            "accesskey",
-            "proxyauth",
-        ]
-        .iter()
-        .any(|label| key.contains(label));
-        let hide = self.pending
-            || labeled
-            || lower.contains("://") && lower.contains(['@', '?', '#'])
-            || [
-                "basic ",
-                "sk-",
-                "ghp_",
-                "gho_",
-                "ghu_",
-                "ghs_",
-                "github_pat_",
-                "npm_",
-                "_auth",
-                "auth:",
-                "auth=",
-            ]
-            .iter()
-            .any(|prefix| lower.contains(prefix));
-        self.pending = hide
-            && (lower.ends_with([':', '='])
-                || lower.ends_with("bearer")
-                || lower.ends_with("basic"));
-        if hide {
-            return "[已隐藏]".into();
-        }
-        let mut s = line.trim_end().to_owned();
-        if let Some(p) = profile.filter(|p| p.len() > 3) {
-            let placeholder = if p.contains('\\') { "%USERPROFILE%" } else { "~" };
-            for needle in [p.to_owned(), p.replace('\\', "/")] {
-                let lower_needle = needle.to_ascii_lowercase();
-                loop {
-                    let Some(pos) = s.to_ascii_lowercase().find(&lower_needle) else {
-                        break;
-                    };
-                    s.replace_range(pos..pos + needle.len(), placeholder);
-                }
-            }
-        }
-        s
-    }
-}
-
-pub(crate) fn sanitize_diag(raw: &str, profile: Option<&str>) -> String {
-    let cleaned = strip_ansi(raw);
-    let mut redactor = LogRedactor::default();
-    let mut lines: Vec<String> = cleaned
-        .lines()
-        .map(|l| redactor.line(l, profile))
-        .filter(|l| !l.trim().is_empty())
-        .collect();
-    if lines.len() > 8 {
-        lines.drain(..lines.len() - 8);
-    }
-    let mut out = String::new();
-    for line in lines {
-        let mut clipped: String = line.chars().take(160).collect();
-        if line.chars().count() > 160 {
-            clipped.push('…');
-        }
-        if !out.is_empty() {
-            if out.chars().count() + 1 + clipped.chars().count() > 600 {
-                break;
-            }
-            out.push('\n');
-        }
-        out.push_str(&clipped);
-    }
-    out
-}
-pub(crate) struct StreamResult {
-    pub status: std::process::ExitStatus,
-    pub out: String,
-    err: String,
-    cancelled: bool,
-}
-
-const UPDATE_LIMIT: Duration = Duration::from_secs(15 * 60);
-const STOP_LIMIT: Duration = Duration::from_secs(4);
-
-const PROBE_OUTPUT_LIMIT: usize = 64 * 1024;
-
-pub(crate) fn probe(cmd: &mut Command, seconds: u64) -> Result<StreamResult> {
-    run_process(
-        cmd,
-        None,
-        Duration::from_secs(seconds),
-        false,
-        &|_| {},
-        PROBE_OUTPUT_LIMIT,
-        None,
-    )
-}
-
-#[cfg(unix)]
-pub(crate) fn probe_with_limit(
-    cmd: &mut Command,
-    seconds: u64,
-    output_limit: usize,
-) -> Result<StreamResult> {
-    run_process(
-        cmd,
-        None,
-        Duration::from_secs(seconds),
-        false,
-        &|_| {},
-        output_limit,
-        None,
-    )
-}
-
-fn run_process(
-    cmd: &mut Command,
-    task: Option<&Task>,
-    timeout: Duration,
-    stream: bool,
-    stage: &impl Fn(&str),
-    output_limit: usize,
-    meter: Option<&crate::meter::TrafficMeter>,
-) -> Result<StreamResult> {
-    if task.is_some_and(Task::requested) {
-        return Err("已中止，未启动命令".into());
-    }
-    cmd.stdout(Stdio::piped()).stderr(if stream {
-        Stdio::piped()
-    } else {
-        Stdio::null()
-    });
-    let (job, mut child) =
-        crate::job::Job::spawn(cmd).map_err(|_| "无法安全启动子进程，请检查系统权限")?;
-    let started = Instant::now();
-    if stream {
-        stage("updating");
-    }
-    let (tx, rx) = mpsc::sync_channel(128);
-    let (done, outputs) = mpsc::channel();
-    let profile = user_home_str();
-    let read = |mut pipe: Box<dyn Read + Send>, stderr: bool| {
-        let (tx, done, profile) = (tx.clone(), done.clone(), profile.clone());
-        std::thread::spawn(move || {
-            // Probes use raw output internally only. Never expose it to the log channel.
-            let output = if stream {
-                Ok(read_stream_tail(pipe, 64 * 1024, tx, profile))
-            } else {
-                let mut bytes = Vec::new();
-                pipe.by_ref()
-                    .take(output_limit as u64 + 1)
-                    .read_to_end(&mut bytes)
-                    .map_err(|_| "无法读取检查结果")
-                    .and_then(|_| {
-                        if bytes.len() > output_limit {
-                            Err("检查输出过长")
-                        } else {
-                            Ok(bytes)
-                        }
-                    })
-            };
-            let _ = done.send((stderr, output));
-        });
-    };
-    read(Box::new(child.stdout.take().unwrap()), false);
-    if let Some(pipe) = child.stderr.take() {
-        read(Box::new(pipe), true);
-    }
-    drop(done);
-    drop(tx);
-    let mut last_emit = started - Duration::from_secs(2);
-    let mut last_net = started;
-    let mut prev_bytes = 0u64;
-    let mut smooth_bps = 0u64;
-    let mut zero_ticks = 0u8;
-    let mut pending_line = None;
-    let mut saw_bytes = false;
-    let mut stopping: Option<Instant> = None;
-    let mut timed_out = false;
-    let status = loop {
-        for ev in rx.try_iter().take(128) {
-            saw_bytes = true;
-            if let Some(line) = ev {
-                pending_line = Some(line);
-            }
-        }
-        if stream {
-            if let Some(m) = meter {
-                if last_net.elapsed() >= Duration::from_millis(500) {
-                    let dt = last_net.elapsed().as_secs_f64().max(0.1);
-                    let total = m.downloaded();
-                    let delta = total.saturating_sub(prev_bytes);
-                    prev_bytes = total;
-                    last_net = Instant::now();
-                    if delta > 0 {
-                        let inst = (delta as f64 / dt).round() as u64;
-                        smooth_bps = if smooth_bps == 0 {
-                            inst
-                        } else {
-                            (smooth_bps * 3 + inst * 7) / 10
-                        };
-                        zero_ticks = 0;
-                        saw_bytes = true;
-                    } else {
-                        zero_ticks = zero_ticks.saturating_add(1);
-                        if zero_ticks >= 2 {
-                            smooth_bps = 0;
-                        }
-                    }
-                    if total > 0 {
-                        stage(&format!("net:{total}:{smooth_bps}"));
-                    }
-                }
-            }
-        }
-        if saw_bytes && last_emit.elapsed() >= Duration::from_millis(900) {
-            if let Some(line) = pending_line.take() {
-                stage(&format!("live:{line}"));
-            } else {
-                stage("ping");
-            }
-            saw_bytes = false;
-            last_emit = Instant::now();
-        }
-        if let Some(status) = child.try_wait().map_err(|_| "无法确认命令退出状态")? {
-            if job.active().map_err(|_| "无法确认子进程退出状态")? == 0 {
-                break status;
-            }
-        }
-        if let Some(stop) = stopping {
-            if stop.elapsed() >= STOP_LIMIT {
-                return Err("未确认进程退出，请关闭对应 CLI 并重新检查安装".into());
-            }
-        } else {
-            timed_out = started.elapsed() >= timeout;
-            if timed_out {
-                job.stop()
-                    .map_err(|_| "命令超时且未确认退出，请关闭对应 CLI 并重新检查安装")?;
-                stopping = Some(Instant::now());
-            } else if task.is_some_and(|t| t.try_stop(|| job.stop(), stage)) {
-                stopping = Some(Instant::now());
-            }
-        }
-        std::thread::sleep(Duration::from_millis(50));
-    };
-    if timed_out {
-        return Err("命令超时，已停止进程".into());
-    }
-    let mut result = StreamResult {
-        status,
-        out: String::new(),
-        err: String::new(),
-        cancelled: stopping.is_some(),
-    };
-    for _ in 0..if stream { 2 } else { 1 } {
-        let (stderr, bytes) = outputs
-            .recv_timeout(Duration::from_secs(1))
-            .map_err(|_| "命令已退出，但无法收齐输出")?;
-        let text = String::from_utf8_lossy(&bytes?).into_owned();
-        if stderr {
-            result.err = text;
-        } else {
-            result.out = text;
-        }
-    }
-    Ok(result)
-}
-
-fn emit_diag(raw: &str, stage: &impl Fn(&str)) {
-    let profile = user_home_str();
-    let diag = sanitize_diag(raw, profile.as_deref());
-    if !diag.is_empty() {
-        stage(&format!("diag:{diag}"));
-    }
-}
-
-fn resolve_node_and_npm(root: &Path) -> Result<(PathBuf, PathBuf)> {
+pub(crate) fn resolve_node_and_npm(root: &Path) -> Result<(PathBuf, PathBuf)> {
     #[cfg(windows)]
     {
-        let _ = root;
-        let dir = PathBuf::from(env::var_os("ProgramFiles").ok_or("未找到 Node.js")?).join("nodejs");
-        let node = check_path(&dir, "node.exe")?;
-        let js = check_path(&dir, "node_modules/npm/bin/npm-cli.js")?;
-        Ok((node, js))
+        windows_resolve_node_and_npm(root)
     }
     #[cfg(target_os = "macos")]
     {
@@ -1517,17 +1120,15 @@ fn resolve_node_and_npm(root: &Path) -> Result<(PathBuf, PathBuf)> {
     }
 }
 
-fn npm(
+pub(crate) fn npm_install_pkg(
     task: &Task,
-    tool: Tool,
+    pkg: &str,
     root: &Path,
     target: &str,
     net: &Network,
     stage: &impl Fn(&str),
 ) -> std::result::Result<(String, bool), (String, String, bool)> {
     stable(target).map_err(|e| (e, String::new(), false))?;
-    let (pkg, _) = package_for(tool, root)
-        .ok_or_else(|| ("渠道不匹配".to_string(), String::new(), false))?;
     let scope = format!("{}:registry", pkg.split('/').next().unwrap());
     let (node, js) = resolve_node_and_npm(root).map_err(|e| (e, String::new(), false))?;
     stage("info:正在核对 npm 软件源");
@@ -1556,13 +1157,13 @@ fn npm(
     let reg_policy = classify_registry(&config.out, &scope);
     if reg_policy == RegistryPolicy::Blocked {
         return Err((
-            "当前 npm 源与官方查询来源不一致，未切换源，请沿原渠道更新".into(),
+            "当前 npm 源与官方查询来源不一致，未切换源，请沿原渠道操作".into(),
             String::new(),
             false,
         ));
     }
     if reg_policy == RegistryPolicy::PublicMirror {
-        stage("info:检测到本机使用公共镜像源，本次更新临时使用官方 npm 源（未改动本机配置）");
+        stage("info:检测到本机使用公共镜像源，本次操作临时使用官方 npm 源（未改动本机配置）");
     }
     let mut cmd = quiet(&node);
     #[cfg(target_os = "macos")]
@@ -1604,14 +1205,14 @@ fn npm(
         PROBE_OUTPUT_LIMIT,
         meter.as_ref(),
     )
-    .map_err(|e| (format!("npm 更新失败：{e}"), String::new(), false))?;
+    .map_err(|e| (format!("npm 操作失败：{e}"), String::new(), false))?;
     let raw = if res.err.trim().is_empty() {
         res.out
     } else {
         res.err
     };
     if res.cancelled {
-        return Err(("已中止本次更新".into(), raw, true));
+        return Err(("已中止本次操作".into(), raw, true));
     }
     if res.status.success() {
         return Ok((raw, false));
@@ -1633,6 +1234,19 @@ fn npm(
         "npm 未完成安装，请检查软件源和本机环境"
     };
     Err((msg.into(), raw, false))
+}
+
+fn npm(
+    task: &Task,
+    tool: Tool,
+    root: &Path,
+    target: &str,
+    net: &Network,
+    stage: &impl Fn(&str),
+) -> std::result::Result<(String, bool), (String, String, bool)> {
+    let (pkg, _) = package_for(tool, root)
+        .ok_or_else(|| ("渠道不匹配".to_string(), String::new(), false))?;
+    npm_install_pkg(task, pkg, root, target, net, stage)
 }
 pub fn upgrade(
     task: &Task,
@@ -1669,23 +1283,31 @@ pub fn upgrade(
             Err((msg, raw, c)) => (Err(msg), raw, c),
         }
     } else {
-        let update_args = native_update_args(tool);
+        let update_args = tool.native_update_args();
         #[cfg(windows)]
         let (mut command, extra_args, use_meter): (Command, &'static [&'static str], bool) = {
-            if tool == Claude && windows_winget_claude_entry(root)?.is_some() {
-                let winget = windows_winget_exe()?;
-                let mut c = quiet(&winget);
-                c.args([
-                    "upgrade",
-                    "--id",
-                    "Anthropic.ClaudeCode",
-                    "--exact",
-                    "--silent",
-                    "--accept-package-agreements",
-                    "--accept-source-agreements",
-                    "--disable-interactivity",
-                ]);
-                (c, &[], false)
+            if let Some(winget_id) = tool.spec().winget_id {
+                if windows_winget_claude_entry(root)?.is_some() {
+                    let winget = windows_winget_exe()?;
+                    let mut c = quiet(&winget);
+                    c.args([
+                        "upgrade",
+                        "--id",
+                        winget_id,
+                        "--exact",
+                        "--silent",
+                        "--accept-package-agreements",
+                        "--accept-source-agreements",
+                        "--disable-interactivity",
+                    ]);
+                    (c, &[], false)
+                } else {
+                    (
+                        quiet(&check_path(root, &format!("{}.exe", tool.name()))?),
+                        update_args,
+                        true,
+                    )
+                }
             } else {
                 (
                     quiet(&check_path(root, &format!("{}.exe", tool.name()))?),
@@ -1801,15 +1423,26 @@ pub fn upgrade(
         emit_diag(&raw_output, &stage);
         return Err(format!("已中止本次更新。当前本机版本为 {}", now.version));
     }
-    let checked = verify(result, now, target);
+    let checked = verify(result, now, from, target);
     if checked.is_err() {
         emit_diag(&raw_output, &stage);
     }
     checked
 }
-fn verify(result: Result<()>, now: Local, target: &str) -> Result<Local> {
+fn verify(result: Result<()>, now: Local, from: &str, target: &str) -> Result<Local> {
     result.map_err(|m| format!("{m}。实际版本 {}", now.version))?;
     if now.version != target {
+        if matches!(now.channel, "winget" | "homebrew") && now.version == from {
+            let repo_label = if now.channel == "winget" {
+                "WinGet"
+            } else {
+                "Homebrew"
+            };
+            return Err(format!(
+                "官方已发布 v{target}，但当前 {repo_label} 仓库尚未收录此版本（仍为 v{}），请稍后重试",
+                now.version
+            ));
+        }
         return Err(format!("未升至目标版本，实际版本为 {}", now.version));
     }
     Ok(now)
@@ -1860,6 +1493,16 @@ mod tests {
         assert!(!lines[1].contains("secret123"));
         assert!(lines[1].contains("[已隐藏]"));
     }
+    #[cfg(windows)]
+    #[test]
+    fn windows_node_and_npm_paths_have_no_verbatim_prefix_and_execute() {
+        let (node, js) = windows_resolve_node_and_npm(Path::new(".")).unwrap();
+        assert!(!node.to_string_lossy().starts_with(r"\\?\"));
+        assert!(!js.to_string_lossy().starts_with(r"\\?\"));
+        let res = probe(quiet(&node).arg(&js).arg("--version"), 8).unwrap();
+        assert!(res.status.success(), "npm-cli.js failed: {}", res.out);
+    }
+
     #[test]
     fn agy_manifest_selects_platform_url() {
         assert!(agy_manifest_for("windows", "x86_64")
@@ -1938,11 +1581,12 @@ mod tests {
     #[test]
     #[cfg(any(windows, unix))]
     fn probe_timeout_and_cancel_are_bounded() {
-        let task = Task(Arc::new(AtomicBool::new(false)));
+        use std::sync::atomic::Ordering;
+        let task = Task::from_flag(false);
         for cancel in [false, true] {
             #[cfg(windows)]
             let mut cmd = {
-                let mut c = quiet(&node_dir().unwrap().join("node.exe"));
+                let mut c = quiet(&windows_node_exe(Path::new(".")).unwrap());
                 c.args(["-e", "setTimeout(()=>{},30000)"]);
                 c
             };
@@ -1952,7 +1596,7 @@ mod tests {
                 c.arg("30");
                 c
             };
-            let flag = task.0.clone();
+            let flag = task.flag_clone();
             let signal = std::thread::spawn(move || {
                 std::thread::sleep(Duration::from_millis(200));
                 flag.store(cancel, Ordering::Release);
@@ -1978,7 +1622,7 @@ mod tests {
     }
     #[test]
     fn failed_stop_is_retryable() {
-        let task = Task(Arc::new(AtomicBool::new(true)));
+        let task = Task::from_flag(true);
         let event = std::cell::Cell::new(false);
         assert!(
             !task.try_stop(|| Err(std::io::ErrorKind::PermissionDenied.into()), &|e| {
@@ -1986,7 +1630,7 @@ mod tests {
             })
         );
         assert!(event.get() && !task.requested());
-        task.0.store(true, Ordering::Release);
+        task.set_requested(true);
         assert!(task.try_stop(|| Ok(()), &|_| panic!()));
     }
 
@@ -1995,7 +1639,7 @@ mod tests {
     fn closing_owner_handle_stops_the_command() {
         #[cfg(windows)]
         let mut cmd = {
-            let mut c = quiet(&node_dir().unwrap().join("node.exe"));
+            let mut c = quiet(&windows_node_exe(Path::new(".")).unwrap());
             c.args(["-e", "setTimeout(()=>{},30000)"]);
             c
         };
@@ -2093,14 +1737,18 @@ mod tests {
     }
     #[test]
     fn exit_zero_is_insufficient() {
-        let local = || Local {
+        let local = |channel: &'static str| Local {
             version: "2.6.5".into(),
             path: "test".into(),
-            channel: "native",
+            channel,
             conflict: None,
         };
-        assert!(verify(Ok(()), local(), "2.6.6").is_err());
-        assert!(verify(Err("failed".into()), local(), "2.6.5").is_err());
+        assert!(verify(Ok(()), local("native"), "2.6.5", "2.6.6").is_err());
+        assert!(verify(Err("failed".into()), local("native"), "2.6.5", "2.6.5").is_err());
+        let lag = verify(Ok(()), local("winget"), "2.6.5", "2.6.6").unwrap_err();
+        assert!(lag.contains("WinGet 仓库尚未收录"));
+        let brew_lag = verify(Ok(()), local("homebrew"), "2.6.5", "2.6.6").unwrap_err();
+        assert!(brew_lag.contains("Homebrew 仓库尚未收录"));
     }
     #[test]
     fn sanitizes_diagnostic_output() {
@@ -2219,7 +1867,7 @@ mod tests {
             .unwrap()
             .body
             .is_empty());
-        let task = Task(Arc::new(AtomicBool::new(false)));
+        let task = Task::from_flag(false);
         npm(&task, Opencode, &root, "2.6.5", &net, &|_| {})
             .map_err(|(e, _, _)| e)
             .unwrap();

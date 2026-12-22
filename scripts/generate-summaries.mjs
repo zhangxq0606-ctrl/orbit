@@ -16,6 +16,17 @@ export const REPOS = {
 
 const STABLE_RE = /^\d+\.\d+\.\d+$/;
 const TIMEOUT_MS = 60000;
+const MAX_FETCH_BYTES = 2 * 1024 * 1024;
+const MAX_FETCH_RETRIES = 2;
+
+function compareSemver(a, b) {
+  const pa = a.split(".").map(Number);
+  const pb = b.split(".").map(Number);
+  for (let i = 0; i < 3; i++) {
+    if (pa[i] !== pb[i]) return pa[i] - pb[i];
+  }
+  return 0;
+}
 
 export function buildReleaseUrl(tool, version) {
   const cfg = REPOS[tool];
@@ -90,6 +101,7 @@ export function parseAgyCliReleases(markdown) {
 export function pickLatestRelease(tool, releases) {
   const cfg = REPOS[tool];
   if (!cfg || !Array.isArray(releases)) return null;
+  let best = null;
   for (const item of releases) {
     if (!item || item.draft || item.prerelease) continue;
     const tag = typeof item.tag_name === "string" ? item.tag_name : "";
@@ -98,14 +110,16 @@ export function pickLatestRelease(tool, releases) {
     if (!STABLE_RE.test(version)) continue;
     const body = typeof item.body === "string" ? item.body.trim() : "";
     if (!body) continue;
-    return {
-      version,
-      body,
-      publishedAt: typeof item.published_at === "string" ? item.published_at : "",
-      sourceUrl: buildReleaseUrl(tool, version),
-    };
+    if (!best || compareSemver(version, best.version) > 0) {
+      best = {
+        version,
+        body,
+        publishedAt: typeof item.published_at === "string" ? item.published_at : "",
+        sourceUrl: buildReleaseUrl(tool, version),
+      };
+    }
   }
-  return null;
+  return best;
 }
 
 function clip(text, max) {
@@ -115,12 +129,34 @@ function clip(text, max) {
 export function extractJsonObject(raw) {
   if (typeof raw !== "string") throw new Error("Model output is not text");
   const trimmed = raw.trim().replace(/^```(?:json)?\s*/i, "").replace(/\s*```$/, "");
-  const start = trimmed.indexOf("{");
-  const end = trimmed.lastIndexOf("}");
-  if (start < 0 || end <= start) {
-    throw new Error("No JSON object found in model output");
+  // Scan balanced top-level braces so trailing explanation containing "{...}" does not break JSON.parse.
+  let inString = false;
+  let escaped = false;
+  let depth = 0;
+  let start = -1;
+  for (let i = 0; i < trimmed.length; i++) {
+    const ch = trimmed[i];
+    if (inString) {
+      if (escaped) escaped = false;
+      else if (ch === "\\") escaped = true;
+      else if (ch === '"') inString = false;
+      continue;
+    }
+    if (ch === '"') {
+      inString = true;
+    } else if (ch === "{") {
+      if (depth === 0) start = i;
+      depth++;
+    } else if (ch === "}") {
+      if (depth > 0) {
+        depth--;
+        if (depth === 0 && start >= 0) {
+          return JSON.parse(trimmed.slice(start, i + 1));
+        }
+      }
+    }
   }
-  return JSON.parse(trimmed.slice(start, end + 1));
+  throw new Error("No JSON object found in model output");
 }
 
 export function normalizeDraft(draft, meta) {
@@ -136,6 +172,9 @@ export function normalizeDraft(draft, meta) {
         .filter((c) => c.text.length > 0)
         .slice(0, 8)
     : [];
+  if (changes.length === 0) {
+    throw new Error("Summary changes cannot be empty");
+  }
   return {
     schema: 1,
     tool: meta.tool,
@@ -163,7 +202,7 @@ export function validateSummary(summary, expectedTool, expectedVersion) {
   if (typeof summary.tldr !== "string" || !summary.tldr.trim() || [...summary.tldr].length > 160) {
     return false;
   }
-  if (!Array.isArray(summary.changes) || summary.changes.length > 8) return false;
+  if (!Array.isArray(summary.changes) || summary.changes.length === 0 || summary.changes.length > 8) return false;
   for (const item of summary.changes) {
     if (!item || !ALLOWED_KINDS.has(item.kind)) return false;
     if (typeof item.text !== "string" || !item.text.trim() || [...item.text].length > 200) {
@@ -183,25 +222,53 @@ function validateApiBase(raw) {
   return u.href.replace(/\/+$/, "");
 }
 
-async function fetchJson(url, init = {}) {
-  const res = await fetch(url, { ...init, signal: AbortSignal.timeout(TIMEOUT_MS), redirect: "error" });
-  if (!res.ok) {
-    throw new Error(`HTTP ${res.status} from ${new URL(url).origin}`);
+async function readBoundedText(res, maxBytes = MAX_FETCH_BYTES) {
+  if (!res.body) return "";
+  const reader = res.body.getReader();
+  const chunks = [];
+  let total = 0;
+  while (true) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    total += value.byteLength;
+    if (total > maxBytes) {
+      await reader.cancel();
+      throw new Error(`Response exceeded ${maxBytes} bytes`);
+    }
+    chunks.push(value);
   }
-  return res.json();
+  return Buffer.concat(chunks).toString("utf8");
+}
+
+async function fetchText(url, init = {}) {
+  let lastError;
+  for (let attempt = 0; attempt <= MAX_FETCH_RETRIES; attempt++) {
+    try {
+      const res = await fetch(url, { ...init, signal: AbortSignal.timeout(TIMEOUT_MS), redirect: "error" });
+      if (res.ok) return await readBoundedText(res);
+      const retryable = res.status === 429 || res.status >= 500;
+      const err = new Error(`HTTP ${res.status} from ${new URL(url).origin}`);
+      err.retryable = retryable;
+      throw err;
+    } catch (error) {
+      lastError = error;
+      if (error?.retryable === false || attempt === MAX_FETCH_RETRIES) throw lastError;
+    }
+    await new Promise((r) => setTimeout(r, 800 * (attempt + 1)));
+  }
+  throw lastError;
+}
+
+async function fetchJson(url, init = {}) {
+  const text = await fetchText(url, init);
+  return JSON.parse(text);
 }
 
 async function fetchLatestRelease(tool) {
   if (tool === "agy") {
-    const res = await fetch(AGY_CHANGELOG_MD, {
+    const md = await fetchText(AGY_CHANGELOG_MD, {
       headers: { "User-Agent": "cli-library-summary-generator/0.1" },
-      signal: AbortSignal.timeout(TIMEOUT_MS),
-      redirect: "error",
     });
-    if (!res.ok) {
-      throw new Error(`HTTP ${res.status} from ${new URL(AGY_CHANGELOG_MD).origin}`);
-    }
-    const md = await res.text();
     return parseAgyCliReleases(md)[0] || null;
   }
   const { repo } = REPOS[tool];
@@ -241,6 +308,7 @@ async function callModel({ apiBase, apiKey, model, tool, release }) {
     body: JSON.stringify({
       model,
       temperature: 0.2,
+      max_tokens: 1024,
       messages: [
         { role: "system", content: systemPrompt },
         { role: "user", content: userPrompt },
@@ -286,11 +354,27 @@ function replaceJson(path, content) {
   }
 }
 
+function classifyError(error) {
+  if (!(error instanceof Error)) return "unknown";
+  const msg = error.message || "";
+  const http = msg.match(/^HTTP (\d{3})\b/);
+  if (http) return `HTTP ${http[1]}`;
+  if (error.name === "TimeoutError" || /timeout|aborted/i.test(msg)) return "timeout";
+  if (msg.includes("exceeded")) return "oversize";
+  if (error instanceof SyntaxError || msg.includes("No JSON object")) return "invalid JSON";
+  if (msg.includes("changes cannot be empty")) return "empty changes";
+  if (msg.includes("tldr cannot be empty")) return "empty tldr";
+  if (msg.includes("Invalid summary")) return "invalid schema";
+  return error.name && error.name !== "Error" ? error.name : "failed";
+}
+
 export async function generateBatch(args, latest, summarize) {
   const tools = args.tool ? [args.tool] : Object.keys(REPOS);
   const outRoot = resolve(args.out);
   const failed = [];
   let completed = 0;
+  let wrote = 0;
+  let cachedCount = 0;
   for (const tool of tools) {
     if (!Object.hasOwn(REPOS, tool)) throw new Error(`Unsupported tool: ${tool}`);
     let stage = "source";
@@ -314,9 +398,19 @@ export async function generateBatch(args, latest, summarize) {
         }
       }
       if (validateSummary(existing, tool, release.version)) {
-        if (tool === "agy" && !args.dryRun)
-          replaceJson(join(dir, "latest.json"), JSON.stringify(existing, null, 2) + "\n");
+        let repairedLatest = false;
+        if (tool === "agy" && !args.dryRun) {
+          const latestPath = join(dir, "latest.json");
+          const serialized = JSON.stringify(existing, null, 2) + "\n";
+          const currentLatest = existsSync(latestPath) ? readFileSync(latestPath, "utf8") : "";
+          if (currentLatest !== serialized) {
+            replaceJson(latestPath, serialized);
+            repairedLatest = true;
+          }
+        }
         console.log(`[cached] ${tool} ${release.version}`);
+        if (repairedLatest) wrote++;
+        else cachedCount++;
       } else if (args.dryRun) {
         console.log(`[plan] ${tool} ${release.version} -> ${target}${args.force ? " (force)" : ""}`);
       } else {
@@ -331,19 +425,20 @@ export async function generateBatch(args, latest, summarize) {
         replaceJson(target, serialized);
         if (tool === "agy") replaceJson(join(dir, "latest.json"), serialized);
         console.log(`[wrote] ${tool} ${release.version}`);
+        wrote++;
       }
       completed++;
-    } catch {
-      // Upstream responses may contain private text. Report only the tool and stage.
-      failed.push(`${tool} (${stage})`);
+    } catch (error) {
+      // Upstream responses may contain private text. Report only the tool, stage and sanitized error class.
+      failed.push(`${tool} (${stage}: ${classifyError(error)})`);
     }
   }
   if (failed.length) {
-    const report = `Summary failures: ${failed.join(", ")}. Completed: ${completed}.`;
-    if (!completed) throw new Error(report);
+    const report = `Summary failures: ${failed.join(", ")}. Wrote: ${wrote}, Cached: ${cachedCount}, Completed: ${completed}.`;
+    if (wrote === 0) throw new Error(report);
     console.warn(`::warning::${report}`);
   }
-  return { completed, failed };
+  return { completed, wrote, cached: cachedCount, failed };
 }
 
 async function main() {

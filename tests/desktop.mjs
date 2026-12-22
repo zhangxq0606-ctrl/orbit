@@ -1,7 +1,8 @@
 import { chromium } from "playwright-core";
 import { spawn, execFileSync } from "node:child_process";
 import { resolve, join } from "node:path";
-import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, existsSync, readFileSync, writeFileSync } from "node:fs";
+import { dirname } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import assert from "node:assert/strict";
 
@@ -10,7 +11,15 @@ mkdirSync(".tmp", { recursive: true });
 const base = mkdtempSync(resolve(".tmp/desktop-")),
   prefix = join(base, "npm");
 console.log(base);
-const node = join(process.env.ProgramFiles, "nodejs");
+const candidateNodeDirs = [
+  process.env.ORBIT_NODE_DIR,
+  dirname(process.execPath),
+  process.env.ProgramFiles ? join(process.env.ProgramFiles, "nodejs") : "",
+].filter(Boolean);
+const node = candidateNodeDirs.find(
+  (dir) => existsSync(join(dir, "node.exe")) && existsSync(join(dir, "node_modules/npm/bin/npm-cli.js")),
+);
+assert.ok(node, `Cannot locate node.exe and npm-cli.js in: ${candidateNodeDirs.join(", ")}`);
 const env = { ...process.env };
 for (const key in env)
   if (["path", "appdata", "localappdata"].includes(key.toLowerCase()))
@@ -210,8 +219,7 @@ async function run(mode) {
     await page.getByRole("button", { name: /全部更新 · 2/ }).click();
     await rail.getByText("排队中").waitFor();
     await activeArticle
-      .locator("section")
-      .getByText(/正在运行 npm/)
+      .locator("section .pulse-box")
       .waitFor();
     await rail.getByRole("button", { name: /Claude Code/ }).click();
     await activeArticle.getByRole("heading", { name: "Claude Code" }).waitFor();

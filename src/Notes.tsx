@@ -233,6 +233,10 @@ export function OrbitalTrack({
   );
 }
 
+// Keep summary dedup and failure cooldown across Page unmounts when switching tools rapidly.
+const sharedRetryAt = new Map<string, number>();
+const sharedInflight = new Map<string, Promise<Summary | null>>();
+
 export function Notes({
   tool,
   version,
@@ -240,6 +244,8 @@ export function Notes({
   proxy,
   fresh,
   cacheGen = 0,
+  initialOpen = false,
+  onToggleOpen,
 }: {
   tool: Id;
   version: string;
@@ -247,18 +253,19 @@ export function Notes({
   proxy: string;
   fresh: boolean;
   cacheGen?: number;
+  initialOpen?: boolean;
+  onToggleOpen?: (open: boolean) => void;
 }) {
   const [notes, setNotes] = useState(() => readNotes(tool));
   const [summaries, setSummaries] = useState(() => readSummaries(tool));
   const [selected, setSelected] = useState(version);
+  const [isOpen, setIsOpen] = useState(initialOpen);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   const [probing, setProbing] = useState(false);
   const [latestSummary, setLatestSummary] = useState<Summary | null>(null);
   const [latestNote, setLatestNote] = useState<Note | null>(null);
   const [showLatest, setShowLatest] = useState(false);
-  const retryAt = useRef(new Map<string, number>());
-  const inflight = useRef(new Map<string, Promise<Summary | null>>());
   const scope = useRef(requestScope());
   const summaryRows = useRef(summaries);
   const noteRows = useRef(notes);
@@ -273,40 +280,64 @@ export function Notes({
     return lifetime.close;
   }, []);
 
+  useEffect(() => {
+    if (cacheGen > 0) {
+      for (const key of sharedRetryAt.keys()) {
+        if (key.startsWith(`${tool}:`)) sharedRetryAt.delete(key);
+      }
+    }
+  }, [cacheGen, tool]);
+
   async function fetchSummary(v: string): Promise<Summary | null> {
     const cached = summaryRows.current.find((s) => s.version === v);
     if (cached && isFresh(cached.checkedAt)) return cached;
-    const existing = inflight.current.get(v);
-    if (existing) return existing;
-    if ((retryAt.current.get(v) ?? 0) > Date.now()) return cached ?? null;
+    const reqKey = `${tool}:${v}:${proxy}`;
+    const existing = sharedInflight.get(reqKey);
+    if (existing) {
+      const found = await existing;
+      if (found && scope.current.valid()) {
+        const next = [
+          found,
+          ...summaryRows.current.filter(
+            (s) => s.version !== v && (s.version === current || s.version === version),
+          ),
+        ];
+        summaryRows.current = next;
+        setSummaries(next);
+      }
+      return found;
+    }
+    if ((sharedRetryAt.get(reqKey) ?? 0) > Date.now()) return cached ?? null;
     const owner = scope.current;
     const req = (async () => {
       try {
         const found = await invoke<Summary | null>("summary", { tool, version: v, proxy });
-        if (!owner.valid()) return null;
         if (found && found.version === v && found.tool === tool) {
           const updated = { ...found, checkedAt: Date.now() };
-          const next = [
-            updated,
-            ...summaryRows.current.filter((s) =>
-              s.version !== v && (s.version === current || s.version === version)),
-          ];
-          summaryRows.current = next;
-          setSummaries(next);
-          if (!owner.save(summaryKey(tool), next)) setError("仅本次保留，无法写入缓存");
+          if (owner.valid()) {
+            const next = [
+              updated,
+              ...summaryRows.current.filter(
+                (s) => s.version !== v && (s.version === current || s.version === version),
+              ),
+            ];
+            summaryRows.current = next;
+            setSummaries(next);
+            if (!owner.save(summaryKey(tool), next)) setError("仅本次保留，无法写入缓存");
+          }
           return updated;
         }
       } catch {
         // Offline: retain the last good summary or fall back to official notes.
       }
-      if (owner.valid()) retryAt.current.set(v, Date.now() + retryDelay);
+      sharedRetryAt.set(reqKey, Date.now() + retryDelay);
       return cached ?? null;
     })();
-    inflight.current.set(v, req);
+    sharedInflight.set(reqKey, req);
     try {
       return await req;
     } finally {
-      if (inflight.current.get(v) === req) inflight.current.delete(v);
+      if (sharedInflight.get(reqKey) === req) sharedInflight.delete(reqKey);
     }
   }
 
@@ -375,7 +406,7 @@ export function Notes({
   }
 
   async function retry(v: string) {
-    retryAt.current.delete(v);
+    sharedRetryAt.delete(`${tool}:${v}:${proxy}`);
     await load(v);
   }
 
@@ -398,11 +429,19 @@ export function Notes({
     </button>
   );
 
+  useEffect(() => {
+    if (initialOpen) void load(active);
+  }, []);
+
   return (
     <details
       className="fold-sec"
+      open={isOpen}
       onToggle={(e) => {
-        if (e.currentTarget.open) void load(active);
+        const nextOpen = e.currentTarget.open;
+        setIsOpen(nextOpen);
+        onToggleOpen?.(nextOpen);
+        if (nextOpen) void load(active);
       }}
     >
       <summary>

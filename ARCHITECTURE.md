@@ -4,29 +4,28 @@
 
 桌面端采用 Tauri 2 与系统 WebView，避免随每个应用分发浏览器内核。React、TypeScript 和 Vite 负责界面，Rust 管理进程与网络。代价是两端渲染差异需要真机复核。
 
-- [深空背景](src/space) 使用本地 WebP 星空、颗粒和五款行星扇区。[行星组件](src/Horizon.tsx) 统一系统与手动减弱偏好、窗口焦点和可见性。[样式](src/style.css) 以等比扇区拼接模拟极轴自转，切换时仅保留进出两层，阅读时降低亮度。失焦暂停自转与画布，减弱模式保留静态星景。背景、地平线与黑洞不跟随指针，黑洞沿用原始粒子和星点，按显示刷新节奏绘制，无额外帧率上限。
+- [深空背景](src/space) 使用本地 WebP 星空、颗粒和五款行星扇区。[行星组件](src/Horizon.tsx) 统一系统与手动减弱偏好、窗口焦点和可见性。[样式](src/style.css) 以等比扇区拼接模拟极轴自转，切换时仅保留进出两层，阅读时降低亮度。失焦暂停自转与画布，减弱模式保留静态星景。背景、地平线与黑洞不跟随指针；[天体画布](src/BlackHole.tsx) 裁回右上局部（`560×480`）并离屏缓存静态光子环与吸积盘骨架，窗口隐藏或切入设置页 1.2 秒后自动缩容释放 Canvas 显存缓冲。
 - [更新轨道](src/updateOrbit.ts) 只读取当前工具状态，复用黑洞画布。未跳过的可用版本与排队任务显示彗星，实际执行时向内收拢并保持绕行，不表示百分比。复核成功或失败时分别播放一次吸入光波或琥珀色扰动。切换工具、隐藏窗口和减弱动效时不补播历史结果。
-- [交互动效](src/interaction.ts) 按当前可见位置重定向侧栏指示器，刷新旋转绑定实际检查状态。全量手动检查触发单次光波。原生折叠区通过 CSS 渐进增强，减弱模式直接切换；银河尚未开放，导航下划线仅在预告期间临时移位。
-- [界面](src/main.tsx) 采用纯深色单主题的连页索引，配合 [天体画布](src/BlackHole.tsx)（Canvas 2D 参数化吸积盘，支持设置内手动减弱动效与系统偏好）与 [图标模块](src/Icons.tsx)（单例 SVG 渐变定义）。每款工具的本机、缓存、实时查询与执行状态彼此独立；五个详情页叠放保留各自滚动位置。更新说明由 [阅读组件](src/Notes.tsx) 以 2B 分节呼吸轨渲染中文摘要，底部仅留唯一 `官方发布页 ↗`（无摘要时自动页内排版兜底官方日志）；左下角由 [独立设置页](src/SettingsPage.tsx) 聚合网络设置、偏好（减弱黑洞动效、清空摘要缓存）与关于 Orbit（含 2B 轨线内置更新日志）；恒星页内由 [上下文面板](src/ContextPanel.tsx) 原地管理三款原生支持工具的窗口与压缩参数；安装位置与更新历史收进底部轻注脚弹窗；失败时自动展开脱敏执行记录并支持一键复制。排序、选中项、跳过版本、执行历史、动效偏好与代理模式仅存本地。
-- [任务管理](src/library.ts) 并行读、串行写。排队任务可撤出，执行中允许切换详情。跨主版本与 Codex 排除在批量更新外，逐项确认。失败不影响后续任务。手动重试前刷新本机与远端状态，只有仍符合相同更新条件才继续。
-- [桌面桥接](src-tauri/src/main.rs) 开放本机检测、版本查询、单版原文、更新、代理检测、受限官方页面及三款 CLI 的上下文读写与上一版恢复命令。界面不能传任意路径或命令。[上下文引擎](src-tauri/src/context.rs) 仅从用户主目录受控解析三家配置：Codex 原子读写 `~/.codex/model-catalog.json` 并只读体检 `~/.codex/config.toml`（绝不直改主配置，未挂载或存在全局覆盖时由前端生成含精确路径的 Agent 配置提示词）；OpenCode 以零依赖 JSONC 字节定位修补 `~/.config/opencode/opencode.jsonc`（已有 .json 且无 .jsonc 时使用 .json，写前反解析校验）；Kimi Code 通过 toml_edit 解析原文并复验候选内容，更新 `~/.kimi-code/config.toml` 的 `[loop_control]`（保留既有 `[[hooks]]` 与注释）。[写入保护](src-tauri/src/safety.rs) 用本地文件锁防止同一用户下多实例同时写入。进程检查匹配可执行文件路径或 Kimi 入口命令行，无法覆盖所有包装器。更新期间拦截关闭并提示原因。缓存按工具保存版本与时间，不作为写入依据。
-- 上下文保存使用同目录 .orbit-write.lock 串行化 Orbit 写入，临时文件同步后再核对原文并替换。Codex 同步只补缺失模型和字段，拒绝空列表、重复标识、缺失窗口和损坏文件。已有文件改写前保存一份 .文件名.orbit-undo，包含改前和改后全文及版本号，明文留在同目录，可能含凭证。首次创建无旧版。界面只传工具与备份版本号，恢复需确认，当前内容仍匹配才允许整份替换，恢复也能撤回。外部编辑器不共享此锁，核对与替换之间仍有极短竞争窗口。
-- [更新引擎](src-tauri/src/engine.rs) 仅启用 Windows x64 常见渠道。检查 PATH、安装位置、包装脚本、包元数据和实际版本。发现入口冲突时仍保留只读版本展示并标记冲突来源路径，仅阻止写入更新；WindowsApps 下 Codex 桌面内置程序单独排除。路径核对不能证明发行者身份。目标版本变化或原位置版本复核不符时不报成功。更新命令采用双线程流式读取（先按行遮盖常见凭证、带查询参数或账密的地址、私钥块与超长行，再保留末尾 64 KB），边执行边在 Rust 侧脱敏并按 ~1 秒节流向前端推送实时心跳（`ping` / `live:`）；静默 ≥45 秒或运行 ≥60 秒可确认中止，复核阶段不再中止。每次更新有独立任务标识，拒绝过期请求。中止接口只确认收到请求，退出和版本复核分别记录，失败可重试；失败或未达目标时经脱敏（隐去 ANSI、凭证值、URL 账密与用户目录）后通过 `diag:` 事件写入折叠执行记录，不污染主报错文案。npm 渠道检测到全局为常见公共镜像（如 npmmirror）且未覆写私有作用域源时，当次临时指定 `--registry=https://registry.npmjs.org/`（不改本机 `.npmrc`）；私有或未知作用域源仍严格拦截。
-- [网络](src-tauri/src/network.rs) 自动模式优先继承已有代理环境，未配置时尝试 Windows 单地址或 `http=`/`https=` 分段静态代理（拒绝 socks/带路径/带账密配置）。自动模式沿用环境中的 NO_PROXY，静态代理也向更新程序传递该列表。手动回环 HTTP 端口优先于环境绕过列表，直连禁用客户端代理并向子进程传入 NO_PROXY=*。两种显式模式清除子进程继承的 npm 代理及绕过变量，不改系统设置。官方版本请求禁用自动重定向，遇到 3xx 明确提示已停止自动跟随；断连探测覆盖 `127.0.0.1` 与 `localhost`。诊断请求实际版本源，npm 额外检测主包响应头（区分 403/405 拒绝探测与 3xx 跳转），不能保证所有依赖、PAC 或外部工具都遵循同一代理。
+- [交互动效](src/interaction.ts) 按当前可见位置重定向侧栏指示器，刷新旋转绑定实际检查状态。全量手动检查触发单次光波。原生折叠区通过 CSS 渐进增强，减弱模式直接切换；顶栏聚焦单核品牌与全局操作，不再保留未成型的「银河」占位。
+- [界面](src/main.tsx) 采用纯深色单主题的连页索引，配合 [工具注册表](src/tools.ts)、[容错存储](src/storage.ts)、[天体画布](src/BlackHole.tsx)（右上局部画布，按真实时间步长归一化 60fps 基准防高刷超速，滚动淡出由 CSS 变量直驱零重渲染，支持设置内手动减弱动效与系统偏好）与 [图标模块](src/Icons.tsx)（五款官方精确矢量标志与单例 SVG 渐变定义）。详情页改为按需挂载当前选中项（内存保留滚动位置），1 秒更新计时器与网速波形收口至 [遥测组件](src/components/PulseBox.tsx)，结构化脱敏诊断收口至 [诊断抽屉](src/components/DiagDrawer.tsx)，路径与受控卸载收口至 [信息弹窗](src/components/InfoModal.tsx)，顶层包裹 [错误边界](src/components/ErrorBoundary.tsx) 防异常缓存白屏。更新说明由 [阅读组件](src/Notes.tsx) 渲染中文摘要；左下角由 [独立设置页](src/SettingsPage.tsx) 聚合网络设置、偏好、关于 Orbit 及后台免限流应用新版本提醒；恒星页内由 [上下文面板](src/ContextPanel.tsx) 原地管理三款原生支持工具的窗口与压缩参数。
+- [任务管理](src/library.ts) 并行读、串行写，统一编排更新、一键官方安装与受控卸载。排队任务可撤出，执行中允许切换详情；跨主版本与 Codex 排除在批量更新外，逐项确认。队列运行、切换间隙与暂停态均向后端同步关窗保护，失败清理与队列网络复查解耦防竞态；结构化日志固定 24 小时制时间戳。
+- [桌面桥接](src-tauri/src/main.rs) 开放本机检测、版本查询、单版原文、更新、受控安装与卸载（[生命周期模块](src-tauri/src/lifecycle.rs)）、应用新版本提醒、代理检测、队列关窗态同步、受限官方页面（严格 URL 校验并在 Unix 回收子进程）及三款 CLI 的上下文读写与上一版恢复命令；版本缓存原子写入 `cache/` 子目录，并向 `logs/orbit.log` 落盘脱敏滚动诊断日志。[工具目录](src-tauri/src/catalog.rs) 收口五款 CLI 元信息与按平台区分的 npm 入口路径；[子进程与脱敏](src-tauri/src/process.rs) 统一进程组运行、CSI/OSC 控制符清洗与流式脱敏。[上下文引擎](src-tauri/src/context.rs) 依托 [配置存储](src-tauri/src/config_store.rs)（统一用户目录、跨进程锁、Unix 保留 `0600` 权限与锁死 `.orbit-undo`、UTF-8 BOM 兼容、首次写入失败清理孤儿备份）与 [无损 JSONC](src-tauri/src/jsonc.rs)（兼容 BOM 并保持行尾注释归属）受控读写三家配置，Codex 体检统一使用 `toml_edit`。[写入保护](src-tauri/src/safety.rs) 用本地文件锁防多实例写入，macOS 通过 `ps comm` 与带空格边界前缀检测占用，Windows 规范化路径并对无权读路径的同名提权进程保守拦截。
+- [更新引擎](src-tauri/src/engine.rs) 覆盖 Windows x64 与 macOS Apple Silicon 常见渠道（原生二进制、官方脚本、npm、WinGet 与 Homebrew），Windows 支持 PATH / nvm / fnm / Volta / Scoop / 默认目录自动探测 Node 与 npm，明确区分官方已发版但 WinGet/Homebrew 仓库尚未收录的情况；HTTP 重试基于结构化瞬态错误且响应体积统一做 `limit + 1` 显式判超限。更新与安装共用 [流量计量](src-tauri/src/meter.rs)（`127.0.0.1:0`，每次生成随机 `Proxy-Authorization` 口令校验、剥离鉴权头与强制短连接防 120 秒假死、退出/中止时即时切断全部存量隧道、拦截回环 SSRF）。
+- [网络](src-tauri/src/network.rs) 内置 5 秒 TTL 系统代理探测缓存与按路由键复用的共享 HTTP 客户端，自动模式读取环境变量并补齐 Windows `ProxyOverride` 与 macOS `ExceptionsList` 系统绕过列表；手动回环 HTTP 端口优先于环境绕过列表，直连禁用客户端代理并向子进程传入 `NO_PROXY=*`。官方版本请求禁用自动重定向；设置页连通性诊断并行探测 `registry.npmjs.org/-/ping` 与 `HEAD github.com`。
 - [桌面测试](tests/desktop.mjs) 在 .tmp 新建独立 APPDATA、PATH、WebView2 数据与 npm 前缀，安装两款旧版。仅测试进程使用回环调试，点击更新前核对两个目标的路径。
 
 ## 已接入渠道
 
-- Codex 通过 `HEAD https://github.com/openai/codex/releases/latest` 的跳转头严格校验 `rust-v` 稳定版本（不走限流的 GitHub REST API，不自动跟随跳转）。用户本地 Programs/OpenAI/Codex/bin 下的原生程序调用 update，提示可能重启服务。
-- Claude Code 查询 downloads.claude.ai 发布渠道。读取用户设置的 stable 或 latest，缺省 latest。用户 .local/bin 原生程序调用 update，不推断组织策略。
-- Antigravity 查询 Google Windows amd64 清单，用户本地 agy/bin 原生程序调用 update，原文跳转官方日志。
-- OpenCode 2 与 Kimi Code 使用用户级 npm 目录。核对官方源与作用域，要求标准 Program Files Node。按包名查询 npm latest 并指定版本更新至原前缀。原文分别读取 anomalyco/opencode 和 MoonshotAI/kimi-code 的 CLI 标签。
+- Codex 通过 `HEAD https://github.com/openai/codex/releases/latest` 的跳转头严格校验 `rust-v` 稳定版本（不走限流的 GitHub REST API，不自动跟随跳转）。支持 Windows 原生程序与 npm 渠道、macOS Homebrew 与原生渠道。
+- Claude Code 查询 downloads.claude.ai 发布渠道，读取用户设置的 stable 或 latest（缺省 latest）。支持 Windows 原生程序与 WinGet 渠道、macOS 原生程序与 Homebrew 渠道。
+- Antigravity 查询 Google 对应平台（Windows amd64 / macOS darwin_arm64）清单，支持原生程序与 macOS Homebrew 渠道，原文读取官方 Markdown 日志。
+- OpenCode 2 与 Kimi Code 支持用户级 npm 目录（核对官方源与作用域），并在 macOS 同时支持官方脚本与 Homebrew 渠道。原文分别读取 anomalyco/opencode 和 MoonshotAI/kimi-code 的 CLI 发布标签。
 
-Windows x64 使用[独立进程组](src-tauri/src/job.rs)（Job Object）。命令挂起创建，加入组后才恢复执行。确认主进程退出且组内无活动进程后收尾，关闭组句柄时系统清理剩余进程。检查系统代理每次限 3 秒，版本及占用检查各 8 秒，npm 源检查 12 秒。安装命令限 15 分钟，中止后等退出最多 4 秒，读流收尾每路最多 1 秒。中止接口 5 秒无回执或受理后 8 秒仍未确认退出时恢复重试入口。
+Windows x64 使用[独立进程组](src-tauri/src/job.rs)（Job Object），macOS/Unix 使用 POSIX 独立进程组（`process_group(0)` + `kill(-pgid, SIGKILL)`）。Windows 命令挂起创建、加入组后再恢复执行，确认主进程退出且组内无活动进程后收尾，关闭组句柄时系统清理剩余进程。检查系统代理每次限 3 秒，版本及占用检查各 8 秒，npm 源检查 12 秒。安装命令限 15 分钟，中止后等退出最多 4 秒，读流收尾每路最多 1 秒。中止接口 5 秒无回执或受理后 8 秒仍未确认退出时恢复重试入口。
 
 写入前记下待核对版本，重新打开或手动检查时先核对本机安装，不自动续写。安装缺失或入口冲突时保留记录，能确认版本时再写入历史并清除待复核标记。中止不会撤销安装程序已完成的写入。单项失败后按队列中各工具的 HTTPS 版本源核对本地代理。仅暂停确认受断连影响的项，其余按原顺序继续。探测异常不新增暂停，手动恢复时仍无法核实的项保留暂停。
 
-[更新说明](src-tauri/src/releases.rs) 仅在用户展开或切换且没有对应缓存时按标签查询 GitHub 单版发布（Codex / Claude Code / OpenCode / Kimi Code）或读取 Google 官方 Markdown 日志（`https://antigravity.google/docs/changelog.md` 中 `?tab=cli` 章节），校验版本、稳定状态和正文。每次写入仅缓存当前版与最近查到的版本，不请求发布列表。若 Google 官方日志滞后于客户端最新二进制版本，客户端如实提示并支持按需查看最近已收录版本（绝不冒充当前版）。GitHub 返回 403 或 429 且明确告知额度为零时，提示稍后重试。原文读取失败不改变版本检查结果。
+[更新说明](src-tauri/src/releases.rs) 仅在用户展开或切换且没有对应缓存时读取：四款 GitHub 托管工具（Codex / Claude Code / OpenCode / Kimi Code）改走免限流 `releases.atom` 与单版标签页提取（不走匿名 GitHub REST API），Antigravity 读取 Google 官方 Markdown 日志（`https://antigravity.google/docs/changelog.md` 中 `?tab=cli` 章节），校验版本、稳定状态和正文。每次写入仅缓存当前版与最近查到的版本。若 Google 官方日志滞后于客户端最新二进制版本，客户端如实提示并支持按需查看最近已收录版本（绝不冒充当前版）。原文读取失败不改变版本检查结果。
 
 [中文摘要](src-tauri/src/summaries.rs) 定义纯静态单版 JSON 契约（`schema: 1`，按工具与精确版本寻址，限 64 KB，校验 `sourceUrl` 须与官方发布页完全一致，现已覆盖全部五款 CLI，其中 Antigravity 额外维护 `agy/latest.json` 供官网滞后时按需展开）。客户端不内置密钥，也不允许界面传入任意摘要 URL，仅在 Rust 侧按优先级读取受控环境变量 `CLI_LIBRARY_SUMMARY_DIR`（绝对路径且防越界，用于本地验收）、`CLI_LIBRARY_SUMMARY_URL`（仅 https 或本机回环，禁用重定向；传 `off`/`none` 可显式关闭）或内置默认只读地址 `https://orbit-data.captainxq.me`（Cloudflare Pages 托管）。缺失、断网或校验失败时静默回退排版后的官方日志；命中摘要时以 2B 分节呼吸轨呈现，底部仅留唯一官方发布页入口（不设页内英文切换）。
 
@@ -42,4 +41,4 @@ Windows x64 使用[独立进程组](src-tauri/src/job.rs)（Job Object）。命�
 - **检查与执行**。按实际安装渠道查询版本，区分本地结果、缓存和本次查询。执行前复查目标与来源，调用官方支持的工具或原包管理器。执行后复核同一安装的版本，将命令结束与版本验证分开记录。
 - **反馈契约**。按渠道提供可确认的运行状态，阶段、速度、进度、诊断和重试能力均可缺省。无可靠数据时不插值、不编造阶段。重试前核查上次任务是否结束及目标版本是否已生效。
 - **发布说明**。按工具与发布版本关联官方发布页和单版中文摘要。生成端放在海外（如 GitHub Actions）预生成纯静态 JSON，国内云服务器按需仅作纯静态镜像托管，不设实时调模型后端 API；客户端独立访问官方来源，不提交本地配置、账号或执行日志。
-- **生态扩展**。未来按 Agent 与资源的关联支持双向查询，保留用户级和项目级来源。发现文件、已配置、已启用、运行正常分别需要独立证据。轨道只负责导航，不决定数据组织。
+- **可扩展与留白边界**。`v0.2.0` 重点通过声明式工具目录、统一渠道适配层、结构化错误/进度契约与前端按需挂载完成架构升级；第二主视图（未来在只读「星轨」或共享「卫星」间择一）仅保留扩展槽，不在本体体验未打穿前耦合进核心路径。

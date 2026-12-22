@@ -14,11 +14,18 @@ import {
   validateSummary,
 } from "./generate-summaries.mjs";
 
-test("pickLatestRelease skips drafts, prereleases, and unrelated tags", () => {
+test("pickLatestRelease skips drafts, prereleases, unrelated tags, and picks highest semver", () => {
   const releases = [
     { tag_name: "kimi-code-desktop@9.9.9", body: "desktop", draft: false, prerelease: false },
     { tag_name: "@moonshot-ai/kimi-code@2.11.0-beta.1", body: "beta", draft: false, prerelease: true },
     { tag_name: "@moonshot-ai/kimi-code@2.10.2", body: "  ", draft: false, prerelease: false },
+    {
+      tag_name: "@moonshot-ai/kimi-code@1.9.5",
+      body: "Backport patch on maintenance branch.",
+      published_at: "2026-12-21T01:00:00Z",
+      draft: false,
+      prerelease: false,
+    },
     {
       tag_name: "@moonshot-ai/kimi-code@2.10.1",
       body: "Fix input handling.",
@@ -35,12 +42,14 @@ test("pickLatestRelease skips drafts, prereleases, and unrelated tags", () => {
   );
 });
 
-test("extractJsonObject parses fenced JSON output", () => {
-  const parsed = extractJsonObject('```json\n{"tldr":"ok","changes":[]}\n```');
+test("extractJsonObject parses fenced JSON and ignores trailing prose with braces", () => {
+  const parsed = extractJsonObject('```json\n{"tldr":"ok","changes":[{"kind":"fix","text":"a"}]}\n```');
   assert.equal(parsed.tldr, "ok");
+  const withTrailing = extractJsonObject('Here is JSON: {"tldr":"ok","changes":[]} Note: ignore {extra}.');
+  assert.equal(withTrailing.tldr, "ok");
 });
 
-test("normalizeDraft filters unknown kinds and enforces bounds", () => {
+test("normalizeDraft filters unknown kinds, enforces bounds, and rejects empty changes", () => {
   const meta = {
     tool: "opencode",
     version: "2.6.6",
@@ -61,7 +70,12 @@ test("normalizeDraft filters unknown kinds and enforces bounds", () => {
   assert.equal(summary.tldr.length, 160);
   assert.deepEqual(summary.changes, [{ kind: "feat", text: "new feature" }]);
   assert.equal(validateSummary(summary, "opencode", "2.6.6"), true);
+  assert.equal(validateSummary({ ...summary, changes: [] }, "opencode", "2.6.6"), false);
   assert.equal(validateSummary({ ...summary, sourceUrl: "https://evil.example" }, "opencode", "2.6.6"), false);
+  assert.throws(
+    () => normalizeDraft({ tldr: "ok", changes: [{ kind: "unknown", text: "bad" }] }, meta),
+    /changes cannot be empty/,
+  );
 });
 
 test("repo fixtures satisfy the generator contract", () => {
@@ -124,32 +138,53 @@ test("parseAgyCliReleases extracts CLI versions and ignores non-CLI sections", (
   assert.equal(validateSummary(summary, "agy", "1.5.30"), true);
 });
 
-test("source and model failures preserve valid files while other tools finish", async (t) => {
+test("source and model failures preserve valid files, report error classes, and prevent cache-masked false greens", async (t) => {
   const root = resolve(".tmp/r3/generator");
   mkdirSync(root, { recursive: true });
   const out = mkdtempSync(resolve(root, "batch-"));
   t.after(() => rmSync(out, { recursive: true, force: true }));
-  const source = (tool) => ({
-    version: "1.2.3", sourceUrl: buildReleaseUrl(tool, "1.2.3"), body: "test",
+  const source = (tool, version = "1.2.3") => ({
+    version,
+    sourceUrl: buildReleaseUrl(tool, version),
+    body: "test",
   });
+  const okDraft = (tldr) => ({ tldr, changes: [{ kind: "fix", text: "**修复** 测试变更。" }] });
   const cached = (tool, name = "1.2.3") =>
     JSON.parse(readFileSync(resolve(out, tool, name + ".json"), "utf8")).tldr;
-  await generateBatch({ out }, source, () => ({ tldr: "original" }));
-  const result = await generateBatch({ out, force: true }, (tool) => {
-    if (tool === "codex") throw Error("source unavailable");
-    return source(tool);
-  }, (tool) => {
-    if (tool === "claude") throw Error("upstream unavailable");
-    if (tool === "kimi") return {};
-    return { tldr: "new" };
-  });
-  assert.deepEqual(result.failed, ["codex (source)", "claude (model)", "kimi (validation)"]);
+  await generateBatch({ out }, (tool) => source(tool), () => okDraft("original"));
+  const result = await generateBatch(
+    { out, force: true },
+    (tool) => {
+      if (tool === "codex") throw Error("HTTP 429 from https://api.github.com");
+      return source(tool);
+    },
+    (tool) => {
+      if (tool === "claude") throw Error("HTTP 502 from https://example.com");
+      if (tool === "kimi") return { tldr: "only tldr", changes: [] };
+      return okDraft("new");
+    },
+  );
+  assert.deepEqual(result.failed, [
+    "codex (source: HTTP 429)",
+    "claude (model: HTTP 502)",
+    "kimi (validation: empty changes)",
+  ]);
+  assert.equal(result.wrote, 2);
   assert.equal(result.completed, 2);
   for (const tool of ["codex", "claude", "kimi"]) assert.equal(cached(tool), "original");
   assert.equal(cached("opencode"), "new");
   assert.equal(cached("agy", "latest"), "new");
-  await assert.rejects(generateBatch({ out, force: true }, source, () => {
-    throw Error("model unavailable");
-  }), /Completed: 0/);
+
+  // When existing tools hit cache (wrote === 0) and a newly released tool fails, batch must reject.
+  await assert.rejects(
+    generateBatch(
+      { out },
+      (tool) => (tool === "codex" ? source(tool, "1.2.4") : source(tool, "1.2.3")),
+      () => {
+        throw Error("HTTP 503 from https://example.com");
+      },
+    ),
+    /Wrote: 0.*Cached: 4/,
+  );
   assert.equal(cached("agy", "latest"), "new");
 });

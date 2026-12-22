@@ -3,7 +3,6 @@ use crate::{
     network::Network,
 };
 use serde::Serialize;
-use std::io::Read;
 
 const AGY_CHANGELOG_MD: &str = "https://antigravity.google/docs/changelog.md";
 const AGY_PAGE_URL: &str = "https://antigravity.google/docs/changelog/?tab=cli";
@@ -18,13 +17,9 @@ pub struct Note {
 }
 
 pub(crate) fn repo(t: Tool) -> Result<(&'static str, &'static str)> {
-    Ok(match t {
-        Tool::Codex => ("openai/codex", "rust-v"),
-        Tool::Claude => ("anthropics/claude-code", "v"),
-        Tool::Kimi => ("MoonshotAI/kimi-code", "@moonshot-ai/kimi-code@"),
-        Tool::Opencode => ("anomalyco/opencode", "v"),
-        Tool::Agy => return Err("Antigravity 不使用 GitHub 发布页".into()),
-    })
+    t.spec()
+        .github_release
+        .ok_or_else(|| "Antigravity 不使用 GitHub 发布页".into())
 }
 
 fn parse_english_date(raw: &str) -> String {
@@ -120,19 +115,8 @@ pub(crate) fn parse_agy_markdown(md: &str) -> Vec<Note> {
 }
 
 fn fetch_agy_markdown(net: &Network) -> Result<String> {
-    let res = net
-        .client()?
-        .get(AGY_CHANGELOG_MD)
-        .send()
-        .map_err(|_| "无法连接 Google 官方日志，请检查网络或代理")?;
-    if !res.status().is_success() {
-        return Err(format!("Google 官方日志返回 HTTP {}", res.status().as_u16()));
-    }
-    let mut buf = Vec::new();
-    res.take(AGY_MAX_BYTES)
-        .read_to_end(&mut buf)
-        .map_err(|_| "读取 Google 官方日志失败")?;
-    String::from_utf8(buf).map_err(|_| "Google 官方日志编码异常".into())
+    response_text(net, AGY_CHANGELOG_MD, AGY_MAX_BYTES)
+        .map_err(|e| format!("Google 官方日志读取失败：{e}"))
 }
 
 fn unescape_entities(raw: &str) -> String {
@@ -150,6 +134,16 @@ fn unescape_entities(raw: &str) -> String {
                 "quot" => Some('"'),
                 "apos" => Some('\''),
                 "nbsp" => Some(' '),
+                "mdash" => Some('—'),
+                "ndash" => Some('–'),
+                "hellip" => Some('…'),
+                "ldquo" => Some('“'),
+                "rdquo" => Some('”'),
+                "lsquo" => Some('‘'),
+                "rsquo" => Some('’'),
+                "times" => Some('×'),
+                "rarr" => Some('→'),
+                "copy" => Some('©'),
                 s if s.starts_with("#x") || s.starts_with("#X") => {
                     u32::from_str_radix(&s[2..], 16).ok().and_then(char::from_u32)
                 }
@@ -169,16 +163,32 @@ fn unescape_entities(raw: &str) -> String {
     out
 }
 
+fn find_tag_end(s: &str) -> Option<usize> {
+    let bytes = s.as_bytes();
+    let mut quote: Option<u8> = None;
+    for (i, &b) in bytes.iter().enumerate() {
+        match quote {
+            Some(q) if b == q => quote = None,
+            Some(_) => {}
+            None if b == b'"' || b == b'\'' => quote = Some(b),
+            None if b == b'>' => return Some(i),
+            None => {}
+        }
+    }
+    None
+}
+
 fn html_to_markdown(html: &str) -> String {
     let mut out = String::with_capacity(html.len());
     let mut rest = html;
     let mut in_pre = false;
     let mut in_code = false;
     let mut in_li = false;
+    let mut skip_depth: Option<&'static str> = None;
 
     while !rest.is_empty() {
         if let Some(lt) = rest.find('<') {
-            if lt > 0 {
+            if lt > 0 && skip_depth.is_none() {
                 let text = unescape_entities(&rest[..lt]);
                 if in_pre {
                     out.push_str(&text);
@@ -198,7 +208,7 @@ fn html_to_markdown(html: &str) -> String {
                 }
             }
             rest = &rest[lt + 1..];
-            let Some(gt) = rest.find('>') else {
+            let Some(gt) = find_tag_end(rest) else {
                 break;
             };
             let raw_tag = rest[..gt].trim();
@@ -213,7 +223,19 @@ fn html_to_markdown(html: &str) -> String {
                 .next()
                 .unwrap_or("")
                 .to_ascii_lowercase();
+            if let Some(skip_tag) = skip_depth {
+                if closing && name == skip_tag {
+                    skip_depth = None;
+                }
+                continue;
+            }
             match (name.as_str(), closing) {
+                ("script", false) => {
+                    skip_depth = Some("script");
+                }
+                ("style", false) => {
+                    skip_depth = Some("style");
+                }
                 ("h1" | "h2" | "h3" | "h4" | "h5" | "h6", false) => {
                     if !out.ends_with('\n') && !out.is_empty() {
                         out.push('\n');
@@ -310,13 +332,26 @@ fn html_to_markdown(html: &str) -> String {
 
 fn extract_tag_text<'a>(block: &'a str, tag: &str) -> Option<&'a str> {
     let open = format!("<{tag}");
-    let start = block.find(&open)?;
-    let after_open = &block[start + open.len()..];
-    let gt = after_open.find('>')?;
-    let body = &after_open[gt + 1..];
-    let close = format!("</{tag}>");
-    let end = body.find(&close)?;
-    Some(&body[..end])
+    let mut offset = 0usize;
+    while let Some(rel) = block[offset..].find(&open) {
+        let start = offset + rel;
+        let after_open = &block[start + open.len()..];
+        // Require a real tag name boundary after `<tag`.
+        if !after_open
+            .chars()
+            .next()
+            .is_some_and(|c| c == '>' || c == '/' || c.is_whitespace())
+        {
+            offset = start + open.len();
+            continue;
+        }
+        let gt = find_tag_end(after_open)?;
+        let body = &after_open[gt + 1..];
+        let close = format!("</{tag}>");
+        let end = body.find(&close)?;
+        return Some(&body[..end]);
+    }
+    None
 }
 
 fn atom_entry_tag(id_text: &str) -> Option<&str> {
@@ -509,6 +544,17 @@ mod tests {
         assert!(parsed.body.contains("### Highlights"));
         assert!(parsed.body.contains("- Added **fast mode** & fixes."));
         assert!(!parsed.body.contains("ignored"));
+    }
+
+    #[test]
+    fn html_to_markdown_skips_script_handles_quoted_gt_and_entities() {
+        let html = r#"<p title="a > b">Fast &mdash; reliable &hellip;</p><script>alert("x")</script><style>.a{color:red}</style><p>Done &rarr; OK</p>"#;
+        let md = html_to_markdown(html);
+        assert!(md.contains("Fast — reliable …"));
+        assert!(md.contains("Done → OK"));
+        assert!(!md.contains("alert"));
+        assert!(!md.contains("color:red"));
+        assert!(!md.contains("title="));
     }
 
     #[test]

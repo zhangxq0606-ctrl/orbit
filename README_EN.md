@@ -17,7 +17,7 @@
 - **Download**: Grab the installer from [GitHub Releases](https://github.com/zhangxq0606-ctrl/orbit/releases):
   - **Windows x64**: `Orbit_*_x64-setup.exe` (per-user install, no admin UAC prompt, embeds Microsoft WebView2 bootstrapper).
   - **macOS (Apple Silicon)**: `Orbit_*_aarch64.dmg` — drag `Orbit.app` into Applications.
-- **First Launch**: Orbit scans installed CLIs (Codex CLI, Claude Code, Antigravity CLI, OpenCode, Kimi Code CLI) and checks official channels. Configure proxy mode (system / direct / local HTTP port) under Settings → General.
+- **First Launch**: Orbit scans installed CLIs (Codex CLI, Claude Code, Antigravity CLI, OpenCode, Kimi Code CLI) and checks official channels. Configure proxy mode (system / direct / local HTTP port) under Settings.
 
 <details>
 <summary>Unsigned beta first-run notes & SHA-256 verification</summary>
@@ -29,10 +29,10 @@
   ```
 - **Verify SHA-256** against `SHA256SUMS.txt` from the same release:
   ```powershell
-  Get-FileHash .\Orbit_0.1.0_x64-setup.exe -Algorithm SHA256
+  Get-FileHash .\Orbit_0.1.1_x64-setup.exe -Algorithm SHA256
   ```
   ```bash
-  shasum -a 256 Orbit_0.1.0_aarch64.dmg
+  shasum -a 256 Orbit_0.1.1_aarch64.dmg
   ```
 
 </details>
@@ -45,7 +45,7 @@
 - **Lossless in-place context tuning**: Manages Codex's standalone model catalog without touching `config.toml`, preserves comments in OpenCode's JSONC, and preserves hooks in Kimi Code's TOML — with one-click restore.
 - **Local-first by design**: No login, no telemetry, and no key uploads. Uninstalling Orbit preserves app cache by default and never touches your CLI binaries or user CLI configs.
 
-> Public beta (`v0.1.0`): Windows installer and cross-version npm upgrades (OpenCode / Kimi Code) are end-to-end verified; real cross-version upgrades for native CLIs (Codex / Claude Code / Antigravity) and macOS paths are actively being validated. Report path quirks via [Issues](https://github.com/zhangxq0606-ctrl/orbit/issues).
+> Public beta (`v0.1.1`): Windows installer and cross-version npm upgrades (OpenCode / Kimi Code) are end-to-end verified; real cross-version upgrades for native CLIs (Codex / Claude Code / Antigravity) and macOS paths are actively being validated. Report path quirks via [Issues](https://github.com/zhangxq0606-ctrl/orbit/issues).
 
 ## Build from Source
 

@@ -1,13 +1,21 @@
-use crate::engine::Result;
+use crate::{
+    config_store::{read_optional, restore_config, save_config, strip_bom, undo_revision},
+    engine::{user_home, Result},
+    jsonc::{jsonc_set_path, strip_jsonc},
+};
 use serde::Serialize;
 use serde_json::Value;
+#[cfg(test)]
+use crate::config_store::undo_path;
+#[cfg(test)]
+use std::{
+    env,
+    time::{SystemTime, UNIX_EPOCH},
+};
 use std::{
     collections::HashMap,
-    env, fs,
-    fs::OpenOptions,
-    io::Write,
+    fs,
     path::{Path, PathBuf},
-    time::{SystemTime, UNIX_EPOCH},
 };
 
 #[derive(Debug, Clone, Serialize)]
@@ -77,142 +85,7 @@ pub struct KimiContextState {
 }
 
 fn home_dir() -> Result<PathBuf> {
-    env::var_os("USERPROFILE")
-        .or_else(|| env::var_os("HOME"))
-        .map(PathBuf::from)
-        .filter(|p| p.is_absolute())
-        .ok_or_else(|| "无法定位用户主目录".into())
-}
-
-#[derive(serde::Deserialize, Serialize)]
-struct Undo {
-    revision: String,
-    before: String,
-    after: String,
-}
-
-fn read_optional(path: &Path) -> Result<Option<String>> {
-    match fs::symlink_metadata(path) {
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
-        Ok(meta) if meta.file_type().is_file() => fs::read_to_string(path)
-            .map(Some)
-            .map_err(|_| "无法读取原文件，未覆盖配置".into()),
-        _ => Err("配置或备份路径不可用，已停止写入".into()),
-    }
-}
-
-fn replace_file(path: &Path, content: &str, verify: impl FnOnce() -> Result<()>) -> Result<()> {
-    let stamp = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_err(|_| "系统时间异常")?
-        .as_nanos();
-    let tmp = path.with_extension(format!("orbit-{}-{stamp}.tmp", std::process::id()));
-    let mut file = OpenOptions::new()
-        .create_new(true)
-        .write(true)
-        .open(&tmp)
-        .map_err(|_| "无法创建临时文件")?;
-    let result = file
-        .write_all(content.as_bytes())
-        .and_then(|_| file.sync_all());
-    drop(file);
-    // Check after syncing the temporary file, immediately before replacement.
-    let result = result
-        .map_err(|_| "临时文件写入失败".to_string())
-        .and_then(|_| verify())
-        .and_then(|_| {
-            fs::rename(&tmp, path)
-                .map_err(|_| "保存失败，请检查文件占用、权限和可用空间".to_string())
-        });
-    if let Err(error) = result {
-        if let Err(e) = fs::remove_file(&tmp) {
-            eprintln!("清理临时配置失败：{:?}", e.kind());
-        }
-        return Err(error);
-    }
-    Ok(())
-}
-
-fn undo_path(path: &Path) -> PathBuf {
-    let name = path
-        .file_name()
-        .expect("fixed config path")
-        .to_string_lossy();
-    path.with_file_name(format!(".{name}.orbit-undo"))
-}
-
-fn read_undo(path: &Path) -> Result<Option<Undo>> {
-    read_optional(&undo_path(path))?
-        .map(|s| serde_json::from_str(&s).map_err(|_| "已有备份损坏，已停止覆盖".into()))
-        .transpose()
-}
-
-fn undo_revision(path: &Path) -> Option<String> {
-    match read_undo(path) {
-        Ok(Some(entry)) if fs::read_to_string(path).is_ok_and(|s| s == entry.after) => {
-            Some(entry.revision)
-        }
-        Err(e) => {
-            eprintln!("{e}");
-            None
-        }
-        _ => None,
-    }
-}
-
-// Serialize Orbit writers across processes. Re-read under the lock before replacing.
-fn save_config(path: &Path, expected: Option<&str>, next: &str) -> Result<()> {
-    let dir = path.parent().ok_or("配置路径无效")?;
-    fs::create_dir_all(dir).map_err(|_| "无法创建配置目录")?;
-    let lock = OpenOptions::new()
-        .create(true)
-        .truncate(false)
-        .read(true)
-        .write(true)
-        .open(dir.join(".orbit-write.lock"))
-        .map_err(|_| "不能创建配置写入锁")?;
-    lock.try_lock()
-        .map_err(|_| "另一个窗口正在保存，请重新检测")?;
-    let check = || -> Result<()> {
-        if read_optional(path)?.as_deref() != expected {
-            return Err("文件已被其他程序修改，请重新检测后再操作".into());
-        }
-        Ok(())
-    };
-    check()?;
-    if expected == Some(next) {
-        return Ok(());
-    }
-    if let Some(before) = expected {
-        let previous = read_undo(path)?;
-        let entry = Undo {
-            revision: SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .map_err(|_| "系统时间异常")?
-                .as_nanos()
-                .to_string(),
-            before: before.to_owned(),
-            after: next.to_owned(),
-        };
-        replace_file(
-            &undo_path(path),
-            &serde_json::to_string(&entry).map_err(|_| "无法生成恢复记录")?,
-            || Ok(()),
-        )?;
-        if let Err(error) = replace_file(path, next, check) {
-            if let Some(old) = previous {
-                let raw = serde_json::to_string(&old).map_err(|_| "无法还原上次备份")?;
-                replace_file(&undo_path(path), &raw, || Ok(()))
-                    .map_err(|_| "未保存，且无法还原上次备份")?;
-            }
-            return Err(error);
-        }
-        return Ok(());
-    }
-    if read_undo(path)?.is_some_and(|old| old.after == next) {
-        return Err("检测到同名文件的旧备份，请先移走备份再创建".into());
-    }
-    replace_file(path, next, check)
+    user_home()
 }
 
 fn restore_in(home: &Path, tool: crate::engine::Tool, revision: &str) -> Result<()> {
@@ -223,23 +96,12 @@ fn restore_in(home: &Path, tool: crate::engine::Tool, revision: &str) -> Result<
         Tool::Kimi => home.join(".kimi-code/config.toml"),
         _ => return Err("该工具不支持配置恢复".into()),
     };
-    let entry = read_undo(&path)?.ok_or("没有可用备份")?;
-    if entry.revision != revision {
-        return Err("备份已变化，请重新检测后再操作".into());
-    }
-    match tool {
-        Tool::Codex => {
-            parse_catalog(&entry.before)?;
-        }
-        Tool::Opencode => {
-            validate_opencode(&entry.before)?;
-        }
-        Tool::Kimi => {
-            validate_kimi(&entry.before)?;
-        }
+    restore_config(&path, revision, |before| match tool {
+        Tool::Codex => parse_catalog(before).map(|_| ()),
+        Tool::Opencode => validate_opencode(before),
+        Tool::Kimi => validate_kimi(before).map(|_| ()),
         _ => unreachable!(),
-    }
-    save_config(&path, Some(&entry.after), &entry.before)
+    })
 }
 
 pub fn restore(tool: crate::engine::Tool, revision: &str) -> Result<()> {
@@ -262,110 +124,33 @@ fn normalize_path_key(raw: &str) -> String {
     }
 }
 
-fn parse_toml_string_value(raw: &str) -> Option<String> {
-    let s = raw.trim();
-    if let Some(rest) = s.strip_prefix('\'') {
-        let end = rest.find('\'')?;
-        return Some(rest[..end].to_string());
-    }
-    if let Some(rest) = s.strip_prefix('"') {
-        let mut out = String::new();
-        let mut chars = rest.chars();
-        while let Some(c) = chars.next() {
-            match c {
-                '"' => return Some(out),
-                '\\' => match chars.next()? {
-                    '\\' => out.push('\\'),
-                    '"' => out.push('"'),
-                    'n' => out.push('\n'),
-                    'r' => out.push('\r'),
-                    't' => out.push('\t'),
-                    other => {
-                        out.push('\\');
-                        out.push(other);
-                    }
-                },
-                other => out.push(other),
-            }
-        }
-    }
-    None
-}
-
-fn strip_toml_inline_comment(raw: &str) -> &str {
-    let mut in_double = false;
-    let mut in_single = false;
-    let mut escaped = false;
-    for (idx, ch) in raw.char_indices() {
-        if in_double {
-            if escaped {
-                escaped = false;
-            } else if ch == '\\' {
-                escaped = true;
-            } else if ch == '"' {
-                in_double = false;
-            }
-        } else if in_single {
-            if ch == '\'' {
-                in_single = false;
-            }
-        } else {
-            match ch {
-                '"' => in_double = true,
-                '\'' => in_single = true,
-                '#' => return raw[..idx].trim(),
-                _ => {}
-            }
-        }
-    }
-    raw.trim()
-}
-
 struct CodexTomlMeta {
     current_model: Option<String>,
     catalog_json: Option<String>,
     global_overrides: Vec<String>,
 }
 
-fn inspect_codex_toml(raw: &str) -> CodexTomlMeta {
+fn inspect_codex_toml(raw: &str) -> Result<CodexTomlMeta> {
+    let doc = strip_bom(raw)
+        .parse::<toml_edit::DocumentMut>()
+        .map_err(|_| "Codex config.toml 解析失败，请检查 TOML 语法")?;
     let mut meta = CodexTomlMeta {
-        current_model: None,
-        catalog_json: None,
+        current_model: doc
+            .get("model")
+            .and_then(|v| v.as_str())
+            .map(str::to_owned),
+        catalog_json: doc
+            .get("model_catalog_json")
+            .and_then(|v| v.as_str())
+            .map(str::to_owned),
         global_overrides: Vec::new(),
     };
-    for line in raw.lines() {
-        let trimmed = line.trim();
-        if trimmed.is_empty() || trimmed.starts_with('#') {
-            continue;
-        }
-        if trimmed.starts_with('[') {
-            break;
-        }
-        let Some((k, v)) = trimmed.split_once('=') else {
-            continue;
-        };
-        let key = k.trim();
-        let val = strip_toml_inline_comment(v);
-        match key {
-            "model" => {
-                if let Some(m) = parse_toml_string_value(val) {
-                    meta.current_model = Some(m);
-                }
-            }
-            "model_catalog_json" => {
-                if let Some(p) = parse_toml_string_value(val) {
-                    meta.catalog_json = Some(p);
-                }
-            }
-            "model_context_window" | "model_auto_compact_token_limit" => {
-                if !meta.global_overrides.iter().any(|x| x == key) {
-                    meta.global_overrides.push(key.to_string());
-                }
-            }
-            _ => {}
+    for key in ["model_context_window", "model_auto_compact_token_limit"] {
+        if doc.contains_key(key) {
+            meta.global_overrides.push(key.to_string());
         }
     }
-    meta
+    Ok(meta)
 }
 
 fn codex_inspect_in(home: &Path) -> Result<CodexContextState> {
@@ -377,13 +162,9 @@ fn codex_inspect_in(home: &Path) -> Result<CodexContextState> {
     let config_exists = config_path.is_file();
 
     let toml_meta = if config_exists {
-        fs::read_to_string(&config_path)
-            .map(|s| inspect_codex_toml(&s))
-            .unwrap_or(CodexTomlMeta {
-                current_model: None,
-                catalog_json: None,
-                global_overrides: Vec::new(),
-            })
+        let raw = fs::read_to_string(&config_path)
+            .map_err(|_| "无法读取 Codex config.toml，请检查文件权限")?;
+        inspect_codex_toml(&raw)?
     } else {
         CodexTomlMeta {
             current_model: None,
@@ -516,7 +297,7 @@ fn codex_inspect_in(home: &Path) -> Result<CodexContextState> {
 }
 
 fn parse_catalog(raw: &str) -> Result<Value> {
-    let val: Value = serde_json::from_str(raw).map_err(|_| "模型文件格式异常，未写入")?;
+    let val: Value = serde_json::from_str(strip_bom(raw)).map_err(|_| "模型文件格式异常，未写入")?;
     let models = val["models"].as_array().ok_or("缺少模型列表，未写入")?;
     if models.is_empty() {
         return Err("模型列表为空，未写入".into());
@@ -647,308 +428,6 @@ fn codex_set_model_in(home: &Path, slug: &str, preset: &str) -> Result<CodexCont
 
 /* ==================== OpenCode (Lossless JSONC) ==================== */
 
-fn strip_jsonc(raw: &str) -> String {
-    let bytes = raw.as_bytes();
-    let len = bytes.len();
-    let mut no_comments = String::with_capacity(len);
-    let mut i = 0;
-    while i < len {
-        let b = bytes[i];
-        if b == b'"' {
-            let start = i;
-            i += 1;
-            while i < len {
-                if bytes[i] == b'\\' {
-                    i += 2;
-                } else if bytes[i] == b'"' {
-                    i += 1;
-                    break;
-                } else {
-                    i += 1;
-                }
-            }
-            no_comments.push_str(&raw[start..i.min(len)]);
-        } else if b == b'/' && i + 1 < len && bytes[i + 1] == b'/' {
-            i += 2;
-            while i < len && bytes[i] != b'\n' {
-                i += 1;
-            }
-        } else if b == b'/' && i + 1 < len && bytes[i + 1] == b'*' {
-            i += 2;
-            while i + 1 < len && !(bytes[i] == b'*' && bytes[i + 1] == b'/') {
-                if bytes[i] == b'\n' {
-                    no_comments.push('\n');
-                }
-                i += 1;
-            }
-            i = (i + 2).min(len);
-        } else {
-            let ch = raw[i..].chars().next().unwrap();
-            no_comments.push(ch);
-            i += ch.len_utf8();
-        }
-    }
-
-    /* 去除对象/数组末尾悬空逗号 */
-    let b2 = no_comments.as_bytes();
-    let l2 = b2.len();
-    let mut out = String::with_capacity(l2);
-    let mut j = 0;
-    while j < l2 {
-        if b2[j] == b'"' {
-            let start = j;
-            j += 1;
-            while j < l2 {
-                if b2[j] == b'\\' {
-                    j += 2;
-                } else if b2[j] == b'"' {
-                    j += 1;
-                    break;
-                } else {
-                    j += 1;
-                }
-            }
-            out.push_str(&no_comments[start..j.min(l2)]);
-        } else if b2[j] == b',' {
-            let mut k = j + 1;
-            while k < l2 && matches!(b2[k], b' ' | b'\t' | b'\r' | b'\n') {
-                k += 1;
-            }
-            if k < l2 && matches!(b2[k], b'}' | b']') {
-                j += 1;
-                continue;
-            }
-            out.push(',');
-            j += 1;
-        } else {
-            let ch = no_comments[j..].chars().next().unwrap();
-            out.push(ch);
-            j += ch.len_utf8();
-        }
-    }
-    out
-}
-
-fn skip_ws_and_comments(bytes: &[u8], mut i: usize) -> usize {
-    let len = bytes.len();
-    while i < len {
-        match bytes[i] {
-            b' ' | b'\t' | b'\r' | b'\n' => i += 1,
-            b'/' if i + 1 < len && bytes[i + 1] == b'/' => {
-                i += 2;
-                while i < len && bytes[i] != b'\n' {
-                    i += 1;
-                }
-            }
-            b'/' if i + 1 < len && bytes[i + 1] == b'*' => {
-                i += 2;
-                while i + 1 < len && !(bytes[i] == b'*' && bytes[i + 1] == b'/') {
-                    i += 1;
-                }
-                i = (i + 2).min(len);
-            }
-            _ => break,
-        }
-    }
-    i
-}
-
-fn scan_string(raw: &str, start: usize) -> Result<(String, usize)> {
-    let bytes = raw.as_bytes();
-    if bytes.get(start) != Some(&b'"') {
-        return Err("JSONC 预期字符串".into());
-    }
-    let mut i = start + 1;
-    while i < bytes.len() {
-        if bytes[i] == b'\\' {
-            i += 2;
-        } else if bytes[i] == b'"' {
-            let decoded: String =
-                serde_json::from_str(&raw[start..=i]).map_err(|_| "JSONC 字符串转义异常")?;
-            return Ok((decoded, i + 1));
-        } else {
-            i += 1;
-        }
-    }
-    Err("JSONC 字符串未闭合".into())
-}
-
-fn scan_value_span(raw: &str, start: usize) -> Result<(usize, usize)> {
-    let bytes = raw.as_bytes();
-    let i = skip_ws_and_comments(bytes, start);
-    if i >= bytes.len() {
-        return Err("JSONC 缺少值".into());
-    }
-    match bytes[i] {
-        b'"' => {
-            let (_, end) = scan_string(raw, i)?;
-            Ok((i, end))
-        }
-        b'{' | b'[' => {
-            let open = bytes[i];
-            let close = if open == b'{' { b'}' } else { b']' };
-            let mut depth = 0usize;
-            let mut p = i;
-            while p < bytes.len() {
-                p = skip_ws_and_comments(bytes, p);
-                if p >= bytes.len() {
-                    break;
-                }
-                match bytes[p] {
-                    b'"' => {
-                        let (_, end) = scan_string(raw, p)?;
-                        p = end;
-                    }
-                    b if b == open => {
-                        depth += 1;
-                        p += 1;
-                    }
-                    b if b == close => {
-                        depth -= 1;
-                        p += 1;
-                        if depth == 0 {
-                            return Ok((i, p));
-                        }
-                    }
-                    _ => p += 1,
-                }
-            }
-            Err("JSONC 容器未闭合".into())
-        }
-        _ => {
-            let mut p = i;
-            while p < bytes.len()
-                && !matches!(
-                    bytes[p],
-                    b',' | b'}' | b']' | b' ' | b'\t' | b'\r' | b'\n' | b'/'
-                )
-            {
-                p += 1;
-            }
-            Ok((i, p))
-        }
-    }
-}
-
-struct ObjectProp {
-    key: String,
-    val_start: usize,
-    val_end: usize,
-}
-
-fn parse_object_props(raw: &str, obj_start: usize, obj_end: usize) -> Result<Vec<ObjectProp>> {
-    let bytes = raw.as_bytes();
-    if bytes.get(obj_start) != Some(&b'{') || bytes.get(obj_end.saturating_sub(1)) != Some(&b'}') {
-        return Err("目标节点不是 JSON 对象".into());
-    }
-    let mut props = Vec::new();
-    let mut p = obj_start + 1;
-    let limit = obj_end - 1;
-    loop {
-        p = skip_ws_and_comments(bytes, p);
-        if p >= limit {
-            break;
-        }
-        if bytes[p] == b',' {
-            p += 1;
-            continue;
-        }
-        let (key, after_key) = scan_string(raw, p)?;
-        let colon = skip_ws_and_comments(bytes, after_key);
-        if bytes.get(colon) != Some(&b':') {
-            return Err("JSONC 缺少冒号".into());
-        }
-        let (val_start, val_end) = scan_value_span(raw, colon + 1)?;
-        props.push(ObjectProp {
-            key,
-            val_start,
-            val_end,
-        });
-        p = skip_ws_and_comments(bytes, val_end);
-        if p < limit && bytes[p] == b',' {
-            p += 1;
-        }
-    }
-    Ok(props)
-}
-
-fn line_indent_at(raw: &str, pos: usize) -> String {
-    let before = &raw[..pos];
-    let line_start = before.rfind('\n').map(|i| i + 1).unwrap_or(0);
-    before[line_start..]
-        .chars()
-        .take_while(|c| *c == ' ' || *c == '\t')
-        .collect()
-}
-
-fn build_nested_json_fragment(keys: &[&str], val_literal: &str, indent: &str, nl: &str) -> String {
-    let k = serde_json::to_string(keys[0]).unwrap();
-    if keys.len() == 1 {
-        return format!("{indent}{k}: {val_literal}");
-    }
-    let child_indent = format!("{indent}  ");
-    let inner = build_nested_json_fragment(&keys[1..], val_literal, &child_indent, nl);
-    format!("{indent}{k}: {{{nl}{inner}{nl}{indent}}}")
-}
-
-fn jsonc_set_path(raw: &str, path: &[&str], val_literal: &str) -> Result<String> {
-    if path.is_empty() {
-        return Err("配置路径不能为空".into());
-    }
-    let nl = if raw.contains("\r\n") { "\r\n" } else { "\n" };
-    let (mut cur_start, mut cur_end) = scan_value_span(raw, 0)?;
-
-    for (depth, key) in path.iter().enumerate() {
-        let props = parse_object_props(raw, cur_start, cur_end)?;
-        if let Some(found) = props.iter().find(|p| p.key == *key) {
-            if depth + 1 == path.len() {
-                let mut out = String::with_capacity(raw.len() + val_literal.len());
-                out.push_str(&raw[..found.val_start]);
-                out.push_str(val_literal);
-                out.push_str(&raw[found.val_end..]);
-                serde_json::from_str::<Value>(&strip_jsonc(&out))
-                    .map_err(|_| "修补后 JSONC 校验失败")?;
-                return Ok(out);
-            }
-            cur_start = found.val_start;
-            cur_end = found.val_end;
-        } else {
-            let remaining = &path[depth..];
-            let close_pos = cur_end - 1;
-            let parent_indent = line_indent_at(raw, cur_start);
-            let child_indent = format!("{parent_indent}  ");
-            let fragment = build_nested_json_fragment(remaining, val_literal, &child_indent, nl);
-
-            let out = if let Some(last) = props.last() {
-                let bytes = raw.as_bytes();
-                let mut check = skip_ws_and_comments(bytes, last.val_end);
-                let has_comma = check < close_pos && bytes[check] == b',';
-                if has_comma {
-                    check += 1;
-                }
-                let insert_at = if has_comma { check } else { last.val_end };
-                let comma = if has_comma { "" } else { "," };
-                format!(
-                    "{}{comma}{nl}{fragment}{}",
-                    &raw[..insert_at],
-                    &raw[insert_at..]
-                )
-            } else {
-                format!(
-                    "{}{nl}{fragment}{nl}{parent_indent}{}",
-                    &raw[..close_pos],
-                    &raw[close_pos..]
-                )
-            };
-
-            serde_json::from_str::<Value>(&strip_jsonc(&out))
-                .map_err(|_| "插入字段后 JSONC 校验失败")?;
-            return Ok(out);
-        }
-    }
-    Err("未能定位目标配置节点".into())
-}
-
 fn validate_opencode(raw: &str) -> Result<()> {
     let v: Value =
         serde_json::from_str(&strip_jsonc(raw)).map_err(|_| "OpenCode 配置格式异常，未写入")?;
@@ -973,7 +452,7 @@ fn opencode_config_path(home: &Path) -> PathBuf {
 
 fn opencode_inspect_in(home: &Path) -> Result<OpenCodeContextState> {
     let path = opencode_config_path(home);
-    if !path.is_file() {
+    let Some(raw) = read_optional(&path)? else {
         return Ok(OpenCodeContextState {
             undo_revision: undo_revision(&path),
             exists: false,
@@ -984,8 +463,7 @@ fn opencode_inspect_in(home: &Path) -> Result<OpenCodeContextState> {
             current_model: None,
             models: Vec::new(),
         });
-    }
-    let raw = fs::read_to_string(&path).map_err(|_| "无法读取 OpenCode 配置文件")?;
+    };
     let val: Value =
         serde_json::from_str(&strip_jsonc(&raw)).map_err(|_| "OpenCode 配置文件解析失败")?;
 
@@ -1137,26 +615,27 @@ fn opencode_set_model_context_in(
     model_id: &str,
     context_limit: u64,
 ) -> Result<OpenCodeContextState> {
+    if provider_id.trim().is_empty() || model_id.trim().is_empty() {
+        return Err("模型或提供商标识不能为空".into());
+    }
     if !(8_192..=4_194_304).contains(&context_limit) {
         return Err("上下文窗口超出合理范围".into());
     }
     let path = opencode_config_path(home);
-    if !path.is_file() {
-        return Err("未找到 OpenCode 配置文件".into());
-    }
-    let raw = fs::read_to_string(&path).map_err(|_| "无法读取 OpenCode 配置文件")?;
+    let raw = read_optional(&path)?.ok_or("未找到 OpenCode 配置文件")?;
     validate_opencode(&raw)?;
     let val: Value =
         serde_json::from_str(&strip_jsonc(&raw)).map_err(|_| "OpenCode 配置文件解析失败")?;
-    let section = if val
-        .get("providers")
-        .and_then(|p| p.get(provider_id))
-        .is_some()
-    {
-        "providers"
-    } else {
-        "provider"
-    };
+    let section = ["providers", "provider"]
+        .into_iter()
+        .find(|s| {
+            val.get(*s)
+                .and_then(|p| p.get(provider_id))
+                .and_then(|p| p.get("models"))
+                .and_then(|m| m.get(model_id))
+                .is_some()
+        })
+        .ok_or("配置文件中未找到对应模型定义")?;
     let updated = jsonc_set_path(
         &raw,
         &[
@@ -1176,7 +655,7 @@ fn opencode_set_model_context_in(
 /* ==================== Kimi Code (Lossless TOML) ==================== */
 
 fn validate_kimi(raw: &str) -> Result<toml_edit::DocumentMut> {
-    let doc = raw
+    let doc = strip_bom(raw)
         .parse::<toml_edit::DocumentMut>()
         .map_err(|_| "Kimi 配置不是有效的 TOML，未写入")?;
     if let Some(item) = doc.get("loop_control") {
@@ -1588,6 +1067,32 @@ mod tests {
         let updated = opencode_set_model_context_in(&home, "gw", "custom-a", 262_144).unwrap();
         assert_eq!(updated.models[0].context_limit, Some(262_144));
         assert!(fs::read_to_string(&path).unwrap().contains("\"providers\""));
+        assert!(opencode_set_model_context_in(&home, "", "custom-a", 262_144).is_err());
+        assert!(opencode_set_model_context_in(&home, "gw", "missing", 262_144).is_err());
+        let _ = fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn handles_utf8_bom_across_codex_and_kimi() {
+        let home = temp_home("bom");
+        fs::create_dir_all(home.join(".codex")).unwrap();
+        fs::write(
+            home.join(".codex/config.toml"),
+            "\u{FEFF}model = \"gpt-5.4\"\nmodel_context_window = 500000\n",
+        )
+        .unwrap();
+        let codex = codex_inspect_in(&home).unwrap();
+        assert_eq!(codex.current_model.as_deref(), Some("gpt-5.4"));
+        assert_eq!(codex.global_overrides, vec!["model_context_window"]);
+
+        fs::create_dir_all(home.join(".kimi-code")).unwrap();
+        fs::write(
+            home.join(".kimi-code/config.toml"),
+            "\u{FEFF}[loop_control]\ncompaction_trigger_ratio = 0.8\n",
+        )
+        .unwrap();
+        let kimi = kimi_inspect_in(&home).unwrap();
+        assert_eq!(kimi.compaction_trigger_ratio, Some(0.8));
         let _ = fs::remove_dir_all(&home);
     }
 }

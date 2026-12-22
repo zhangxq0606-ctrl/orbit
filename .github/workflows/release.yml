@@ -20,8 +20,8 @@ jobs:
     outputs:
       tag: ${{ steps.resolve.outputs.tag }}
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: "22"
           cache: npm
@@ -44,7 +44,7 @@ jobs:
           echo "Resolved release tag: $TAG"
       - run: npm ci --no-audit --no-fund
       - run: npm test
-      - run: node --test scripts/generate-summaries.test.mjs
+      - run: node --test scripts/generate-summaries.test.mjs scripts/sync-version.test.mjs
       - run: npm run build
       - name: Verify version consistency with tag
         env:
@@ -65,35 +65,43 @@ jobs:
             bundle_path: src-tauri/target/release/bundle/dmg/*.dmg
     runs-on: ${{ matrix.os }}
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: "22"
           cache: npm
       - name: Show Rust toolchain
         run: rustup show
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           workspaces: |
             src-tauri -> target
       - run: npm ci --no-audit --no-fund
+      - name: Run Rust test suite
+        run: cargo test --locked --manifest-path src-tauri/Cargo.toml
       - name: Build desktop installer
         env:
           CI: "true"
-        run: npm run tauri -- build
+        run: npm run tauri -- build -- --locked
       - name: Verify installer output
         shell: bash
         env:
           BUNDLE_PATH: ${{ matrix.bundle_path }}
+          TAG: ${{ needs.preflight.outputs.tag }}
         run: |
           shopt -s nullglob
           files=($BUNDLE_PATH)
-          if [ "${#files[@]}" -eq 0 ]; then
-            echo "Missing expected installer at $BUNDLE_PATH" >&2
+          if [ "${#files[@]}" -ne 1 ] || [ ! -s "${files[0]}" ]; then
+            echo "Expected exactly one non-empty installer at $BUNDLE_PATH (found ${#files[@]})" >&2
+            exit 1
+          fi
+          ver="${TAG#v}"
+          if [[ "$(basename "${files[0]}")" != *"$ver"* ]]; then
+            echo "Installer filename ${files[0]} does not contain release version $ver" >&2
             exit 1
           fi
           ls -lh "${files[@]}"
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: ${{ matrix.artifact_name }}
           path: ${{ matrix.bundle_path }}
@@ -105,22 +113,30 @@ jobs:
     permissions:
       contents: write
     steps:
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           path: release-assets
           merge-multiple: true
       - name: Verify dual-platform assets and compute checksums
+        env:
+          TAG: ${{ needs.preflight.outputs.tag }}
         run: |
           cd release-assets
           shopt -s nullglob
           win=( *.exe )
           mac=( *.dmg )
-          if [ "${#win[@]}" -eq 0 ] || [ "${#mac[@]}" -eq 0 ]; then
-            echo "Expected both .exe and .dmg assets" >&2
+          ver="${TAG#v}"
+          if [ "${#win[@]}" -ne 1 ] || [ "${#mac[@]}" -ne 1 ] || [ ! -s "${win[0]}" ] || [ ! -s "${mac[0]}" ]; then
+            echo "Expected exactly one non-empty .exe and one non-empty .dmg asset" >&2
             ls -la
             exit 1
           fi
-          sha256sum *.exe *.dmg > SHA256SUMS.txt
+          if [[ "${win[0]}" != *"$ver"* ]] || [[ "${mac[0]}" != *"$ver"* ]]; then
+            echo "Asset filenames do not match release version $ver" >&2
+            ls -la
+            exit 1
+          fi
+          sha256sum "${win[0]}" "${mac[0]}" > SHA256SUMS.txt
           cat SHA256SUMS.txt
       - name: Create or update GitHub Release draft
         env:
@@ -128,7 +144,11 @@ jobs:
           TAG: ${{ needs.preflight.outputs.tag }}
           REPO: ${{ github.repository }}
         run: |
-          if gh release view "$TAG" -R "$REPO" >/dev/null 2>&1; then
+          if is_draft=$(gh release view "$TAG" -R "$REPO" --json isDraft -q .isDraft 2>/dev/null); then
+            if [ "$is_draft" != "true" ]; then
+              echo "Refusing to overwrite already published release $TAG (isDraft=$is_draft)" >&2
+              exit 1
+            fi
             gh release upload "$TAG" release-assets/* --clobber -R "$REPO"
           else
             cat <<'EOF' | sed "s/__TAG__/${TAG}/g" > release-notes.md

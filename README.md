@@ -17,7 +17,7 @@
 - **下载安装**：前往 [GitHub Releases](https://github.com/zhangxq0606-ctrl/orbit/releases) 下载对应安装包：
   - **Windows x64**：`Orbit_*_x64-setup.exe`（仅当前用户安装，无需管理员权限，内置微软 WebView2 轻引导器）。
   - **macOS (Apple Silicon)**：`Orbit_*_aarch64.dmg`，打开后将 `Orbit.app` 拖入「应用程序」。
-- **首次打开**：Orbit 自动扫描本机已安装的 CLI（Codex CLI、Claude Code、Antigravity CLI、OpenCode、Kimi Code CLI），展示当前版本、最新版本与中文更新摘要；需要代理时可在左下角「设置 → 常规」切换系统代理、直连或本机 HTTP 端口。
+- **首次打开**：Orbit 自动扫描本机已安装的 CLI（Codex CLI、Claude Code、Antigravity CLI、OpenCode、Kimi Code CLI），展示当前版本、最新版本与中文更新摘要；需要代理时可在左下角「设置」切换系统代理、直连或本机 HTTP 端口。
 
 <details>
 <summary>未签名内测版首次运行提示与 SHA-256 校验方法</summary>
@@ -30,11 +30,11 @@
 - **完整性校验**：下载同批次 `SHA256SUMS.txt` 比对哈希：
   ```powershell
   # Windows (PowerShell)
-  Get-FileHash .\Orbit_0.1.0_x64-setup.exe -Algorithm SHA256
+  Get-FileHash .\Orbit_0.1.1_x64-setup.exe -Algorithm SHA256
   ```
   ```bash
   # macOS
-  shasum -a 256 Orbit_0.1.0_aarch64.dmg
+  shasum -a 256 Orbit_0.1.1_aarch64.dmg
   ```
 
 </details>
@@ -47,7 +47,7 @@
 - **三款 CLI 原地无损调校**：Codex 读写独立模型目录不直改主配置，OpenCode 保留 JSONC 注释，Kimi Code 保留现有钩子；改写前自动备份，支持一键确认恢复。
 - **数据完全留在本地**：无需注册账号、无遥测上报，不读取也不上传你的 API Key；卸载 Orbit 时默认保留应用缓存，即使勾选清空也绝不触碰本机任何 CLI 本体与配置目录。
 
-> 当前为公开内测版（`v0.1.0`）：Windows 侧已完成 OpenCode / Kimi Code 跨版本升级与安装包全链路验收；三款原生 CLI（Codex / Claude Code / Antigravity）实际跨版本升级与 macOS 全渠道仍在持续实测完善，欢迎通过 [Issues](https://github.com/zhangxq0606-ctrl/orbit/issues) 反馈路径差异。
+> 当前为公开内测版（`v0.1.1`）：Windows 侧已完成 OpenCode / Kimi Code 跨版本升级与安装包全链路验收；三款原生 CLI（Codex / Claude Code / Antigravity）实际跨版本升级与 macOS 全渠道仍在持续实测完善，欢迎通过 [Issues](https://github.com/zhangxq0606-ctrl/orbit/issues) 反馈路径差异。
 
 ## 源码开发
 

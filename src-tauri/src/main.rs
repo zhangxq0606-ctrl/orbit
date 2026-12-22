@@ -1,87 +1,180 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+mod catalog;
+mod config_store;
 mod context;
 mod engine;
 mod job;
+mod jsonc;
+mod lifecycle;
 mod meter;
+mod network;
+mod process;
 mod releases;
 mod safety;
 mod summaries;
-fn cache(app: &AppHandle) -> Result<std::path::PathBuf> {
-    Ok(std::env::var_os("LOCALAPPDATA")
-        .map(std::path::PathBuf::from)
-        .filter(|p| p.is_absolute())
-        .map(|p| p.join(&app.config().identifier))
-        .or_else(|| app.path().app_cache_dir().ok())
-        .ok_or("无法定位缓存")?)
-}
-mod network;
-use engine::Tool;
-use engine::{Local, Release, Result};
+
+use engine::{Local, Release, Result, Tool};
 use network::Network;
 use std::{
-    fs,
+    fs::{self, OpenOptions},
+    io::Write,
+    path::{Path, PathBuf},
     sync::atomic::{AtomicBool, Ordering},
+    time::{SystemTime, UNIX_EPOCH},
 };
 use tauri::{ipc::Channel, AppHandle, Manager};
+
 static BUSY: AtomicBool = AtomicBool::new(false);
+static QUEUE_BUSY: AtomicBool = AtomicBool::new(false);
+
 struct Guard;
 impl Drop for Guard {
     fn drop(&mut self) {
         BUSY.store(false, Ordering::SeqCst);
     }
 }
+
+fn cache_root(app: &AppHandle) -> Result<PathBuf> {
+    std::env::var_os("LOCALAPPDATA")
+        .map(PathBuf::from)
+        .filter(|p| p.is_absolute())
+        .map(|p| p.join(&app.config().identifier))
+        .or_else(|| app.path().app_cache_dir().ok())
+        .ok_or_else(|| "无法定位缓存".into())
+}
+
+fn cache_dir(app: &AppHandle) -> Result<PathBuf> {
+    Ok(cache_root(app)?.join("cache"))
+}
+
+fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    let stamp = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let tmp = path.with_extension(format!("tmp-{}-{stamp}", std::process::id()));
+    let mut f = OpenOptions::new().create_new(true).write(true).open(&tmp)?;
+    if let Err(err) = f.write_all(bytes).and_then(|_| f.sync_all()) {
+        drop(f);
+        let _ = fs::remove_file(&tmp);
+        return Err(err);
+    }
+    drop(f);
+    if let Err(err) = fs::rename(&tmp, path) {
+        let _ = fs::remove_file(&tmp);
+        return Err(err);
+    }
+    Ok(())
+}
+
+/// Append a redacted diagnostic line to rolling `<cache>/logs/orbit.log` (max 256 KB, 1 backup)
+/// so Windows release GUI builds (`windows_subsystem = "windows"`) do not drop diagnostics.
+fn log_diag(app: Option<&AppHandle>, msg: &str) {
+    let profile = engine::user_home_str();
+    let cleaned = process::sanitize_diag(msg, profile.as_deref());
+    if cleaned.is_empty() {
+        return;
+    }
+    #[cfg(debug_assertions)]
+    eprintln!("[orbit] {cleaned}");
+
+    let Some(dir) = app
+        .and_then(|a| cache_root(a).ok())
+        .map(|p| p.join("logs"))
+    else {
+        return;
+    };
+    if fs::create_dir_all(&dir).is_err() {
+        return;
+    }
+    let log_path = dir.join("orbit.log");
+    if let Ok(meta) = fs::metadata(&log_path) {
+        if meta.len() > 256 * 1024 {
+            let prev = dir.join("orbit.log.1");
+            let _ = fs::remove_file(&prev);
+            let _ = fs::rename(&log_path, &prev);
+        }
+    }
+    let ts = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    if let Ok(mut f) = OpenOptions::new().create(true).append(true).open(&log_path) {
+        let _ = writeln!(f, "[{ts}] {cleaned}");
+    }
+}
+
 async fn worker<T: Send + 'static>(f: impl FnOnce() -> Result<T> + Send + 'static) -> Result<T> {
     tauri::async_runtime::spawn_blocking(f)
         .await
         .map_err(|_| "后台任务异常退出")?
 }
+
 #[tauri::command]
 async fn local(tool: Tool) -> Result<Local> {
     worker(move || engine::locate(tool)).await
 }
+
 #[tauri::command]
 async fn release(app: AppHandle, tool: Tool, proxy: String, cached: bool) -> Result<Release> {
     worker(move || {
-        let path = cache(&app)?.join(format!("{}-v2.json", tool.name()));
+        let new_path = cache_dir(&app)?.join(format!("{}-v2.json", tool.name()));
+        let legacy_path = cache_root(&app)?.join(format!("{}-v2.json", tool.name()));
         if cached {
-            return serde_json::from_slice(&fs::read(path).map_err(|_| "尚无缓存")?)
-                .map_err(|_| "缓存格式异常".into());
+            let raw = fs::read(&new_path)
+                .or_else(|_| fs::read(&legacy_path))
+                .map_err(|_| "尚无缓存")?;
+            return serde_json::from_slice(&raw).map_err(|_| "缓存格式异常".into());
         }
         let r = engine::latest(tool, &Network::new(&proxy)?)?;
-        if fs::create_dir_all(path.parent().unwrap())
-            .and_then(|_| fs::write(path, serde_json::to_vec(&r)?))
-            .is_err()
-        {
-            eprintln!("版本缓存写入失败")
+        if let Ok(bytes) = serde_json::to_vec(&r) {
+            if write_atomic(&new_path, &bytes).is_err() {
+                log_diag(Some(&app), "版本缓存写入失败");
+            }
         }
         Ok(r)
     })
     .await
 }
+
 #[tauri::command]
 async fn notes(tool: Tool, proxy: String, version: String) -> Result<releases::Note> {
     worker(move || releases::one(tool, &version, &Network::new(&proxy)?)).await
 }
+
 #[tauri::command]
 async fn notes_latest(tool: Tool, proxy: String) -> Result<Option<releases::Note>> {
     worker(move || releases::latest_note(tool, &Network::new(&proxy)?)).await
 }
+
 #[tauri::command]
 async fn summary(tool: Tool, proxy: String, version: String) -> Result<Option<summaries::Summary>> {
     worker(move || summaries::one(tool, &version, &Network::new(&proxy)?)).await
 }
+
 #[tauri::command]
 async fn summary_latest(tool: Tool, proxy: String) -> Result<Option<summaries::Summary>> {
     worker(move || summaries::latest(tool, &Network::new(&proxy)?)).await
 }
+
 #[tauri::command]
 async fn proxy_down(proxy: String, tool: Tool) -> Result<bool> {
     worker(move || Ok(Network::new(&proxy)?.disconnected(tool))).await
 }
+
 #[tauri::command]
 fn release_page(tool: Tool, version: String) -> Result<()> {
     open_url(&releases::page(tool, &version)?)
 }
+
+#[tauri::command]
+fn set_queue_busy(active: bool) {
+    QUEUE_BUSY.store(active, Ordering::SeqCst);
+}
+
 #[tauri::command]
 async fn update(
     app: AppHandle,
@@ -98,7 +191,7 @@ async fn update(
     let task = engine::Task::begin(task_id)?;
     worker(move || {
         let _hold = guard;
-        let _lock = safety::acquire(&cache(&app)?)?;
+        let _lock = safety::acquire(&cache_root(&app)?)?;
         engine::upgrade(
             &task,
             tool,
@@ -108,38 +201,98 @@ async fn update(
             &target,
             |s| {
                 if progress.send(s.to_string()).is_err() {
-                    eprintln!("进度通道中断")
+                    log_diag(Some(&app), "进度通道中断");
                 }
             },
         )
     })
     .await
 }
+
 #[tauri::command]
 fn cancel_update(task_id: String) -> Result<bool> {
     engine::cancel_active(&task_id)
 }
+
+#[tauri::command]
+async fn install_plan(tool: Tool) -> Result<lifecycle::InstallPlan> {
+    worker(move || Ok(lifecycle::install_plan(tool))).await
+}
+
+#[tauri::command]
+async fn install_tool(
+    app: AppHandle,
+    tool: Tool,
+    proxy: String,
+    target: String,
+    task_id: String,
+    progress: Channel<String>,
+) -> Result<Local> {
+    BUSY.compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+        .map_err(|_| "已有任务执行中")?;
+    let guard = Guard;
+    let task = engine::Task::begin(task_id)?;
+    worker(move || {
+        let _hold = guard;
+        let _lock = safety::acquire(&cache_root(&app)?)?;
+        lifecycle::install(&task, tool, &Network::new(&proxy)?, &target, |s| {
+            if progress.send(s.to_string()).is_err() {
+                log_diag(Some(&app), "安装进度通道中断");
+            }
+        })
+    })
+    .await
+}
+
+#[tauri::command]
+async fn uninstall_tool(
+    app: AppHandle,
+    tool: Tool,
+    task_id: String,
+    progress: Channel<String>,
+) -> Result<()> {
+    BUSY.compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+        .map_err(|_| "已有任务执行中")?;
+    let guard = Guard;
+    let task = engine::Task::begin(task_id)?;
+    worker(move || {
+        let _hold = guard;
+        let _lock = safety::acquire(&cache_root(&app)?)?;
+        lifecycle::uninstall(&task, tool, |s| {
+            if progress.send(s.to_string()).is_err() {
+                log_diag(Some(&app), "卸载进度通道中断");
+            }
+        })
+    })
+    .await
+}
+
+#[tauri::command]
+async fn check_app_update(proxy: String) -> Result<Option<lifecycle::AppUpdate>> {
+    worker(move || lifecycle::check_app_update(&Network::new(&proxy)?)).await
+}
+
 #[tauri::command]
 async fn diagnose(proxy: String) -> Result<String> {
     worker(move || {
         let net = Network::new(&proxy)?;
         let client = net.client()?;
         let started = std::time::Instant::now();
-        let probe = |url: &str, head: bool| -> std::result::Result<(), String> {
+        let probe = |url: &str, head: bool, allow_redirect: bool| -> std::result::Result<(), String> {
             let req = if head {
                 client.head(url)
             } else {
                 client.get(url)
             };
             match req.send() {
-                Ok(r) if r.status().is_success() || r.status().is_redirection() => Ok(()),
+                Ok(r) if r.status().is_success() || (allow_redirect && r.status().is_redirection()) => Ok(()),
                 Ok(r) => Err(format!("HTTP {}", r.status().as_u16())),
                 Err(_) => Err("连接失败".to_owned()),
             }
         };
         let (npm, gh) = std::thread::scope(|s| {
-            let a = s.spawn(|| probe("https://registry.npmjs.org/-/ping", false));
-            let b = s.spawn(|| probe("https://github.com", true));
+            let a = s.spawn(|| probe("https://registry.npmjs.org/-/ping", false, false));
+            let b = s.spawn(|| probe("https://github.com", true, true));
             (
                 a.join().unwrap_or_else(|_| Err("检查异常".to_owned())),
                 b.join().unwrap_or_else(|_| Err("检查异常".to_owned())),
@@ -158,10 +311,12 @@ async fn diagnose(proxy: String) -> Result<String> {
     })
     .await
 }
+
 #[tauri::command]
 fn official_page(tool: Tool) -> Result<()> {
     open_url(tool.manual())
 }
+
 #[tauri::command]
 fn project_link(kind: String) -> Result<()> {
     let url = match kind.as_str() {
@@ -172,26 +327,32 @@ fn project_link(kind: String) -> Result<()> {
     };
     open_url(url)
 }
+
 #[tauri::command]
 async fn restore_context(tool: Tool, revision: String) -> Result<()> {
     worker(move || context::restore(tool, &revision)).await
 }
+
 #[tauri::command]
 async fn codex_context_get() -> Result<context::CodexContextState> {
     worker(context::codex_inspect).await
 }
+
 #[tauri::command]
 async fn codex_context_sync() -> Result<context::CodexContextState> {
     worker(context::codex_sync).await
 }
+
 #[tauri::command]
 async fn codex_context_set(slug: String, preset: String) -> Result<context::CodexContextState> {
     worker(move || context::codex_set_model(&slug, &preset)).await
 }
+
 #[tauri::command]
 async fn opencode_context_get() -> Result<context::OpenCodeContextState> {
     worker(context::opencode_inspect).await
 }
+
 #[tauri::command]
 async fn opencode_context_compaction(
     auto: Option<bool>,
@@ -200,6 +361,7 @@ async fn opencode_context_compaction(
 ) -> Result<context::OpenCodeContextState> {
     worker(move || context::opencode_set_compaction(auto, keep_tokens, buffer)).await
 }
+
 #[tauri::command]
 async fn opencode_context_model(
     provider_id: String,
@@ -209,10 +371,12 @@ async fn opencode_context_model(
     worker(move || context::opencode_set_model_context(&provider_id, &model_id, context_limit))
         .await
 }
+
 #[tauri::command]
 async fn kimi_context_get() -> Result<context::KimiContextState> {
     worker(context::kimi_inspect).await
 }
+
 #[tauri::command]
 async fn kimi_context_set(
     ratio: Option<f64>,
@@ -220,34 +384,51 @@ async fn kimi_context_set(
 ) -> Result<context::KimiContextState> {
     worker(move || context::kimi_set(ratio, reserved)).await
 }
-fn open_url(url: &str) -> Result<()> {
-    if !url.starts_with("https://") && !url.starts_with("http://") {
+
+fn validate_external_url(raw: &str) -> Result<String> {
+    if raw.chars().any(|c| c.is_control() || c.is_whitespace()) {
+        return Err("链接包含非法字符".into());
+    }
+    let parsed = reqwest::Url::parse(raw).map_err(|_| "仅允许打开合法网页链接")?;
+    if !matches!(parsed.scheme(), "https" | "http") || parsed.host_str().is_none() {
         return Err("仅允许打开网页链接".into());
     }
+    Ok(parsed.into())
+}
+
+fn open_url(url: &str) -> Result<()> {
+    let safe_url = validate_external_url(url)?;
     #[cfg(windows)]
     {
         let root = std::env::var_os("SystemRoot").ok_or("未找到系统目录")?;
-        engine::quiet(&std::path::PathBuf::from(root).join("explorer.exe"))
-            .arg(url)
+        engine::quiet(&PathBuf::from(root).join("explorer.exe"))
+            .arg(&safe_url)
             .spawn()
             .map_err(|_| "无法打开浏览器")?;
     }
     #[cfg(target_os = "macos")]
     {
-        engine::quiet(std::path::Path::new("/usr/bin/open"))
-            .arg(url)
+        let mut child = engine::quiet(Path::new("/usr/bin/open"))
+            .arg(&safe_url)
             .spawn()
             .map_err(|_| "无法打开浏览器")?;
+        std::thread::spawn(move || {
+            let _ = child.wait();
+        });
     }
     #[cfg(all(unix, not(target_os = "macos")))]
     {
-        engine::quiet(std::path::Path::new("xdg-open"))
-            .arg(url)
+        let mut child = engine::quiet(Path::new("xdg-open"))
+            .arg(&safe_url)
             .spawn()
             .map_err(|_| "无法打开浏览器")?;
+        std::thread::spawn(move || {
+            let _ = child.wait();
+        });
     }
     Ok(())
 }
+
 fn main() {
     tauri::Builder::default()
         .invoke_handler(tauri::generate_handler![
@@ -259,6 +440,11 @@ fn main() {
             summary_latest,
             update,
             cancel_update,
+            install_plan,
+            install_tool,
+            uninstall_tool,
+            check_app_update,
+            set_queue_busy,
             diagnose,
             release_page,
             proxy_down,
@@ -276,14 +462,14 @@ fn main() {
         ])
         .on_window_event(|window, event| {
             if let tauri::WindowEvent::CloseRequested { api, .. } = event {
-                if BUSY.load(Ordering::SeqCst) {
+                if BUSY.load(Ordering::SeqCst) || QUEUE_BUSY.load(Ordering::SeqCst) {
                     api.prevent_close();
                     if let Some(view) = window.get_webview_window("main") {
                         if view
                             .eval("window.dispatchEvent(new Event('busy-close'))")
                             .is_err()
                         {
-                            eprintln!("无法通知窗口")
+                            log_diag(Some(window.app_handle()), "无法通知窗口");
                         }
                     }
                 }
@@ -291,4 +477,18 @@ fn main() {
         })
         .run(tauri::generate_context!())
         .expect("桌面启动失败")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn validate_external_url_enforces_http_and_rejects_control_chars() {
+        assert!(validate_external_url("https://github.com/zhangxq0606-ctrl/orbit").is_ok());
+        assert!(validate_external_url("file:///etc/passwd").is_err());
+        assert!(validate_external_url("javascript:alert(1)").is_err());
+        assert!(validate_external_url("https://example.com/a b").is_err());
+        assert!(validate_external_url("https://example.com/\nfoo").is_err());
+    }
 }

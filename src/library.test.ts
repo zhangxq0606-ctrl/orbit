@@ -9,6 +9,7 @@ beforeEach(() => {
   calls.length = 0;
   vi.stubGlobal("localStorage", { getItem: () => null, setItem: vi.fn() });
   vi.mocked(invoke).mockImplementation(async (cmd, args) => {
+    if (cmd === "set_queue_busy") return undefined;
     const { tool } = args as { tool: string };
     if (cmd === "local")
       return { version: tool === "kimi" ? "0.42.0" : "2.0.0", path: tool };
@@ -63,6 +64,7 @@ test("confirmed local proxy outage holds the remaining queue", async () => {
 
 test("entry conflict keeps local version readable but blocks updates", async () => {
   vi.mocked(invoke).mockImplementation(async (cmd, args) => {
+    if (cmd === "set_queue_busy") return undefined;
     const { tool } = args as { tool: string };
     if (cmd === "local")
       return {
@@ -229,6 +231,7 @@ test("pending marker survives an unavailable installation until a verified resca
   });
   let missing = true;
   vi.mocked(invoke).mockImplementation(async (cmd, args) => {
+    if (cmd === "set_queue_busy") return undefined;
     const { tool } = args as { tool: string };
     if (cmd === "local" && missing && tool === "opencode") throw Error("missing");
     return { version: "2.1.0", path: tool, checked: 123 };
@@ -306,4 +309,198 @@ test("probe error alone does not block the next update", async () => {
   await lib.start();
   await lib.enqueue(["claude", "opencode"]);
   expect(lib.snapshot().opencode.done).toBe(true);
+});
+
+test("re-check triggered right after failure is not wiped by delayed queue route check", async () => {
+  let releaseRouteProbe!: (v: boolean) => void;
+  let releaseRescan!: (v: { version: string; checked: number }) => void;
+  let claudeRescanned = false;
+
+  vi.mocked(invoke).mockImplementation(async (cmd, args) => {
+    if (cmd === "set_queue_busy") return undefined;
+    const { tool } = (args || {}) as { tool: string };
+    if (cmd === "local") return { version: "2.0.0", path: tool };
+    if (cmd === "release") {
+      if (tool === "claude" && claudeRescanned) {
+        return await new Promise((resolve) => {
+          releaseRescan = resolve;
+        });
+      }
+      return { version: "2.1.0", checked: 123 };
+    }
+    if (cmd === "proxy_down") {
+      return await new Promise<boolean>((resolve) => {
+        releaseRouteProbe = resolve;
+      });
+    }
+    if (cmd === "update") {
+      if (tool === "claude") throw Error("boom");
+      return { version: "2.1.0", path: tool };
+    }
+    return false;
+  });
+
+  const lib = createLibrary();
+  await lib.start();
+  const drain = lib.enqueue(["claude", "opencode"]);
+  await vi.waitFor(() => expect(releaseRouteProbe).toBeTypeOf("function"));
+
+  // User immediately clicks "重新检查" on failed claude while opencode's proxy_down is still pending.
+  claudeRescanned = true;
+  lib.check(["claude"]);
+  expect(lib.snapshot().claude.phase).toBe("checking");
+
+  releaseRouteProbe(false);
+  await drain;
+  // Failed tool's active rescan phase must remain "checking" until its own release resolves.
+  expect(lib.snapshot().claude.phase).toBe("checking");
+
+  releaseRescan({ version: "2.1.0", checked: 456 });
+  await vi.waitFor(() => expect(lib.snapshot().claude.phase).toBe(""));
+});
+
+test("net telemetry updates sliding history and structured logEntries split step vs raw", async () => {
+  let finish!: () => void;
+  let emit!: (ev: string) => void;
+  vi.mocked(invoke).mockImplementation(async (cmd, args) => {
+    if (cmd === "set_queue_busy") return undefined;
+    const { tool, progress } = (args || {}) as {
+      tool: string;
+      progress?: { onmessage?: (ev: string) => void };
+    };
+    if (cmd === "local") return { version: "2.0.0", path: tool, channel: "npm" };
+    if (cmd === "release") return { version: "2.1.0", checked: 123 };
+    if (cmd === "update") {
+      emit = progress!.onmessage!;
+      return await new Promise((resolve) => {
+        finish = () => resolve({ version: "2.1.0", path: tool, channel: "npm" });
+      });
+    }
+    return false;
+  });
+
+  const lib = createLibrary();
+  await lib.start();
+  const job = lib.enqueue(["opencode"]);
+  await vi.waitFor(() => expect(emit).toBeTypeOf("function"));
+  emit("updating");
+  emit("net:1048576:524288");
+  emit("net:2097152:0");
+  emit("diag:raw stderr line");
+
+  const snap = lib.snapshot().opencode;
+  expect(snap.net?.bytes).toBe(2097152);
+  expect(snap.net?.bps).toBe(0);
+  expect(snap.net?.history).toEqual([524288, 0]);
+  expect(snap.net?.idleSince).toBeTypeOf("number");
+  expect(snap.logEntries?.some((e) => e.kind === "raw" && e.text === "raw stderr line")).toBe(true);
+
+  finish();
+  await job;
+  expect(lib.snapshot().opencode.history?.[0].ok).toBe(true);
+});
+
+test("install and uninstall update local state and history cleanly", async () => {
+  vi.mocked(invoke).mockImplementation(async (cmd, args) => {
+    if (cmd === "set_queue_busy") return undefined;
+    const { tool } = (args || {}) as { tool: string };
+    if (cmd === "local") {
+      if (tool === "opencode") throw Error("未检测到支持的安装");
+      return { version: "2.0.0", path: tool, channel: "npm" };
+    }
+    if (cmd === "release") return { version: "2.6.6", checked: 123 };
+    if (cmd === "install_tool") {
+      return { version: "2.6.6", path: "C:\\npm\\opencode.exe", channel: "npm" };
+    }
+    if (cmd === "uninstall_tool") return undefined;
+    return false;
+  });
+
+  const lib = createLibrary();
+  await lib.start();
+  expect(lib.snapshot().opencode.local).toBeUndefined();
+
+  await lib.install("opencode");
+  expect(lib.snapshot().opencode.local?.version).toBe("2.6.6");
+  expect(lib.snapshot().opencode.done).toBe(true);
+  expect(lib.snapshot().opencode.history?.[0]).toMatchObject({
+    from: "未安装",
+    target: "2.6.6",
+    result: "安装成功",
+    ok: true,
+  });
+
+  await lib.uninstall("opencode");
+  expect(lib.snapshot().opencode.local).toBeUndefined();
+  expect(lib.snapshot().opencode.issue).toContain("未检测");
+  expect(lib.snapshot().opencode.history?.[0]).toMatchObject({
+    from: "2.6.6",
+    target: "已卸载",
+    ok: true,
+  });
+});
+
+test("queued update appended during install drains automatically once install finishes", async () => {
+  let finishInstall!: (v: { version: string; path: string; channel: string }) => void;
+  const updated: string[] = [];
+
+  vi.mocked(invoke).mockImplementation(async (cmd, args) => {
+    if (cmd === "set_queue_busy") return undefined;
+    const { tool } = (args || {}) as { tool: string };
+    if (cmd === "local") {
+      if (tool === "kimi") throw Error("未检测到支持的安装");
+      return { version: "2.0.0", path: tool, channel: "npm" };
+    }
+    if (cmd === "release") return { version: "2.1.0", checked: 123 };
+    if (cmd === "install_tool") {
+      return await new Promise((resolve) => {
+        finishInstall = resolve;
+      });
+    }
+    if (cmd === "update") {
+      updated.push(tool);
+      return { version: "2.1.0", path: tool, channel: "npm" };
+    }
+    return false;
+  });
+
+  const lib = createLibrary();
+  await lib.start();
+  const installing = lib.install("kimi");
+  await vi.waitFor(() => expect(finishInstall).toBeTypeOf("function"));
+
+  // User clicks quick-update on opencode while kimi is still installing.
+  void lib.enqueue(["opencode"]);
+  expect(lib.snapshot().opencode.phase).toBe("queued");
+
+  finishInstall({ version: "2.1.0", path: "kimi", channel: "npm" });
+  await installing;
+  await vi.waitFor(() => expect(updated).toEqual(["opencode"]));
+  expect(lib.snapshot().opencode.done).toBe(true);
+  expect(lib.snapshot().kimi.lastOp).toBe("install");
+  expect(lib.snapshot().opencode.lastOp).toBe("update");
+});
+
+test("failed install re-verifies local disk state instead of leaving stale UI", async () => {
+  let installedOnDisk = false;
+  vi.mocked(invoke).mockImplementation(async (cmd, args) => {
+    if (cmd === "set_queue_busy") return undefined;
+    const { tool } = (args || {}) as { tool: string };
+    if (cmd === "local") {
+      if (tool === "opencode" && !installedOnDisk) throw Error("未检测到支持的安装");
+      return { version: "2.6.6", path: tool, channel: "npm" };
+    }
+    if (cmd === "release") return { version: "2.6.6", checked: 123 };
+    if (cmd === "install_tool") {
+      installedOnDisk = true;
+      throw Error("安装后被中止");
+    }
+    return false;
+  });
+
+  const lib = createLibrary();
+  await lib.start();
+  await lib.install("opencode");
+  expect(lib.snapshot().opencode.failure).toContain("安装后被中止");
+  expect(lib.snapshot().opencode.local?.version).toBe("2.6.6");
 });
