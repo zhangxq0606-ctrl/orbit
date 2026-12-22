@@ -587,12 +587,21 @@ mod tests {
     #[test]
     fn install_plan_reports_structured_capabilities() {
         let agy = install_plan(Tool::Agy);
+        assert!(!agy.pin_version);
+        assert!(!agy.label.is_empty());
         #[cfg(windows)]
         {
             assert!(!agy.supported);
             assert_eq!(agy.channel, "manual");
-            assert!(!agy.pin_version);
             assert!(agy.reason.is_some());
+        }
+        #[cfg(target_os = "macos")]
+        {
+            assert!(agy.channel == "homebrew" || agy.channel == "manual");
+        }
+        #[cfg(not(any(windows, target_os = "macos")))]
+        {
+            assert!(!agy.supported);
         }
         let opencode = install_plan(Tool::Opencode);
         assert!(!opencode.label.is_empty());

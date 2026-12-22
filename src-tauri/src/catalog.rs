@@ -51,6 +51,7 @@ pub struct ToolSpec {
     /// Native self-upgrade CLI arguments.
     pub native_update_args: &'static [&'static str],
     /// Windows WinGet package ID if supported.
+    #[cfg_attr(not(windows), allow(dead_code))]
     pub winget_id: Option<&'static str>,
 }
 
@@ -100,7 +101,9 @@ pub const SPECS: &[ToolSpec] = &[
         npm: Some(NpmSpec {
             package: "@opencode/cli",
             win_bin: "bin/opencode.exe",
-            unix_bin: "bin/opencode",
+            // Verified on macOS arm64: @opencode/cli's package.json bin points to ./bin/opencode.exe
+            // on both Windows and macOS/Linux (the file is a native Mach-O/ELF binary despite the suffix).
+            unix_bin: "bin/opencode.exe",
         }),
         alt_npm: None,
         github_release: Some(("anomalyco/opencode", "v")),
@@ -210,11 +213,8 @@ mod tests {
     fn opencode_npm_bin_matches_platform() {
         let spec = Tool::Opencode.spec().npm.unwrap();
         assert_eq!(spec.win_bin, "bin/opencode.exe");
-        assert_eq!(spec.unix_bin, "bin/opencode");
-        #[cfg(windows)]
+        assert_eq!(spec.unix_bin, "bin/opencode.exe");
         assert_eq!(Tool::Opencode.package(), Some(("@opencode/cli", "bin/opencode.exe")));
-        #[cfg(not(windows))]
-        assert_eq!(Tool::Opencode.package(), Some(("@opencode/cli", "bin/opencode")));
     }
 
     #[test]
