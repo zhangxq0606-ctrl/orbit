@@ -60,7 +60,7 @@ jobs:
           - os: windows-latest
             artifact_name: installer-windows
             bundle_path: src-tauri/target/release/bundle/nsis/*.exe
-          - os: macos-26
+          - os: macos-15
             artifact_name: installer-macos
             bundle_path: src-tauri/target/release/bundle/dmg/*.dmg
     runs-on: ${{ matrix.os }}
