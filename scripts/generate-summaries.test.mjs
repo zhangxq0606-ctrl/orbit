@@ -208,3 +208,27 @@ test("buildRawNote validates sourceUrl and clips oversized multi-byte markdown s
   assert.equal(validateRawNote({ ...raw, sourceUrl: "https://evil.example" }, "opencode", "2.6.7"), false);
   assert.ok(raw.body.endsWith("Export → JSON") || !raw.body.includes("\uFFFD"));
 });
+
+test("generateBatch retries once on transient invalid JSON from model", async (t) => {
+  const root = resolve(".tmp/r3/generator");
+  mkdirSync(root, { recursive: true });
+  const out = mkdtempSync(resolve(root, "retry-"));
+  t.after(() => rmSync(out, { recursive: true, force: true }));
+  let attempts = 0;
+  const result = await generateBatch(
+    { out, tool: "opencode" },
+    () => ({
+      version: "2.6.7",
+      sourceUrl: buildReleaseUrl("opencode", "2.6.7"),
+      body: "Added markdown export.",
+    }),
+    () => {
+      attempts++;
+      if (attempts === 1) throw new Error("No JSON object found in model output");
+      return { tldr: "支持导出会话为 Markdown。", changes: [{ kind: "feat", text: "**会话导出** 新增 Markdown 导出。" }] };
+    },
+  );
+  assert.equal(attempts, 2);
+  assert.equal(result.wrote, 1);
+  assert.equal(result.failed.length, 0);
+});
