@@ -59,7 +59,7 @@ export const StarfieldCanvas = React.memo(function StarfieldCanvas({
     window.addEventListener("resize", resize);
 
     const tints = ["#ffffff", "#dbeafe", "#fef3c7", "#e0e7ff"];
-    const stars: Star[] = Array.from({ length: 88 }, (_, i) => {
+    const stars: Star[] = Array.from({ length: 54 }, (_, i) => {
       const layer = i % 3;
       return {
         x: Math.random(),
@@ -74,7 +74,7 @@ export const StarfieldCanvas = React.memo(function StarfieldCanvas({
     });
 
     const meteors: Meteor[] = [];
-    let nextMeteorAt = 1.4;
+    let nextMeteorAt = 0.6;
     let elapsed = 0;
     let last = performance.now();
     let raf = 0;
@@ -151,10 +151,10 @@ export const StarfieldCanvas = React.memo(function StarfieldCanvas({
         ctx.fill();
       }
 
-      // Sparse realistic meteors
-      if (elapsed >= nextMeteorAt && meteors.length < 3) {
+      // Livelier periodic meteors
+      if (elapsed >= nextMeteorAt && meteors.length < 5) {
         spawnMeteor();
-        nextMeteorAt = elapsed + 2.4 + Math.random() * 3.4;
+        nextMeteorAt = elapsed + 0.9 + Math.random() * 1.6;
       }
 
       const [r, g, b] = CELESTIAL_PALETTES[worldRef.current].rgb;
