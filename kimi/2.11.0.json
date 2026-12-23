@@ -1,0 +1,44 @@
+{
+  "schema": 1,
+  "tool": "kimi",
+  "version": "2.11.0",
+  "sourceUrl": "https://github.com/MoonshotAI/kimi-code/releases/tag/@moonshot-ai/kimi-code@2.11.0",
+  "sourcePublishedAt": "2026-12-23T10:10:57Z",
+  "tldr": "2.11.0 新增 ACP 中途引导、工具审批复核与插件 Git 安装，并退役 WaitFor。",
+  "changes": [
+    {
+      "kind": "breaking",
+      "text": "**退役 WaitFor** 新会话不再注册 `WaitFor`，移除 `wait_for` 实验开关；等待与读取输出统一由 `TaskOutput` 承担，旧会话仍可执行并标记 `deprecated_tool_called`。"
+    },
+    {
+      "kind": "feat",
+      "text": "**审批复核** 实验性 `auto_review` 由独立模型复核 Bash 与 MCP 调用，直接拦截明确拒绝项，模糊项在 Ask When Needed 中附带确认理由；可在 `/lab` 或 `KIMI_CODE_EXPERIMENTAL_AUTO_REVIEW=1` 开启。"
+    },
+    {
+      "kind": "feat",
+      "text": "**ACP 中途引导** `kimi acp` 支持在运行中的回合内直接注入后续消息，需编辑器检测到引导能力。"
+    },
+    {
+      "kind": "feat",
+      "text": "**非交互输入** `kimi -p --stdin` 与 `kimi -p --file <path>` 可从标准输入或 UTF-8 文件读取提示词。"
+    },
+    {
+      "kind": "feat",
+      "text": "**插件 Git 安装** `/plugins install` 支持 Git 仓库及 GitHub/GitLab monorepo 子目录地址。"
+    },
+    {
+      "kind": "feat",
+      "text": "**子代理多模型** `[secondary_model]` 支持多候选模型与 `rule`，用 `/secondary-model <alias>` 选择、`/secondary-model follow` 跟随当前会话。"
+    },
+    {
+      "kind": "feat",
+      "text": "**TaskOutput 增强** 新增 `timeout`（0–1500 秒，默认 0）阻塞等待与增量 `[new_output]` 输出，首次读取尾部上限 32 KiB，并附 `output_path` 供翻页。"
+    },
+    {
+      "kind": "change",
+      "text": "**后台 Bash 超时** 后台任务取消 10 分钟默认超时，仅在显式设置 `timeout` 或 `bash_task_timeout_s` 时生效；完成通知内联 2 KiB 以内输出，压缩后提醒仍在运行的任务。"
+    }
+  ],
+  "riskNote": "",
+  "generatedAt": "2026-12-23T10:46:08.581Z"
+}
