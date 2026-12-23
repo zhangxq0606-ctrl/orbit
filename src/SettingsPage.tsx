@@ -5,7 +5,7 @@ import { OrbitalTrack } from "./Notes";
 import { ORBIT_CHANGELOG } from "./changelog";
 import { type AppUpdate } from "./library";
 
-const APP_VERSION = "0.3.0";
+const APP_VERSION = "0.3.1";
 
 function openProjectLink(kind: "repo" | "releases" | "issues") {
   invoke("project_link", { kind }).catch((e) => {

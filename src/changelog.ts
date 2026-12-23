@@ -11,6 +11,20 @@ export type OrbitRelease = {
 
 export const ORBIT_CHANGELOG: readonly OrbitRelease[] = [
   {
+    version: "v0.3.1",
+    lead: "修复展开更新说明时星球未压暗的视觉回归，并加固云端中文摘要生成流水线以彻底解决长日志丢翻译。",
+    entries: [
+      {
+        kind: "fix",
+        text: "**恢复星球斜向渐隐与阅读压暗** 保持单层静态星球与柔和切换幅度，恢复 `--limb-fade` 遮罩，展开更新说明时表面自动退暗并保住外圈大气亮弧。",
+      },
+      {
+        kind: "fix",
+        text: "**根治长日志摘要丢失** 生成端先过滤 `Changelog` / `Desktop` 等噪声章节、适配思考模型令牌上限并启用 3 级递进重试，部分失败不再静默显示绿灯。",
+      },
+    ],
+  },
+  {
     version: "v0.3.0",
     lead: "上线免签名 SHA-256 应用内更新与零层新版入口，明示卸载入口并优化行星合成层占用。",
     entries: [

@@ -31,24 +31,24 @@
 - **完整性校验**：下载同批次 `SHA256SUMS.txt` 比对哈希：
   ```powershell
   # Windows (PowerShell)
-  Get-FileHash .\Orbit_0.2.0_x64-setup.exe -Algorithm SHA256
+  Get-FileHash .\Orbit_0.3.1_x64-setup.exe -Algorithm SHA256
   ```
   ```bash
   # macOS
-  shasum -a 256 Orbit_0.2.0_aarch64.dmg
+  shasum -a 256 Orbit_0.3.1_aarch64.dmg
   ```
 
 </details>
 
 ## 核心特点
 
-- **官方渠道与真实复核**：按各工具原始安装渠道检查、一键安装、更新与干净卸载（Windows 兼容标准与 nvm-windows / fnm / 自定义 npm 目录，macOS 兼容 Homebrew、nvm 与原生脚本）；发现多入口冲突或 CLI 正在运行时主动拦截，执行后重新核对本机实际版本号。
-- **可观测、可中断的下载更新**：本机纯透传回环测速代理实时展示网速与累计流量，长时间卡顿可受控中止整棵子进程树；本机查版与更新不依赖任何中转后端。
-- **五款全量中文更新摘要**：统一接入五款 CLI 官方 GitHub 发布源与静态中文摘要站 `orbit-data.captainxq.me`，无摘要时自动回退排版展示官方日志，离线保留上次缓存。
+- **官方渠道与真实复核**：按各工具原始安装渠道检查、一键安装、更新与干净卸载（Windows 兼容标准与 nvm-windows / fnm / 自定义 npm 目录，Claude Code 双端兼容全局 npm，macOS 兼容 Homebrew、nvm 与原生脚本）；发现多入口冲突或 CLI 正在运行时主动拦截，执行后重新核对本机实际版本号。
+- **可观测下载与应用内更新**：本机纯透传回环测速代理实时展示网速与累计流量，长时间卡顿可受控中止；Orbit 自身发现新版时支持免签名 SHA-256 校验的应用内更新（零层顶栏提醒，支持取消与本地缓存复用）。
+- **五款全量中文更新摘要**：云端每 30 分钟错峰同步预清洗官方原文与静态中文摘要（`orbit-data.captainxq.me`），无摘要时自动回退排版展示官方日志，离线保留上次缓存。
 - **三款 CLI 原地无损调校**：Codex 自动补齐独立模型清单且不直改 `config.toml`，OpenCode 保留 JSONC 注释，Kimi Code 保留现有钩子；均支持一键恢复默认与当次修改即时撤回。
 - **数据完全留在本地**：无需注册账号、无遥测上报，不读取也不上传你的 API Key；无论卸载 CLI 还是卸载 Orbit，均绝不触碰本机个人配置目录。
 
-> 当前为公开内测版（`v0.2.0`）：Windows 与 macOS（Apple Silicon）均已完成全套离线单测与正式出包验证，Windows 已实测多渠道隔离升级与代理恢复；不同机器的原生自更新器与路径差异仍在持续实测完善，欢迎通过 [Issues](https://github.com/zhangxq0606-ctrl/orbit/issues) 反馈。
+> 当前最新版本为 `v0.3.1`：Windows 与 macOS（Apple Silicon）均已通过离线单测与云端正式出包校验，欢迎通过 [Issues](https://github.com/zhangxq0606-ctrl/orbit/issues) 反馈不同机器的环境差异。
 
 ## 界面速览
 
