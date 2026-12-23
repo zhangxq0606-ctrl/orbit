@@ -1,0 +1,16 @@
+name = "orbit-summary-scheduler"
+main = "src/index.js"
+compatibility_date = "2026-12-01"
+
+[triggers]
+crons = ["*/15 * * * *"]
+
+[vars]
+SUMMARY_BASE_URL = "https://orbit-data.captainxq.me"
+GITHUB_REPO = "zhangxq0606-ctrl/orbit"
+WORKFLOW_FILE = "generate-summaries.yml"
+WORKFLOW_REF = "main"
+
+# Set secret out-of-band (never commit tokens):
+#   npx wrangler secret put GITHUB_DISPATCH_TOKEN
+# Required fine-grained PAT scope: ONLY zhangxq0606-ctrl/orbit -> Actions: Read and write
