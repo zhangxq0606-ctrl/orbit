@@ -30,10 +30,10 @@
   ```
 - **Verify SHA-256** against `SHA256SUMS.txt` from the same release:
   ```powershell
-  Get-FileHash .\Orbit_0.3.1_x64-setup.exe -Algorithm SHA256
+  Get-FileHash .\Orbit_0.3.2_x64-setup.exe -Algorithm SHA256
   ```
   ```bash
-  shasum -a 256 Orbit_0.3.1_aarch64.dmg
+  shasum -a 256 Orbit_0.3.2_aarch64.dmg
   ```
 
 </details>
@@ -46,7 +46,7 @@
 - **Lossless in-place context tuning**: Auto-syncs Codex's standalone model catalog without touching `config.toml`, preserves comments in OpenCode's JSONC, and preserves hooks in Kimi Code's TOML — with one-click reset to default and instant undo.
 - **Local-first by design**: No login, no telemetry, and no key uploads. Uninstalling a CLI or Orbit never touches your personal CLI config directories or API keys.
 
-> Latest release: `v0.3.1`. Both Windows x64 and macOS Apple Silicon installers pass automated tests and release builds. Report environment quirks via [Issues](https://github.com/zhangxq0606-ctrl/orbit/issues).
+> Latest release: `v0.3.2`. Both Windows x64 and macOS Apple Silicon installers pass automated tests and release builds. Report environment quirks via [Issues](https://github.com/zhangxq0606-ctrl/orbit/issues).
 
 ## Feature Tour
 

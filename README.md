@@ -31,11 +31,11 @@
 - **完整性校验**：下载同批次 `SHA256SUMS.txt` 比对哈希：
   ```powershell
   # Windows (PowerShell)
-  Get-FileHash .\Orbit_0.3.1_x64-setup.exe -Algorithm SHA256
+  Get-FileHash .\Orbit_0.3.2_x64-setup.exe -Algorithm SHA256
   ```
   ```bash
   # macOS
-  shasum -a 256 Orbit_0.3.1_aarch64.dmg
+  shasum -a 256 Orbit_0.3.2_aarch64.dmg
   ```
 
 </details>
@@ -48,7 +48,7 @@
 - **三款 CLI 原地无损调校**：Codex 自动补齐独立模型清单且不直改 `config.toml`，OpenCode 保留 JSONC 注释，Kimi Code 保留现有钩子；均支持一键恢复默认与当次修改即时撤回。
 - **数据完全留在本地**：无需注册账号、无遥测上报，不读取也不上传你的 API Key；无论卸载 CLI 还是卸载 Orbit，均绝不触碰本机个人配置目录。
 
-> 当前最新版本为 `v0.3.1`：Windows 与 macOS（Apple Silicon）均已通过离线单测与云端正式出包校验，欢迎通过 [Issues](https://github.com/zhangxq0606-ctrl/orbit/issues) 反馈不同机器的环境差异。
+> 当前最新版本为 `v0.3.2`：Windows 与 macOS（Apple Silicon）均已通过离线单测与云端正式出包校验，欢迎通过 [Issues](https://github.com/zhangxq0606-ctrl/orbit/issues) 反馈不同机器的环境差异。
 
 ## 界面速览
 
