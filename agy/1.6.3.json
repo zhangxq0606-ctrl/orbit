@@ -1,0 +1,44 @@
+{
+  "schema": 1,
+  "tool": "agy",
+  "version": "1.6.3",
+  "sourceUrl": "https://github.com/google-antigravity/antigravity-cli/releases/tag/1.6.3",
+  "sourcePublishedAt": "2026-12-23T04:03:42Z",
+  "tldr": "1.6.3 修复权限竞态、终端交互与远程会话差异查看，并改进错误提示",
+  "changes": [
+    {
+      "kind": "feat",
+      "text": "**远程差异** `--remote-agent` 会话新增 `/diff`，显示 `All Changes` 与 `Per Turn`，不唤醒已停止环境；自定义状态栏脚本可读取远程 `vcs` 字段"
+    },
+    {
+      "kind": "feat",
+      "text": "**自动标题** 本地交互会话标题改为短句式摘要并跟随消息语言，模型容量不足或超时时回退到其他模型；纯问候或单词消息保持无标题"
+    },
+    {
+      "kind": "change",
+      "text": "**错误提示** 模型不可用、TLS 证书校验失败、请求超时改为具体报错；模型不可用不再重试，打印模式将超时标为可重试、TLS 与模型不可用标为不可重试"
+    },
+    {
+      "kind": "fix",
+      "text": "**权限竞态** 修复 `--dangerously-skip-permissions` 覆盖已加载的管理员策略、策略刷新清除 `--sandbox` 的启动竞态；远程会话中远程权限预设优先于这两个参数"
+    },
+    {
+      "kind": "fix",
+      "text": "**终端交互** 修复 `Esc` 重开已关闭的建议菜单、Vim 插入模式 `Enter` 失效、Kitty 协议下 `Alt+<`/`Alt+>` 跳转失效，以及 `/resume` 被审批提示遮挡"
+    },
+    {
+      "kind": "fix",
+      "text": "**审批与面板** 修复拒绝文件编辑时 `Tab` 补注清空行内注释、`/artifact` 无待决项时提交空评审、`/config` 与 `/theme` 残留输入框导致崩溃或误操作"
+    },
+    {
+      "kind": "fix",
+      "text": "**输出渲染** 修复以 URL 开头的斜杠命令、`!` 命令与告警行被合并成单个坏链接并丢失缩进；修复思考步骤后的回复被并入上一工具组而消失"
+    },
+    {
+      "kind": "fix",
+      "text": "**插件与工作树** 修复 `plugin.json`/`mcp_config.json` 含注释或尾逗号时丢失元数据、安装期间 MCP 服务启动导致 Windows 访问被拒，以及仓库含未跟踪嵌套 Git 仓库时创建 worktree 失败"
+    }
+  ],
+  "riskNote": "",
+  "generatedAt": "2026-12-23T04:31:41.798Z"
+}

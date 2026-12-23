@@ -1,0 +1,40 @@
+{
+  "schema": 1,
+  "tool": "codex",
+  "version": "0.180.0",
+  "sourceUrl": "https://github.com/openai/codex/releases/tag/rust-v0.180.0",
+  "sourcePublishedAt": "2026-12-23T01:47:07Z",
+  "tldr": "codex exec 与 review 支持推理强度等参数，并改进审批、MCP 任务与导出修复",
+  "changes": [
+    {
+      "kind": "feat",
+      "text": "**推理参数** `codex exec` 与 `codex review` 支持 `--effort`，本地运行另支持 `--verbosity` 与 `--reasoning-summary`"
+    },
+    {
+      "kind": "feat",
+      "text": "**执行控制** 本地 `codex exec` 可直接设置服务层级、审批审阅者、网页搜索与记忆读取"
+    },
+    {
+      "kind": "change",
+      "text": "**自动审批** 符合条件的 `workspace-write` 会话默认启用自动审批审阅，仍遵循显式审阅者选择与托管策略"
+    },
+    {
+      "kind": "feat",
+      "text": "**MCP 任务** Codex 可跟踪长时间运行的 MCP 任务至完成，并在 TUI 与 `codex exec` 显示实时进度"
+    },
+    {
+      "kind": "fix",
+      "text": "**导出修复** 修复历史仅部分加载时 `/export` 静默遗漏消息的问题"
+    },
+    {
+      "kind": "fix",
+      "text": "**上下文压缩** 自动压缩在回合开始前计入新提示文本，减少上下文溢出"
+    },
+    {
+      "kind": "fix",
+      "text": "**沙箱权限** 修复 Linux 沙箱跨符号链接与绑定挂载的权限执行，并避免并发运行移除仍在使用的挂载点"
+    }
+  ],
+  "riskNote": "",
+  "generatedAt": "2026-12-23T04:31:37.281Z"
+}
