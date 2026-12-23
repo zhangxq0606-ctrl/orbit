@@ -87,6 +87,7 @@ npm run tauri -- build
 ## Docs & License
 
 - Architecture: [ARCHITECTURE.md](ARCHITECTURE.md)
+- Code Signing Policy: [CODE_SIGNING_POLICY.md](CODE_SIGNING_POLICY.md)
 - License: [MIT License](LICENSE)
 
 <p align="center">

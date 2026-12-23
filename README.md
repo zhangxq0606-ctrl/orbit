@@ -89,6 +89,7 @@ npm run tauri -- build
 ## 相关文档与许可
 
 - 设计边界与技术架构：[ARCHITECTURE.md](ARCHITECTURE.md)
+- 代码签名政策：[CODE_SIGNING_POLICY.md](CODE_SIGNING_POLICY.md)
 - 开源协议：[MIT License](LICENSE)
 
 <p align="center">
