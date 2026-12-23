@@ -1,0 +1,16 @@
+{
+  "schema": 1,
+  "tool": "claude",
+  "version": "2.1.357",
+  "sourceUrl": "https://github.com/anthropics/claude-code/releases/tag/v2.1.357",
+  "sourcePublishedAt": "2026-12-23T03:05:04Z",
+  "tldr": "常规维护版本，聚焦错误修复与可靠性改进",
+  "changes": [
+    {
+      "kind": "fix",
+      "text": "**稳定性修复** 官方仅说明包含错误修复与可靠性改进，未列出具体条目"
+    }
+  ],
+  "riskNote": "",
+  "generatedAt": "2026-12-23T03:15:57.192Z"
+}
