@@ -5,11 +5,15 @@ import { resolve } from "node:path";
 import {
   buildRawNote,
   buildReleaseUrl,
+  buildRetryPlan,
   generateBatch,
   extractJsonObject,
   normalizeDraft,
   parseArgs,
   pickLatestRelease,
+  preparePromptBody,
+  resolveMaxTokens,
+  shouldDisableThinking,
   validateRawNote,
   validateSummary,
 } from "./generate-summaries.mjs";
@@ -157,7 +161,7 @@ test("source and model failures preserve valid files, report error classes, and 
   assert.deepEqual(result.failed, [
     "codex (source: HTTP 429)",
     "claude (model: HTTP 502)",
-    "kimi (validation: empty changes)",
+    "kimi (validation: empty-changes)",
   ]);
   assert.equal(result.wrote, 2);
   assert.equal(result.completed, 2);
@@ -215,6 +219,7 @@ test("generateBatch retries once on transient invalid JSON from model", async (t
   const out = mkdtempSync(resolve(root, "retry-"));
   t.after(() => rmSync(out, { recursive: true, force: true }));
   let attempts = 0;
+  const seenPlans = [];
   const result = await generateBatch(
     { out, tool: "opencode" },
     () => ({
@@ -222,13 +227,134 @@ test("generateBatch retries once on transient invalid JSON from model", async (t
       sourceUrl: buildReleaseUrl("opencode", "2.6.7"),
       body: "Added markdown export.",
     }),
-    () => {
+    (_tool, _release, plan) => {
       attempts++;
+      seenPlans.push(plan);
       if (attempts === 1) throw new Error("No JSON object found in model output");
       return { tldr: "支持导出会话为 Markdown。", changes: [{ kind: "feat", text: "**会话导出** 新增 Markdown 导出。" }] };
     },
   );
   assert.equal(attempts, 2);
+  assert.equal(seenPlans[0].jsonMode, true);
+  assert.equal(seenPlans[1].jsonMode, false);
+  assert.equal(seenPlans[1].mode, "plain-json");
   assert.equal(result.wrote, 1);
   assert.equal(result.failed.length, 0);
+});
+
+test("preparePromptBody drops noise sections and nested children while preserving CLI notes", () => {
+  const codexBody = [
+    "## New Features",
+    "- Added `--effort` in `codex exec` (#123).",
+    "## Bug Fixes",
+    "- Fixed retry loop in sandbox.",
+    "## Documentation",
+    "- Updated README wording.",
+    "## Chores",
+    "- Bumped actions/checkout.",
+    "## Changelog",
+    "- 123456 feat: huge raw dump https://github.com/openai/codex/pull/999",
+  ].join("\n");
+  const codexPrompt = preparePromptBody("codex", codexBody, 8000);
+  assert.match(codexPrompt, /New Features/);
+  assert.match(codexPrompt, /Bug Fixes/);
+  assert.doesNotMatch(codexPrompt, /Documentation/);
+  assert.doesNotMatch(codexPrompt, /Chores/);
+  assert.doesNotMatch(codexPrompt, /huge raw dump/);
+
+  const opencodeBody = [
+    "### Highlights",
+    "- Added export.",
+    "### Core",
+    "#### Improvements",
+    "- Faster startup.",
+    "### TUI",
+    "#### Bug fixes",
+    "- Fixed cursor wrap.",
+    "### Desktop",
+    "#### Improvements",
+    "- Electron tray icon tweak.",
+    "#### Bug fixes",
+    "- Window shadow fix.",
+  ].join("\n");
+  const ocPrompt = preparePromptBody("opencode", opencodeBody, 8000);
+  assert.match(ocPrompt, /Highlights/);
+  assert.match(ocPrompt, /Faster startup/);
+  assert.match(ocPrompt, /Fixed cursor wrap/);
+  assert.doesNotMatch(ocPrompt, /Electron tray icon/);
+  assert.doesNotMatch(ocPrompt, /Window shadow fix/);
+
+  // Fallback keeps content when the entire release only lives under "## Changelog".
+  const changelogOnly = "## Changelog\n- Added `--fast` mode for local runs and improved error reporting.";
+  assert.match(preparePromptBody("codex", changelogOnly, 8000), /--fast/);
+
+  // Kimi's "### Patch Changes" must never be filtered out.
+  const kimiBody = "### Patch Changes\n- Fixed token refresh crash.";
+  assert.match(preparePromptBody("kimi", kimiBody, 8000), /Fixed token refresh crash/);
+});
+
+test("extractJsonObject prefers fenced JSON and skips prose braces", () => {
+  const mixed = 'Note: {command} was changed.\n```json\n{"tldr":"OK","changes":[{"kind":"fix","text":"**修复** 示例。"}]}\n```';
+  assert.equal(extractJsonObject(mixed).tldr, "OK");
+
+  const inlineWithProseBrace = 'Ignore {placeholder} and use {"tldr":"Valid","changes":[{"kind":"feat","text":"**新增** 示例。"}]}';
+  assert.equal(extractJsonObject(inlineWithProseBrace).tldr, "Valid");
+
+  assert.throws(() => extractJsonObject("   "), /Empty model content/);
+  assert.throws(() => extractJsonObject("plain text without object"), /No JSON object/);
+  assert.throws(() => extractJsonObject('{"tldr":"broken"'), SyntaxError);
+});
+
+test("retry escalation, token limits, and thinking defaults match failure classes", () => {
+  assert.equal(resolveMaxTokens(undefined), 4096);
+  assert.equal(resolveMaxTokens("500"), 1024);
+  assert.equal(resolveMaxTokens("99999"), 16384);
+  assert.equal(shouldDisableThinking("https://dashscope.aliyuncs.com/compatible-mode/v1", ""), true);
+  assert.equal(shouldDisableThinking("https://dashscope.aliyuncs.com/compatible-mode/v1", "true"), false);
+  assert.equal(shouldDisableThinking("https://api.openai.com/v1", ""), false);
+  assert.equal(shouldDisableThinking("https://api.openai.com/v1", "false"), true);
+
+  const truncated = buildRetryPlan(1, "truncated", 4096);
+  assert.equal(truncated.mode, "compact");
+  assert.equal(truncated.maxChars, 4000);
+  assert.equal(truncated.maxTokens, 8192);
+
+  const badJson = buildRetryPlan(1, "bad-json", 4096);
+  assert.equal(badJson.mode, "plain-json");
+  assert.equal(badJson.jsonMode, false);
+  assert.equal(badJson.maxTokens, 8192);
+
+  const finalTry = buildRetryPlan(2, "no-json", 4096);
+  assert.equal(finalTry.mode, "fallback-compact");
+  assert.equal(finalTry.maxChars, 3500);
+  assert.equal(finalTry.temperature, 0);
+});
+
+test("generateBatch escalates through 3 attempts and emits sanitized diagnostics on failure", async (t) => {
+  const root = resolve(".tmp/r3/generator");
+  mkdirSync(root, { recursive: true });
+  const out = mkdtempSync(resolve(root, "escalate-"));
+  t.after(() => rmSync(out, { recursive: true, force: true }));
+  const modes = [];
+  const result = await generateBatch(
+    { out, tool: "codex" },
+    () => ({
+      version: "0.180.0",
+      sourceUrl: buildReleaseUrl("codex", "0.180.0"),
+      body: "## New Features\n- Added `--effort`.",
+    }),
+    (_tool, _release, plan) => {
+      modes.push(plan.mode);
+      const err = new Error("Model output truncated (length)");
+      err.diag = { finish: "length", contentLen: 0, reasoningLen: 4096, promptChars: 35, jsonMode: plan.jsonMode, thinkingDisabled: false };
+      throw err;
+    },
+  );
+  assert.deepEqual(modes, ["default", "compact", "fallback-compact"]);
+  assert.equal(result.rawWrote, 1);
+  assert.equal(result.wrote, 0);
+  assert.match(
+    result.failed[0],
+    /codex \(model: truncated \[finish=length, content=0, reasoning=4096, prompt=35, json=off, think=auto\]\)/,
+  );
 });

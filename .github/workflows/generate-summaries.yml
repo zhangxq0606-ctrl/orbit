@@ -24,6 +24,8 @@ jobs:
     timeout-minutes: 10
     outputs:
       changed: ${{ steps.detect.outputs.changed }}
+      has_failures: ${{ steps.run_gen.outputs.has_failures }}
+      failure_report: ${{ steps.run_gen.outputs.failure_report }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
@@ -42,6 +44,7 @@ jobs:
           fi
 
       - name: Generate static summary JSONs
+        id: run_gen
         env:
           GITHUB_TOKEN: ${{ github.token }}
           SUMMARY_API_BASE: ${{ vars.SUMMARY_API_BASE || 'https://dashscope.aliyuncs.com/compatible-mode/v1' }}
@@ -154,3 +157,18 @@ jobs:
           else
             echo "No summary diff after restore"
           fi
+
+  # Publish valid raw notes & summaries first, then surface partial summary failures
+  # so GitHub flags the run instead of hiding missing translations behind a green badge.
+  report-failures:
+    needs: [generate, publish]
+    if: always() && needs.generate.outputs.has_failures == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      - name: Fail workflow on partial summary failures
+        env:
+          REPORT: ${{ needs.generate.outputs.failure_report }}
+        run: |
+          echo "::error::${REPORT:-One or more CLI summaries failed to generate.}"
+          exit 1
