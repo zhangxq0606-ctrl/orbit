@@ -499,6 +499,67 @@ fn open_url(url: &str) -> Result<()> {
     Ok(())
 }
 
+fn normalize_reveal_path(raw: &str) -> Result<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.chars().any(|c| c.is_control() || c == '"') {
+        return Err("安装路径异常，无法定位".into());
+    }
+    #[cfg(windows)]
+    {
+        let stripped = trimmed.strip_prefix(r"\\?\").unwrap_or(trimmed);
+        return Ok(stripped.replace('/', r"\"));
+    }
+    #[cfg(not(windows))]
+    {
+        Ok(trimmed.to_string())
+    }
+}
+
+#[tauri::command]
+async fn reveal_tool(tool: Tool) -> Result<()> {
+    worker(move || {
+        let located = engine::locate(tool)?;
+        let clean = normalize_reveal_path(&located.path)?;
+        let path = PathBuf::from(&clean);
+        if !path.exists() {
+            return Err("安装文件已不存在，请刷新检查".into());
+        }
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            let root = std::env::var_os("SystemRoot").ok_or("未找到系统目录")?;
+            let mut cmd = engine::quiet(&PathBuf::from(root).join("explorer.exe"));
+            cmd.raw_arg(format!(r#"/select,"{clean}""#))
+                .spawn()
+                .map_err(|_| "无法打开资源管理器")?;
+        }
+        #[cfg(target_os = "macos")]
+        {
+            let mut child = engine::quiet(Path::new("/usr/bin/open"))
+                .arg("-R")
+                .arg(&path)
+                .spawn()
+                .map_err(|_| "无法打开访达")?;
+            std::thread::spawn(move || {
+                let _ = child.wait();
+            });
+        }
+        #[cfg(all(unix, not(target_os = "macos")))]
+        {
+            let parent = path.parent().ok_or("无法定位所在目录")?;
+            let mut child = engine::quiet(Path::new("xdg-open"))
+                .arg(parent)
+                .spawn()
+                .map_err(|_| "无法打开文件管理器")?;
+            std::thread::spawn(move || {
+                let _ = child.wait();
+            });
+        }
+        Ok(())
+    })
+    .await
+}
+
 fn reveal_main_window(app: &tauri::AppHandle) {
     if SHOWN.swap(true, Ordering::SeqCst) {
         return;
@@ -558,6 +619,7 @@ fn main() {
             release_page,
             proxy_down,
             official_page,
+            reveal_tool,
             project_link,
             restore_context,
             codex_context_get,
@@ -599,5 +661,23 @@ mod tests {
         assert!(validate_external_url("javascript:alert(1)").is_err());
         assert!(validate_external_url("https://example.com/a b").is_err());
         assert!(validate_external_url("https://example.com/\nfoo").is_err());
+    }
+
+    #[test]
+    fn normalize_reveal_path_rejects_control_or_quote_and_cleans_separators() {
+        assert!(normalize_reveal_path("").is_err());
+        assert!(normalize_reveal_path(r#"C:\bad"path\a.exe"#).is_err());
+        assert!(normalize_reveal_path("C:\\bad\npath\\a.exe").is_err());
+        #[cfg(windows)]
+        {
+            let input = [r"\\?\Z:", "tools", "agy/bin", "agy.exe"].join(r"\");
+            let want = ["Z:", "tools", "agy", "bin", "agy.exe"].join(r"\");
+            assert_eq!(normalize_reveal_path(&input).unwrap(), want);
+        }
+        #[cfg(not(windows))]
+        assert_eq!(
+            normalize_reveal_path("/usr/local/bin/agy").unwrap(),
+            "/usr/local/bin/agy"
+        );
     }
 }

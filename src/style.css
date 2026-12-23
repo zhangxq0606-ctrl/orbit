@@ -1972,7 +1972,43 @@ input:focus-visible {
   box-shadow: 0 28px 64px rgba(0, 0, 0, 0.72);
 }
 .modal-panel.info-modal {
-  max-width: 470px;
+  max-width: 496px;
+  padding: 22px 24px 18px;
+}
+.info-modal-head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-bottom: 18px;
+}
+.info-modal-logo {
+  width: 22px;
+  height: 22px;
+  flex: 0 0 22px;
+  display: grid;
+  place-items: center;
+}
+.info-modal-logo .logo {
+  width: 20px;
+  height: 20px;
+  display: block;
+}
+.info-modal-head h2 {
+  margin: 0;
+  font-size: 15.5px;
+  font-weight: 560;
+  display: inline-flex;
+  align-items: baseline;
+  gap: 7px;
+}
+.info-modal-sep {
+  color: var(--text-3);
+  font-weight: 400;
+}
+.info-modal-sub {
+  color: var(--text-2);
+  font-weight: 440;
+  font-size: 14px;
 }
 .modal-panel h2 {
   margin: 0 0 16px;
@@ -1985,49 +2021,172 @@ input:focus-visible {
   gap: 8px;
   margin-top: 18px;
 }
-
+.info-modal .modal-foot {
+  padding-top: 14px;
+  border-top: 1px solid rgba(255, 255, 255, 0.06);
+}
+.info-section + .info-section {
+  margin-top: 18px;
+}
+.info-label-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin-bottom: 7px;
+}
 .info-label {
-  margin: 14px 0 6px;
+  margin: 0;
   font-size: 12px;
   color: var(--text-3);
 }
-.info-label:first-of-type {
-  margin-top: 0;
-}
 .info-label.warn {
+  margin-bottom: 7px;
   color: var(--warn);
 }
+.info-count {
+  font-size: 11.5px;
+  color: var(--text-3);
+  font-variant-numeric: tabular-nums;
+}
+.info-path-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+.info-action-sep {
+  color: var(--text-3);
+  font-size: 11px;
+  user-select: none;
+}
+.info-action-err {
+  margin: 6px 0 0;
+  font-size: 11.5px;
+  color: #e59898;
+}
+.info-copy-btn {
+  font-size: 11.5px;
+  color: var(--text-2);
+}
+.info-copy-btn:hover {
+  color: var(--text-1);
+}
+.info-copy-btn.is-copied {
+  color: var(--ok);
+}
+.log-block.info-path-box {
+  margin: 0;
+  padding: 10px 12px;
+  font-size: 12px;
+  line-height: 1.5;
+  color: #dbe4f3;
+  background: rgba(255, 255, 255, 0.032);
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  border-radius: 9px;
+  white-space: pre-wrap;
+  word-break: break-all;
+}
 .info-empty {
-  margin: 4px 0 0;
+  margin: 6px 0 2px;
   font-size: 12px;
   color: var(--text-3);
 }
 .hist-list {
   display: flex;
   flex-direction: column;
-  gap: 4px;
-  max-height: 180px;
+  max-height: 220px;
   overflow-y: auto;
+  border-top: 1px solid rgba(255, 255, 255, 0.06);
+}
+.hist-item {
+  padding: 9px 0;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.05);
+}
+.hist-item:last-child {
+  border-bottom: 0;
+  padding-bottom: 2px;
 }
 .hist-row {
   display: flex;
   align-items: center;
-  flex-wrap: wrap;
-  gap: 10px;
-  min-height: 24px;
+  justify-content: space-between;
+  gap: 12px;
   font-size: 12px;
   color: var(--text-3);
   font-variant-numeric: tabular-nums;
 }
+.hist-main {
+  display: inline-flex;
+  align-items: center;
+  gap: 12px;
+  min-width: 0;
+  flex-wrap: wrap;
+}
+.hist-time {
+  color: var(--text-3);
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+}
 .hist-ver {
   font-family: var(--font-mono);
+  font-size: 11.8px;
   color: var(--text-2);
 }
+.hist-arrow {
+  color: var(--text-3);
+  margin: 0 2px;
+}
+.hist-target {
+  color: #e4ecf9;
+}
+.hist-ok,
+.hist-err {
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 11.5px;
+}
+.hist-ok::before,
+.hist-err::before {
+  content: "";
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+}
 .hist-ok {
-  color: var(--ok);
+  color: #6ee7a8;
+}
+.hist-ok::before {
+  background: #6ee7a8;
 }
 .hist-err {
-  color: var(--err);
+  color: #e59898;
+}
+.hist-err::before {
+  background: #e59898;
+}
+.hist-detail {
+  margin: 4px 0 0;
+  font-size: 11.8px;
+  line-height: 1.5;
+  color: #8f9bb1;
+}
+.info-foot-note {
+  font-size: 11.5px;
+  color: var(--text-3);
+}
+.btn-ghost.info-close-btn {
+  padding: 6px 14px;
+  border: 1px solid rgba(255, 255, 255, 0.11);
+  border-radius: 8px;
+  background: rgba(255, 255, 255, 0.04);
+  color: var(--text-2);
+}
+.btn-ghost.info-close-btn:hover {
+  background: rgba(255, 255, 255, 0.08);
+  border-color: rgba(255, 255, 255, 0.18);
+  color: var(--text-1);
 }
 
 /* 恒星页原地上下文管理：无框星轨刻度仪 + 全站光刃滑选 */
