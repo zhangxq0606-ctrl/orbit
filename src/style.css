@@ -819,6 +819,9 @@ input:focus-visible {
   aspect-ratio: 1600 / 840;
   pointer-events: none;
   mix-blend-mode: screen;
+  --limb-fade: linear-gradient(105deg, transparent 14%, #0003 38%, black 83%);
+  mask-image: linear-gradient(transparent, black 19%), var(--limb-fade);
+  mask-composite: intersect;
   opacity: .74;
 }
 .planet[data-world="codex"] { --surface: url("./space/codex.webp"); }
@@ -827,8 +830,8 @@ input:focus-visible {
 .planet[data-world="opencode"] { --surface: url("./space/opencode.webp"); }
 .planet[data-world="kimi"] { --surface: url("./space/kimi.webp"); }
 
-/* Single compositor layer per planet (replaces 3 overlapping 200% plus-lighter layers
-   and dual mask-composite buffers). Keep crisp arc coverage via gentle single-sector framing. */
+/* Single static compositor layer per planet (no 3 overlapping rotating plus-lighter layers).
+   Diagonal limb fade and reading dim live on .horizon above to preserve the bright outer limb. */
 .planet {
   position: absolute;
   left: -6.25%;
