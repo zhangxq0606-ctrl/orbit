@@ -185,10 +185,9 @@ async function run(mode) {
       else await button.waitFor();
     }
     console.log("Verified proxy recovery without restart");
-    const notes = activeArticle
-      .locator("summary")
-      .filter({ hasText: "更新说明" });
-    await notes.click();
+    const notesDetails = activeArticle.locator("details.fold-sec").first();
+    const notes = notesDetails.locator("summary").filter({ hasText: "更新说明" });
+    if ((await notesDetails.getAttribute("open")) === null) await notes.click();
     await activeArticle
       .locator(".tldr-text, .markdown")
       .first()

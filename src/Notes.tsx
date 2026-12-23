@@ -132,6 +132,23 @@ function Markdown({ body }: { body: string }) {
   return <div className="markdown">{parts}</div>;
 }
 
+function measureLeadWidth(raw: string): number {
+  let width = 0;
+  for (const ch of raw) {
+    width += ch.charCodeAt(0) > 127 ? 1 : 0.56;
+  }
+  return width;
+}
+
+function splitLead(text: string): { head: string; body: string } | null {
+  const m = text.match(/^\*\*([^*\n]+)\*\*\s+([\s\S]+)$/);
+  if (!m) return null;
+  const head = m[1].trim();
+  const body = m[2].trim();
+  if (!head || !body || measureLeadWidth(head) > 7.5) return null;
+  return { head, body };
+}
+
 export function OrbitalTrack({
   lead,
   entries,
@@ -149,10 +166,16 @@ export function OrbitalTrack({
   const hasBreak = entries.some((e) => e.kind === "breaking");
   const hasFeat = entries.some((e) => e.kind === "feat" || e.kind === "perf");
   const hasFix = entries.some((e) => e.kind === "fix" || e.kind === "change");
+  const parts = entries.map((e) => splitLead(e.text));
+  const useColumns = entries.length > 0 && parts.every((p) => p !== null);
 
   return (
     <div
-      className={"orbital-track" + (hotIdx !== null ? " is-hovering" : "")}
+      className={
+        "orbital-track" +
+        (useColumns ? " is-columns" : "") +
+        (hotIdx !== null ? " is-hovering" : "")
+      }
       onMouseLeave={() => {
         setHotIdx(null);
         setBeamHeight(0);
@@ -178,6 +201,7 @@ export function OrbitalTrack({
             const gap = Boolean(prev && prevBucket !== 2 && bucket === 2);
             const kindCls =
               bucket === 0 ? "k-break" : bucket === 2 ? "k-fix" : "k-feat";
+            const split = useColumns ? parts[idx] : null;
 
             return (
               <div
@@ -195,7 +219,14 @@ export function OrbitalTrack({
                 }}
               >
                 <span className="orbital-glyph" aria-hidden="true" />
-                <p className="orbital-copy">{inline(item.text)}</p>
+                {split ? (
+                  <p className="orbital-copy is-split">
+                    <strong className="orbital-lead">{split.head}</strong>
+                    <span className="orbital-body">{inline(split.body)}</span>
+                  </p>
+                ) : (
+                  <p className="orbital-copy">{inline(item.text)}</p>
+                )}
               </div>
             );
           })}
@@ -416,6 +447,7 @@ export function Notes({
       open={isOpen}
       onToggle={(e) => {
         const nextOpen = e.currentTarget.open;
+        if (nextOpen === isOpen) return;
         setIsOpen(nextOpen);
         onToggleOpen?.(nextOpen);
         if (nextOpen) void load(active);
@@ -425,34 +457,49 @@ export function Notes({
         <span>更新说明</span>
         <span className="fold-meta">
           <span className="fold-closed-hint">{closedHint}</span>
-          {pubDate && <span className="fold-open-date">{pubDate}</span>}
+          {current && current !== version ? (
+            <span
+              className="ver-switch-inline in-summary"
+              onClick={(e) => {
+                e.preventDefault();
+                e.stopPropagation();
+              }}
+            >
+              <button
+                type="button"
+                disabled={busy || probing}
+                className={active === version ? "on" : ""}
+                aria-pressed={active === version}
+                onClick={(e) => {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  void load(version);
+                }}
+              >
+                {fresh ? "最新版" : "上次查到"} v{version}
+              </button>
+              <span className="slash">/</span>
+              <button
+                type="button"
+                disabled={busy || probing}
+                className={active === current ? "on" : ""}
+                aria-pressed={active === current}
+                onClick={(e) => {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  void load(current);
+                }}
+              >
+                当前版 v{current}
+              </button>
+            </span>
+          ) : (
+            pubDate && <span className="fold-open-date">{pubDate}</span>
+          )}
           <ChevronIcon />
         </span>
       </summary>
       <div className="fold-body">
-        {current && current !== version && (
-          <div className="ver-switch-inline">
-            <button
-              type="button"
-              disabled={busy || probing}
-              className={active === version ? "on" : ""}
-              aria-pressed={active === version}
-              onClick={() => load(version)}
-            >
-              {fresh ? "最新版" : "上次查到"} v{version}
-            </button>
-            <span className="slash">/</span>
-            <button
-              type="button"
-              disabled={busy || probing}
-              className={active === current ? "on" : ""}
-              aria-pressed={active === current}
-              onClick={() => load(current)}
-            >
-              当前版 v{current}
-            </button>
-          </div>
-        )}
         {(busy || probing) && (
           <p className="notes-loading">正在读取更新说明…</p>
         )}

@@ -396,8 +396,6 @@ const Page = React.memo(function Page({
           )}
         </section>
 
-        <ContextPanel tool={id} active={true} />
-
         {(b || a) && (
           <Notes
             key={[id, b || a, library.proxy(), cacheGen].join(":")}
@@ -411,6 +409,8 @@ const Page = React.memo(function Page({
             onToggleOpen={(open) => onNotesToggle(id, open)}
           />
         )}
+
+        <ContextPanel tool={id} active={true} />
 
         {(local || !!r.history?.length) && (
           <div className="sheet-footnote">
@@ -814,7 +814,7 @@ function App() {
               const isHot = available(r) && r.skip !== b;
               const pal = CELESTIAL_PALETTES[id];
 
-              let sub = "";
+              let sub: React.ReactNode = "";
               let muted = false;
               let geo: React.ReactNode = null;
 
@@ -838,12 +838,16 @@ function App() {
                     />
                   );
                 } else if (isHot) {
-                  sub = "v" + a + " → " + b;
-                  if (!batchable(r)) {
-                    geo = (
-                      <span className="geo ring-muted" title="需单独确认" />
-                    );
-                  }
+                  sub = (
+                    <>
+                      v{a} → <span className="row-ver-new">{b}</span>
+                    </>
+                  );
+                  geo = batchable(r) ? (
+                    <span className="geo dot-ready" title="有可用更新" />
+                  ) : (
+                    <span className="geo ring-ready" title="需单独确认" />
+                  );
                 } else if (r.network) {
                   sub = "v" + a + " · 检查失败";
                   geo = (
@@ -854,6 +858,7 @@ function App() {
                   muted = true;
                 } else {
                   sub = "v" + a;
+                  muted = true;
                 }
               } else if (r.phase) {
                 sub = "检查中";
@@ -978,7 +983,10 @@ function App() {
               cacheGen={cacheGen}
               initialScrollTop={scrollPosRef.current[active] || 0}
               onScrollState={handleScrollState}
-              initialNotesOpen={Boolean(notesOpenRef.current[active])}
+              initialNotesOpen={
+                notesOpenRef.current[active] ??
+                (available(activeRow) && activeRow.skip !== activeRow.remote?.version)
+              }
               onNotesToggle={handleNotesToggle}
             />
           )}

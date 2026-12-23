@@ -621,6 +621,10 @@ input:focus-visible {
 .row-sub.muted {
   color: var(--text-3);
 }
+.row-sub .row-ver-new {
+  color: #e6ecf8;
+  font-weight: 560;
+}
 
 .geo-slot {
   flex: 0 0 20px;
@@ -632,6 +636,23 @@ input:focus-visible {
   display: inline-block;
   width: 6px;
   height: 6px;
+}
+.geo.dot-ready {
+  width: 5.5px;
+  height: 5.5px;
+  border-radius: 99px;
+  background: var(--row-col, var(--accent));
+  box-shadow: 0 0 7px color-mix(in srgb, var(--row-col, var(--accent)) 65%, transparent);
+  opacity: 0.92;
+  transition: opacity 120ms ease;
+}
+.row-wrap:hover .geo.dot-ready,
+.row-wrap:has(.quick-up:focus-visible) .geo.dot-ready {
+  opacity: 0;
+}
+.geo.ring-ready {
+  border-radius: 99px;
+  border: 1.4px solid color-mix(in srgb, var(--row-col, var(--text-2)) 72%, var(--text-2));
 }
 .geo.dot-accent {
   border-radius: 99px;
@@ -819,10 +840,12 @@ input:focus-visible {
   aspect-ratio: 1600 / 840;
   pointer-events: none;
   mix-blend-mode: screen;
-  --limb-fade: linear-gradient(105deg, transparent 14%, #0003 38%, black 83%);
+  /* Keep resting planet surface bright; only feather the far-left edge. */
+  --limb-fade: linear-gradient(105deg, transparent 0%, #0009 16%, black 34%);
   mask-image: linear-gradient(transparent, black 19%), var(--limb-fade);
   mask-composite: intersect;
-  opacity: .74;
+  opacity: .78;
+  transition: opacity 260ms ease;
 }
 .planet[data-world="codex"] { --surface: url("./space/codex.webp"); }
 .planet[data-world="claude"] { --surface: url("./space/claude.webp"); }
@@ -855,6 +878,7 @@ input:focus-visible {
 /* Only the visible article can dim the planet. Preserve the bright outer limb. */
 .sheets-host:has(.sheet-article:not(.is-hidden) details[open]) .horizon {
   --limb-fade: linear-gradient(100deg, transparent 24%, #0002 62%, #000b 94%);
+  opacity: .72;
 }
 @media (max-width: 1060px) {
   .sheets-host:has(.sheet-article:not(.is-hidden) details[open]) .horizon {
@@ -1401,6 +1425,15 @@ input:focus-visible {
 }
 
 /* 2B 分节呼吸轨更新说明 */
+.fold-sec:not([open]) > summary .ver-switch-inline.in-summary {
+  display: none;
+}
+.ver-switch-inline.in-summary {
+  margin-bottom: 0;
+  font-size: 11.5px;
+  font-weight: 400;
+  white-space: nowrap;
+}
 .ver-switch-inline {
   display: inline-flex;
   align-items: center;
@@ -1490,7 +1523,9 @@ input:focus-visible {
 
 .lead-node {
   position: relative;
-  padding-bottom: 16px;
+  padding-bottom: 12px;
+  margin-bottom: 12px;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.06);
 }
 .lead-node::before {
   content: "";
@@ -1594,18 +1629,39 @@ input:focus-visible {
   margin: 0;
   font-size: 13px;
   line-height: 1.66;
-  color: #9ba8bf;
+  color: #a1aec4;
+  text-wrap: pretty;
 }
 .orbital-copy strong {
   color: #e8eef9;
-  font-weight: 530;
+  font-weight: 540;
   margin-right: 7px;
 }
+.orbital-copy.is-split {
+  display: grid;
+  grid-template-columns: 96px minmax(0, 1fr);
+  column-gap: 14px;
+  align-items: baseline;
+}
+.orbital-copy.is-split .orbital-lead {
+  font-size: 12.2px;
+  letter-spacing: 0.01em;
+  margin-right: 0;
+  white-space: nowrap;
+}
 .orbital-row.k-break .orbital-copy {
-  color: #d8ccb8;
+  color: #d9cbb6;
 }
 .orbital-row.k-break .orbital-copy strong {
-  color: #f2dab2;
+  color: #f2d9ad;
+}
+@media (max-width: 640px) {
+  .orbital-copy.is-split {
+    display: block;
+  }
+  .orbital-copy.is-split .orbital-lead {
+    margin-right: 7px;
+  }
 }
 
 .track-foot {
@@ -1654,48 +1710,53 @@ input:focus-visible {
 .track-legend {
   display: inline-flex;
   align-items: center;
-  gap: 12px;
-  font-size: 10.5px;
-  color: #5c6982;
+  gap: 15px;
+  font-size: 12px;
+  color: #7e8ca6;
   user-select: none;
 }
 .track-legend span {
   display: inline-flex;
   align-items: center;
-  gap: 5px;
+  gap: 6px;
 }
 .lg-d {
-  width: 5px;
-  height: 5px;
+  width: 6.5px;
+  height: 6.5px;
   background: #e2b46a;
   transform: rotate(45deg);
   display: inline-block;
 }
 .lg-f {
-  width: 5px;
-  height: 5px;
+  width: 6.5px;
+  height: 6.5px;
   border-radius: 50%;
-  background: rgba(var(--tool-rgb), 0.78);
+  background: rgba(var(--tool-rgb), 0.85);
   display: inline-block;
 }
 .lg-x {
-  width: 5px;
-  height: 5px;
+  width: 6.5px;
+  height: 6.5px;
   border-radius: 50%;
-  border: 1.3px solid rgba(var(--tool-rgb), 0.6);
+  border: 1.4px solid rgba(var(--tool-rgb), 0.72);
   display: inline-block;
 }
 
 .fold-body kbd,
 .orbital-track kbd {
   font-family: var(--font-mono);
-  font-size: 11.4px;
-  padding: 0 5px;
+  font-size: 11.7px;
+  padding: 1px 4px;
   margin: 0 1px;
-  border-radius: 4px;
-  background: rgba(255, 255, 255, 0.035);
-  border: 1px solid rgba(255, 255, 255, 0.12);
-  color: #e4ecf9;
+  border-radius: 3px;
+  background: rgba(var(--tool-rgb), 0.09);
+  border: 0;
+  color: #dce5f7;
+  white-space: nowrap;
+}
+.orbital-track .orbital-row.k-break kbd {
+  background: rgba(226, 180, 106, 0.12);
+  color: #f4e2c2;
 }
 
 .notes-foot {
