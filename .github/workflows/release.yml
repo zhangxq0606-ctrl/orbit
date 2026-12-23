@@ -44,7 +44,7 @@ jobs:
           echo "Resolved release tag: $TAG"
       - run: npm ci --no-audit --no-fund
       - run: npm test
-      - run: node --test scripts/generate-summaries.test.mjs scripts/sync-version.test.mjs
+      - run: node --test scripts/generate-summaries.test.mjs scripts/sync-version.test.mjs scripts/render-release-notes.test.mjs
       - run: npm run build
       - name: Verify version consistency with tag
         env:
@@ -113,6 +113,10 @@ jobs:
     permissions:
       contents: write
     steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: "22"
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           path: release-assets
@@ -151,21 +155,7 @@ jobs:
             fi
             gh release upload "$TAG" release-assets/* --clobber -R "$REPO"
           else
-            cat <<'EOF' | sed "s/__TAG__/${TAG}/g" > release-notes.md
-          Orbit __TAG__ 内测版（Windows 10/11 x64 + macOS Apple Silicon）
-
-          ### 下载与安装
-          - **Windows x64**：下载 `Orbit_*_x64-setup.exe`（仅当前用户安装，内置 WebView2 轻引导器，无需管理员权限）。
-          - **macOS (Apple Silicon)**：下载 `Orbit_*_aarch64.dmg`，打开后将 Orbit 拖入「应用程序」。
-          - **完整性校验**：下载同批次 `SHA256SUMS.txt` 核对安装包哈希。
-
-          ### 首次打开提示（未签名内测版）
-          - **Windows SmartScreen**：遇到「已保护你的电脑」时，点击「更多信息」→「仍要运行」。
-          - **macOS Gatekeeper**：首次打开若提示「已损坏，无法打开 / 移到废纸篓」（因未购 Apple 公证签名），拖入「应用程序」后在「终端」执行：
-            ```bash
-            xattr -dr com.apple.quarantine /Applications/Orbit.app
-            ```
-          EOF
+            node scripts/render-release-notes.mjs --tag "$TAG" > release-notes.md
             gh release create "$TAG" release-assets/* \
               -R "$REPO" \
               --draft \
