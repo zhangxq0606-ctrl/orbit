@@ -1,0 +1,44 @@
+{
+  "schema": 1,
+  "tool": "agy",
+  "version": "1.6.4",
+  "sourceUrl": "https://github.com/google-antigravity/antigravity-cli/releases/tag/1.6.4",
+  "sourcePublishedAt": "2026-12-24T04:25:48Z",
+  "tldr": "新增终端标题与无头会话显示设置，收紧插件与 MCP 安全校验，修复多处会话与提示问题",
+  "changes": [
+    {
+      "kind": "breaking",
+      "text": "**模型字段** 自定义状态栏与标题脚本的 `model.id` 改为模型 ID，显示名移至 `model.display_name`，按旧值匹配的脚本需调整"
+    },
+    {
+      "kind": "breaking",
+      "text": "**嵌套深度** 本地会话子代理默认最大嵌套深度由 10 降为 5，超限的 `invoke_subagent` 调用将报错；`--remote-agent` 保持原限制"
+    },
+    {
+      "kind": "breaking",
+      "text": "**插件确认** `/plugin` 钩子审核需按 `y`/`Y` 确认，不再接受 `Enter` 或 `Ctrl+S`，避免误批准"
+    },
+    {
+      "kind": "feat",
+      "text": "**终端标题** `/config` 新增 `Terminal Title`（`terminalTitle`，默认 `off`），可在标签页显示状态、会话名与项目，自定义脚本仍优先"
+    },
+    {
+      "kind": "feat",
+      "text": "**无头会话** 新增 `Show Headless Sessions`（`showHeadlessSessions`，默认 `on`）控制 `-p` 等无头运行是否出现在 `/resume` 与 Agent View"
+    },
+    {
+      "kind": "feat",
+      "text": "**鼠标点击** 全屏模式下 `ask_question` 支持左键选择、滚动与页脚提示，单选即提交、多选切换；内联与子代理详情仍仅键盘"
+    },
+    {
+      "kind": "change",
+      "text": "**无头过滤** 1.6.4 起新的无头运行在未交互续接前，默认从远程控制列表、通知、会话搜索与 `@conversation:` 补全中排除"
+    },
+    {
+      "kind": "change",
+      "text": "**模型同步** CLI 托管的远程控制会话与 `settings.json` 的 `model` 双向同步，远程控制选模型会写回本地设置"
+    }
+  ],
+  "riskNote": "",
+  "generatedAt": "2026-12-24T04:31:17.102Z"
+}
