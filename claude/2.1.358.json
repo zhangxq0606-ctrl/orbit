@@ -1,0 +1,16 @@
+{
+  "schema": 1,
+  "tool": "claude",
+  "version": "2.1.358",
+  "sourceUrl": "https://github.com/anthropics/claude-code/releases/tag/v2.1.358",
+  "sourcePublishedAt": "2026-12-24T03:55:01Z",
+  "tldr": "Windows 自动模式改进对 Git Bash 中 `rm` 命令的检查",
+  "changes": [
+    {
+      "kind": "change",
+      "text": "**自动模式检查** Windows 下自动模式会检查 Git Bash 中目标未显式写出的 `rm`（如 `cd out && rm -rf *`），不再询问或拒绝"
+    }
+  ],
+  "riskNote": "",
+  "generatedAt": "2026-12-24T04:01:11.793Z"
+}

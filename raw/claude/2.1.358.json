@@ -1,0 +1,8 @@
+{
+  "schema": 1,
+  "tool": "claude",
+  "version": "2.1.358",
+  "sourceUrl": "https://github.com/anthropics/claude-code/releases/tag/v2.1.358",
+  "sourcePublishedAt": "2026-12-24T03:55:01Z",
+  "body": "## What's changed\n\n- Windows: Improved auto mode to check an `rm` in Git Bash whose target isn't written out, such as `cd out && rm -rf *`, instead of asking or refusing"
+}
