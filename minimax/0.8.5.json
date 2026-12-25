@@ -1,0 +1,28 @@
+{
+  "schema": 1,
+  "tool": "minimax",
+  "version": "0.8.5",
+  "sourceUrl": "https://github.com/MiniMax-AI/minimax-code/releases/tag/v0.8.5",
+  "sourcePublishedAt": "2026-12-07T17:36:05Z",
+  "tldr": "minimax 0.8.5 发布：公开源码构建，需 Node.js 22.19+ 等版本",
+  "changes": [
+    {
+      "kind": "change",
+      "text": "**Node 版本要求** 需 Node.js 22.19+（22.x）、24.2+（24.x）、25 或 26，运行时依赖需访问公共 npm"
+    },
+    {
+      "kind": "change",
+      "text": "**安装方式** 下载 tar.gz 并校验 SHA-256 后，用 `npm install --global` 安装，`mcode --version` 验证"
+    },
+    {
+      "kind": "change",
+      "text": "**更新通道** 内置更新器跟随 npm registry 通道，后续 GitHub 归档需显式安装"
+    },
+    {
+      "kind": "change",
+      "text": "**验证范围** 归档已通过 Linux/macOS 的 npm 安装与离线 CLI/BYOK 测试，Windows 与在线服务验收未执行"
+    }
+  ],
+  "riskNote": "",
+  "generatedAt": "2026-12-25T22:09:34.793Z"
+}

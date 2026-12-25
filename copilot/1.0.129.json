@@ -1,0 +1,44 @@
+{
+  "schema": 1,
+  "tool": "copilot",
+  "version": "1.0.129",
+  "sourceUrl": "https://github.com/github/copilot-cli/releases/tag/v1.0.129",
+  "sourcePublishedAt": "2026-12-18T16:21:21Z",
+  "tldr": "Copilot CLI 1.0.129 强化沙箱与权限边界，改进 MCP 与模型兼容性",
+  "changes": [
+    {
+      "kind": "breaking",
+      "text": "**证书移除** 内置 Node.js 信任库不再包含 eMudhra emSign Root CA - G1 根证书"
+    },
+    {
+      "kind": "breaking",
+      "text": "**沙箱默认** 启用 MCP 沙箱时默认禁用 Computer Use，需用 `sandbox.computerUseBypass` 显式开启"
+    },
+    {
+      "kind": "feat",
+      "text": "**目录授权** 用 `/add-dir <dir> --save` 保存目录访问，`/list-dirs` 查看、`/remove-dir` 撤销"
+    },
+    {
+      "kind": "feat",
+      "text": "**项目配置** 受信任工作区可从 `.copilot/skills/` 加载技能、从 `.copilot/mcp-config.json` 加载 MCP 服务器"
+    },
+    {
+      "kind": "fix",
+      "text": "**权限审查** PowerShell 引号或解析有歧义时改为走权限审查，不再自动按只读放行"
+    },
+    {
+      "kind": "fix",
+      "text": "**配置报错** 非交互运行遇到格式错误的 settings.json 直接报错退出，不再静默忽略"
+    },
+    {
+      "kind": "fix",
+      "text": "**账号切换** `/user switch` 后其他会话保持原账号，沙箱设置不再沿用上一账号策略"
+    },
+    {
+      "kind": "change",
+      "text": "**会话列表** `copilot sessions list` 输出适配终端宽度，`--local` 在大历史下更快"
+    }
+  ],
+  "riskNote": "",
+  "generatedAt": "2026-12-25T22:09:29.076Z"
+}

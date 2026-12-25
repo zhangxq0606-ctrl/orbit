@@ -1,0 +1,44 @@
+{
+  "schema": 1,
+  "tool": "qwen",
+  "version": "0.31.1",
+  "sourceUrl": "https://github.com/QwenLM/qwen-code/releases/tag/v0.31.1",
+  "sourcePublishedAt": "2026-12-24T08:30:07Z",
+  "tldr": "新增韩语/日语界面、视频模型配置与订阅用量展示，并扩展托管通道与 MCP 事件能力",
+  "changes": [
+    {
+      "kind": "feat",
+      "text": "**多语言界面** CLI 新增韩语显示翻译目标，Web Shell 新增日语界面支持"
+    },
+    {
+      "kind": "feat",
+      "text": "**视频模型** 可在 CLI 与 Web Shell 中配置视频模型，并跟踪生成任务、恢复本地输出"
+    },
+    {
+      "kind": "feat",
+      "text": "**用量展示** CLI 显示每周订阅用量，并遵循模型 effort 默认值"
+    },
+    {
+      "kind": "feat",
+      "text": "**托管通道** 本地托管模式支持 `--channel`，新增托管 Telegram 适配器"
+    },
+    {
+      "kind": "feat",
+      "text": "**MCP 事件** ACP 会话可投递 MCP 事件，仅提供事件的服务器保持连接"
+    },
+    {
+      "kind": "feat",
+      "text": "**会话历史** 支持导入并恢复本地会话历史，导出/导入时可选择文件"
+    },
+    {
+      "kind": "feat",
+      "text": "**沙箱工具** 工具执行沙箱允许 `web_search` 与 `web_fetch`"
+    },
+    {
+      "kind": "feat",
+      "text": "**托管代理** 支持按会话设置 reasoning effort，外部工具配置可改审批模式"
+    }
+  ],
+  "riskNote": "",
+  "generatedAt": "2026-12-25T22:09:33.139Z"
+}

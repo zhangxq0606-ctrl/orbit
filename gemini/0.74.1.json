@@ -1,0 +1,16 @@
+{
+  "schema": 1,
+  "tool": "gemini",
+  "version": "0.74.1",
+  "sourceUrl": "https://github.com/google-gemini/gemini-cli/releases/tag/v0.74.1",
+  "sourcePublishedAt": "2026-12-17T20:49:21Z",
+  "tldr": "0.74.1 为补丁版本，仅将一项修复 cherry-pick 到 v0.74.0 分支。",
+  "changes": [
+    {
+      "kind": "fix",
+      "text": "**补丁修复** 将提交 `34a994f` cherry-pick 至 v0.74.0 分支并发布 0.74.1，原文未说明具体修复内容"
+    }
+  ],
+  "riskNote": "",
+  "generatedAt": "2026-12-25T22:09:30.387Z"
+}

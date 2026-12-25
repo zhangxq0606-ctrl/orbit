@@ -1,0 +1,28 @@
+{
+  "schema": 1,
+  "tool": "hermes",
+  "version": "1.1.1",
+  "sourceUrl": "https://github.com/NousResearch/hermes-agent/releases/tag/v1.1.1",
+  "sourcePublishedAt": "2026-12-24T20:49:16Z",
+  "tldr": "补丁版修复移动端登录，并汇总 v1.1.0 以来的 45 个 PR",
+  "changes": [
+    {
+      "kind": "fix",
+      "text": "**移动端登录** 修复 v1.1.0 网关下 Android 登录失败与 iOS 令牌过期卡住，升级网关即可恢复"
+    },
+    {
+      "kind": "change",
+      "text": "**登录 ID 位置** 登录与刷新响应中的 login id 改由响应头返回，桌面端 v1.1.0 仍保持登录状态"
+    },
+    {
+      "kind": "fix",
+      "text": "**网关互连边界** 经替换 User-Agent 的代理登录的网关互连，刷新时可能丢失已存 login id，需重新登录该连接"
+    },
+    {
+      "kind": "feat",
+      "text": "**窗口内变更** 含子代理并发排队与花费上限、真实配置浏览、音视频跨轮保留、Linux AppImage 回滚保护等，详见 v1.2.0 说明"
+    }
+  ],
+  "riskNote": "",
+  "generatedAt": "2026-12-25T22:09:40.861Z"
+}

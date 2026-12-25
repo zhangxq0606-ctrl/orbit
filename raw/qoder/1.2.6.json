@@ -1,0 +1,8 @@
+{
+  "schema": 1,
+  "tool": "qoder",
+  "version": "1.2.6",
+  "sourceUrl": "https://github.com/QoderAI/changelog-CLI/releases/tag/1.2.6",
+  "sourcePublishedAt": "2026-12-25T13:48:17Z",
+  "body": "* Fixed an issue where restarting and resuming the same session in plan mode could prevent the plan preview from loading and block execution\n* Fixed “command not found” errors on macOS and Linux for tools added to the search path during login shell initialization\n* Fixed an issue where unfinished tool calls could be executed incorrectly or writing could continue automatically when the model rejected a request during tool calls\n* Fixed completed tool execution results potentially being lost when a task was interrupted during parallel execution of multiple tools\n* Headless streaming mode now supports mid-turn messages, interruption\n* Improved the completion notification after manually moving a command to the background, reducing repeated waiting or polling by the Agent\n* Fixed an issue where some models reached the output limit while generating tool call parameters, causing the task to fail with an error instead of continuing automatically"
+}

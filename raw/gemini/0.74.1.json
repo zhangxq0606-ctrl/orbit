@@ -1,0 +1,8 @@
+{
+  "schema": 1,
+  "tool": "gemini",
+  "version": "0.74.1",
+  "sourceUrl": "https://github.com/google-gemini/gemini-cli/releases/tag/v0.74.1",
+  "sourcePublishedAt": "2026-12-17T20:49:21Z",
+  "body": "## What's Changed\n* fix(patch): cherry-pick 34a994f to release/v0.74.0-pr-30864 to patch version v0.74.0 and create version 0.74.1 by @gemini-cli-robot in https://github.com/google-gemini/gemini-cli/pull/30908\n\n\n**Full Changelog**: https://github.com/google-gemini/gemini-cli/compare/v0.74.0...v0.74.1"
+}

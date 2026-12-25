@@ -1,0 +1,28 @@
+{
+  "schema": 1,
+  "tool": "pi",
+  "version": "1.12.0",
+  "sourceUrl": "https://github.com/earendil-works/pi/releases/tag/v1.12.0",
+  "sourcePublishedAt": "2026-12-25T18:51:28Z",
+  "tldr": "修复版本范围解析 ReDoS 与 bash 超时提示计时偏差，调整登录错误文案",
+  "changes": [
+    {
+      "kind": "fix",
+      "text": "**安全修复** 更新 `semver` 至 7.8.6，修复版本范围解析中的中等 ReDoS 漏洞"
+    },
+    {
+      "kind": "fix",
+      "text": "**超时提示** `bash` 工具对已退出 shell 的超时提示改为从 `spawn()` 返回时计时，避免慢初始化导致耗时误报"
+    },
+    {
+      "kind": "change",
+      "text": "**登录提示** Google AI Ultra 计划登录过期与登录错误文案改为「Please sign in again」，不再提示 `/login`"
+    },
+    {
+      "kind": "change",
+      "text": "**安装说明** 调整 Radius MCP 的安装描述文案"
+    }
+  ],
+  "riskNote": "",
+  "generatedAt": "2026-12-25T22:09:26.587Z"
+}

@@ -1,0 +1,40 @@
+{
+  "schema": 1,
+  "tool": "qoder",
+  "version": "1.2.6",
+  "sourceUrl": "https://github.com/QoderAI/changelog-CLI/releases/tag/1.2.6",
+  "sourcePublishedAt": "2026-12-25T13:48:17Z",
+  "tldr": "修复计划模式恢复、工具调用与无头流式模式的多处问题",
+  "changes": [
+    {
+      "kind": "fix",
+      "text": "**计划模式恢复** 修复重启并恢复同一会话时计划预览无法加载、执行被阻塞的问题"
+    },
+    {
+      "kind": "fix",
+      "text": "**命令查找** 修复 macOS 与 Linux 上登录 shell 初始化时加入搜索路径的工具报「command not found」"
+    },
+    {
+      "kind": "fix",
+      "text": "**工具调用** 修复模型拒绝请求时未完成工具调用被错误执行或继续自动写入的问题"
+    },
+    {
+      "kind": "fix",
+      "text": "**并行结果** 修复多工具并行执行中任务被中断时已完成结果可能丢失的问题"
+    },
+    {
+      "kind": "feat",
+      "text": "**无头流式** 无头流式模式现支持轮次中途消息与中断"
+    },
+    {
+      "kind": "fix",
+      "text": "**输出上限** 修复部分模型生成工具调用参数触达输出上限时任务报错而非自动续跑的问题"
+    },
+    {
+      "kind": "change",
+      "text": "**后台通知** 改进手动将命令移至后台后的完成通知，减少 Agent 重复等待或轮询"
+    }
+  ],
+  "riskNote": "",
+  "generatedAt": "2026-12-25T22:09:36.839Z"
+}

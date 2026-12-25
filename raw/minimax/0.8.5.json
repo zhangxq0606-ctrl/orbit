@@ -1,0 +1,8 @@
+{
+  "schema": 1,
+  "tool": "minimax",
+  "version": "0.8.5",
+  "sourceUrl": "https://github.com/MiniMax-AI/minimax-code/releases/tag/v0.8.5",
+  "sourcePublishedAt": "2026-12-07T17:36:05Z",
+  "body": "Built from public source commit bafeb38276f881d152fbb17848f81f3b063cdc9a. SHA-256: `d3704f09973bfb3504c6272a6f9370cf61bf22d1086e9500f2b20fcba8594e4f`.\n\nDownload the tar.gz and its checksum, verify the checksum, then install:\n\n```sh\nnpm install --global ./minimax-code-0.8.5.tar.gz --registry=https://registry.npmjs.org/ --include=optional --ignore-scripts=false --allow-scripts=better-sqlite3\nmcode --version\n```\n\nRequires Node.js 22.19+ (22.x), 24.2+ (24.x), 25 or 26 and network access to public npm for runtime dependencies. Native dependencies may require a C/C++ toolchain and Python when no prebuilt binary is available.\n\nThe same archive passed npm installation and offline CLI/BYOK tests on Linux and macOS across the supported Node lines. Windows and live-service acceptance were not run. This package shares the official npm CLI's package name and user data. Install future GitHub archives explicitly; the built-in updater follows the npm registry channel."
+}
