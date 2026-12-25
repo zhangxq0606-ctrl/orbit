@@ -5,7 +5,7 @@
 ## 工作原理
 
 - 每 15 分钟运行一次（一天 96 次，占 Cloudflare Workers 免费额度 10 万次/天不到 0.1%）。
-- 通过免限流渠道（`HEAD /releases/latest` 跳转头；`kimi-code` 走 `releases.atom`）核对 5 款 CLI 最新稳定版。
+- 通过免限流渠道（`HEAD /releases/latest` 跳转头；`kimi` 与 `qwen` 走 `releases.atom`）核对全部 13 款 CLI 最新稳定版。
 - 对 `https://orbit-data.captainxq.me/<tool>/<version>.json` 发 `HEAD` 探测：
   - **全部 `200`**：直接结束，不消耗 GitHub Actions 分钟数。
   - **任意缺失（如刚发新版或上轮失败）**：确认当前无运行中任务后，通过 `workflow_dispatch` 秒级唤醒 `generate-summaries.yml`。

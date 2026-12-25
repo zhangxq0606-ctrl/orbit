@@ -2,7 +2,8 @@ import React, { useEffect, useRef, useState } from "react";
 import { BlackHole } from "@orbit/BlackHole";
 import { Horizon } from "@orbit/Horizon";
 import { Logo, OrbitMark, SharedDefs } from "@orbit/Icons";
-import { CELESTIAL_PALETTES, TOOL_IDS, TOOL_MAP, type ToolId } from "@orbit/tools";
+import { CELESTIAL_PALETTES, TOOL_IDS, TOOL_MAP } from "@orbit/tools";
+import { DEMO_TOOL_IDS, type DemoToolId } from "./data";
 import {
   APP_VERSION,
   DOWNLOADS,
@@ -69,7 +70,7 @@ function CopyCmd({ cmd, label }: { cmd: string; label?: string }) {
 
 export function App() {
   const [os] = useState<OsKind>(() => detectOs());
-  const [world, setWorld] = useState<ToolId>("agy");
+  const [world, setWorld] = useState<DemoToolId>("agy");
   const [scrolled, setScrolled] = useState(false);
   const [openRule, setOpenRule] = useState<number>(0);
   const [guideOs, setGuideOs] = useState<OsKind>(() => detectOs());
@@ -234,10 +235,10 @@ export function App() {
 
           <div className="hero-worlds" role="group" aria-label="切换首屏星球视界">
             <span className="worlds-label">
-              暂收录 5 款官方 AI CLI · 持续更新拓展中
+              已收录 {TOOL_IDS.length} 款主流 AI CLI · 恒星 / 星座 / 星轨三视图
             </span>
             <div className="worlds-strip">
-              {TOOL_IDS.map((id) => {
+              {DEMO_TOOL_IDS.map((id) => {
                 const active = world === id;
                 return (
                   <button
@@ -258,7 +259,7 @@ export function App() {
                   </button>
                 );
               })}
-              <span className="worlds-more">更多入轨中…</span>
+              <span className="worlds-more">星座另有 {TOOL_IDS.length - DEMO_TOOL_IDS.length} 款可一键入轨</span>
             </div>
           </div>
         </div>

@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { readFileSync, mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { resolve } from "node:path";
 import {
+  REPOS,
   buildRawNote,
   buildReleaseUrl,
   buildRetryPlan,
@@ -44,6 +45,24 @@ test("pickLatestRelease skips drafts, prereleases, unrelated tags, and picks hig
     picked.sourceUrl,
     "https://github.com/MoonshotAI/kimi-code/releases/tag/@moonshot-ai/kimi-code@2.10.1",
   );
+
+  const qwenPicked = pickLatestRelease("qwen", [
+    { tag_name: "sdk-typescript-v0.1.61", body: "sdk", draft: false, prerelease: false },
+    { tag_name: "v0.31.1", body: "cli release", draft: false, prerelease: false },
+  ]);
+  assert.equal(qwenPicked.version, "0.31.1");
+  assert.equal(qwenPicked.sourceUrl, "https://github.com/QwenLM/qwen-code/releases/tag/v0.31.1");
+
+  const qoderPicked = pickLatestRelease("qoder", [
+    { tag_name: "1.2.5", body: "qoder cli", draft: false, prerelease: false },
+  ]);
+  assert.equal(qoderPicked.version, "1.2.5");
+  assert.equal(qoderPicked.sourceUrl, "https://github.com/QoderAI/changelog-CLI/releases/tag/1.2.5");
+
+  const openclawPicked = pickLatestRelease("openclaw", [
+    { tag_name: "v2026.12.20", body: "agent update", draft: false, prerelease: false },
+  ]);
+  assert.equal(openclawPicked.version, "2026.12.20");
 });
 
 test("extractJsonObject parses fenced JSON and ignores trailing prose with braces", () => {
@@ -163,11 +182,14 @@ test("source and model failures preserve valid files, report error classes, and 
     "claude (model: HTTP 502)",
     "kimi (validation: empty-changes)",
   ]);
-  assert.equal(result.wrote, 2);
-  assert.equal(result.completed, 2);
+  const totalTools = Object.keys(REPOS).length;
+  assert.equal(result.wrote, totalTools - 3);
+  assert.equal(result.completed, totalTools - 3);
   for (const tool of ["codex", "claude", "kimi"]) assert.equal(cached(tool), "original");
   assert.equal(cached("opencode"), "new");
   assert.equal(cached("agy"), "new");
+  assert.equal(cached("pi"), "new");
+  assert.equal(cached("hermes"), "new");
 
   // When existing tools hit cache and a newly released tool fails the model step,
   // raw Markdown is still published so clients have clean notes while the next run retries summary.
@@ -194,7 +216,7 @@ test("source and model failures preserve valid files, report error classes, and 
         throw Error("HTTP 503 from https://example.com");
       },
     ),
-    /Wrote: 0, RawWrote: 0.*Cached: 4/,
+    new RegExp(`Wrote: 0, RawWrote: 0.*Cached: ${totalTools - 1}`),
   );
   assert.equal(cached("agy"), "new");
 });

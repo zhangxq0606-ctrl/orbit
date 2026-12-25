@@ -13,6 +13,7 @@ mod process;
 mod releases;
 mod safety;
 mod summaries;
+mod trails;
 
 use engine::{Local, Release, Result, Tool};
 use network::Network;
@@ -333,43 +334,13 @@ fn open_app_update_asset(version: String) -> Result<()> {
 }
 
 #[tauri::command]
-async fn diagnose(proxy: String) -> Result<String> {
-    worker(move || {
-        let net = Network::new(&proxy)?;
-        let client = net.client()?;
-        let started = std::time::Instant::now();
-        let probe = |url: &str, head: bool, allow_redirect: bool| -> std::result::Result<(), String> {
-            let req = if head {
-                client.head(url)
-            } else {
-                client.get(url)
-            };
-            match req.send() {
-                Ok(r) if r.status().is_success() || (allow_redirect && r.status().is_redirection()) => Ok(()),
-                Ok(r) => Err(format!("HTTP {}", r.status().as_u16())),
-                Err(_) => Err("连接失败".to_owned()),
-            }
-        };
-        let (npm, gh) = std::thread::scope(|s| {
-            let a = s.spawn(|| probe("https://registry.npmjs.org/-/ping", false, false));
-            let b = s.spawn(|| probe("https://github.com", true, true));
-            (
-                a.join().unwrap_or_else(|_| Err("检查异常".to_owned())),
-                b.join().unwrap_or_else(|_| Err("检查异常".to_owned())),
-            )
-        });
-        let ms = started.elapsed().as_millis();
-        match (npm, gh) {
-            (Ok(()), Ok(())) => Ok(format!("{} · npm 源与 GitHub 均可达（{ms} ms）", net.label)),
-            (Ok(()), Err(e)) => Err(format!("{} · npm 源可达，GitHub 不可达（{e}）", net.label)),
-            (Err(e), Ok(())) => Err(format!("{} · GitHub 可达，npm 源不可达（{e}）", net.label)),
-            (Err(_), Err(_)) => Err(format!(
-                "{} · npm 源与 GitHub 均不可达，请检查网络或代理设置",
-                net.label
-            )),
-        }
-    })
-    .await
+async fn diagnose(proxy: String) -> Result<network::NetworkDiagnose> {
+    worker(move || network::diagnose(&proxy)).await
+}
+
+#[tauri::command]
+async fn inspect_entries(tool: Tool) -> Result<Vec<engine::EntryInfo>> {
+    worker(move || engine::inspect_entries(tool)).await
 }
 
 #[tauri::command]
@@ -383,9 +354,19 @@ fn project_link(kind: String) -> Result<()> {
         "repo" => "https://github.com/zhangxq0606-ctrl/orbit",
         "releases" => "https://github.com/zhangxq0606-ctrl/orbit/releases",
         "issues" => "https://github.com/zhangxq0606-ctrl/orbit/issues",
+        "website" => "https://orbit.captainxq.me",
         _ => return Err("未知项目链接".into()),
     };
     open_url(url)
+}
+
+#[tauri::command]
+async fn trails_report(
+    app: AppHandle,
+    tz_offset_minutes: i32,
+    force_refresh: bool,
+) -> Result<trails::TrailsReport> {
+    worker(move || trails::scan_trails(&cache_dir(&app)?, tz_offset_minutes, force_refresh)).await
 }
 
 #[tauri::command]
@@ -515,47 +496,64 @@ fn normalize_reveal_path(raw: &str) -> Result<String> {
     }
 }
 
+fn reveal_file_in_manager(clean: &str) -> Result<()> {
+    let path = PathBuf::from(clean);
+    if !path.exists() {
+        return Err("安装文件已不存在，请刷新检查".into());
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        let root = std::env::var_os("SystemRoot").ok_or("未找到系统目录")?;
+        let mut cmd = engine::quiet(&PathBuf::from(root).join("explorer.exe"));
+        cmd.raw_arg(format!(r#"/select,"{clean}""#))
+            .spawn()
+            .map_err(|_| "无法打开资源管理器")?;
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let mut child = engine::quiet(Path::new("/usr/bin/open"))
+            .arg("-R")
+            .arg(&path)
+            .spawn()
+            .map_err(|_| "无法打开访达")?;
+        std::thread::spawn(move || {
+            let _ = child.wait();
+        });
+    }
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        let parent = path.parent().ok_or("无法定位所在目录")?;
+        let mut child = engine::quiet(Path::new("xdg-open"))
+            .arg(parent)
+            .spawn()
+            .map_err(|_| "无法打开文件管理器")?;
+        std::thread::spawn(move || {
+            let _ = child.wait();
+        });
+    }
+    Ok(())
+}
+
 #[tauri::command]
 async fn reveal_tool(tool: Tool) -> Result<()> {
     worker(move || {
         let located = engine::locate(tool)?;
         let clean = normalize_reveal_path(&located.path)?;
-        let path = PathBuf::from(&clean);
-        if !path.exists() {
-            return Err("安装文件已不存在，请刷新检查".into());
+        reveal_file_in_manager(&clean)
+    })
+    .await
+}
+
+#[tauri::command]
+async fn reveal_entry(tool: Tool, path: String) -> Result<()> {
+    worker(move || {
+        let clean = normalize_reveal_path(&path)?;
+        let allowed = engine::allowed_reveal_paths(tool);
+        if !engine::is_allowed_reveal_target(&clean, &allowed) {
+            return Err("仅允许定位当前检测到的安装入口".into());
         }
-        #[cfg(windows)]
-        {
-            use std::os::windows::process::CommandExt;
-            let root = std::env::var_os("SystemRoot").ok_or("未找到系统目录")?;
-            let mut cmd = engine::quiet(&PathBuf::from(root).join("explorer.exe"));
-            cmd.raw_arg(format!(r#"/select,"{clean}""#))
-                .spawn()
-                .map_err(|_| "无法打开资源管理器")?;
-        }
-        #[cfg(target_os = "macos")]
-        {
-            let mut child = engine::quiet(Path::new("/usr/bin/open"))
-                .arg("-R")
-                .arg(&path)
-                .spawn()
-                .map_err(|_| "无法打开访达")?;
-            std::thread::spawn(move || {
-                let _ = child.wait();
-            });
-        }
-        #[cfg(all(unix, not(target_os = "macos")))]
-        {
-            let parent = path.parent().ok_or("无法定位所在目录")?;
-            let mut child = engine::quiet(Path::new("xdg-open"))
-                .arg(parent)
-                .spawn()
-                .map_err(|_| "无法打开文件管理器")?;
-            std::thread::spawn(move || {
-                let _ = child.wait();
-            });
-        }
-        Ok(())
+        reveal_file_in_manager(&clean)
     })
     .await
 }
@@ -616,10 +614,13 @@ fn main() {
             open_app_update_asset,
             set_queue_busy,
             diagnose,
+            inspect_entries,
             release_page,
             proxy_down,
             official_page,
             reveal_tool,
+            reveal_entry,
+            trails_report,
             project_link,
             restore_context,
             codex_context_get,

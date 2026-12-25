@@ -153,6 +153,19 @@ export function SharedDefs() {
           <stop offset="50%" stopColor="#9cc5ff" stopOpacity="0.7" />
           <stop offset="100%" stopColor="#5b8cff" stopOpacity="0" />
         </radialGradient>
+        <linearGradient id="gemini-grad" x1="12%" y1="12%" x2="88%" y2="88%">
+          <stop offset="0%" stopColor="#4F8BFF" />
+          <stop offset="55%" stopColor="#8E7CFF" />
+          <stop offset="100%" stopColor="#D679FF" />
+        </linearGradient>
+        <linearGradient id="qwen-grad" x1="14%" y1="12%" x2="86%" y2="88%">
+          <stop offset="0%" stopColor="#A78BFA" />
+          <stop offset="100%" stopColor="#6366F1" />
+        </linearGradient>
+        <linearGradient id="minimax-grad" x1="0%" y1="15%" x2="100%" y2="85%">
+          <stop offset="0%" stopColor="#FB7185" />
+          <stop offset="100%" stopColor="#FB923C" />
+        </linearGradient>
       </defs>
     </svg>
   );
@@ -284,6 +297,99 @@ export function Logo({ id }: { id: Id }) {
           <path
             d="M11.065 11.199l7.257-7.2c.137-.136.06-.41-.116-.41H14.3a.164.164 0 00-.117.051l-7.82 7.756c-.122.12-.302.013-.302-.179V3.82c0-.127-.083-.23-.185-.23H3.186c-.103 0-.186.103-.186.23V19.77c0 .128.083.23.186.23h2.69c.103 0 .186-.102.186-.23v-3.25c0-.069.025-.135.069-.178l2.424-2.406a.158.158 0 01.205-.023l6.484 4.772a7.677 7.677 0 003.453 1.283c.108.012.2-.095.2-.23v-3.06c0-.117-.07-.212-.164-.227a5.028 5.028 0 01-2.027-.807l-5.613-4.064c-.117-.078-.132-.279-.028-.381z"
             fill="currentColor"
+          />
+        </>
+      ) : id === "pi" ? (
+        <>
+          <path
+            d="M4.2 7.2h15.6"
+            fill="none"
+            stroke="#34D399"
+            strokeWidth="2.4"
+            strokeLinecap="round"
+          />
+          <path
+            d="M8.8 7.5v10.1c0 1.4-.7 2.2-1.9 2.4M15.4 7.5v9.4c0 1.7.9 2.5 2.4 2.5.6 0 1.1-.15 1.5-.4"
+            fill="none"
+            stroke="currentColor"
+            strokeWidth="2.3"
+            strokeLinecap="round"
+            strokeLinejoin="round"
+          />
+        </>
+      ) : id === "copilot" ? (
+        <>
+          <path
+            fill="currentColor"
+            d="M12 4.2c-4.7 0-7.8 2.2-8.4 6.2-.9.4-1.6 1.4-1.6 2.8 0 1.5.8 2.6 1.8 3 .8 2.4 3.5 3.6 8.2 3.6s7.4-1.2 8.2-3.6c1-.4 1.8-1.5 1.8-3 0-1.4-.7-2.4-1.6-2.8-.6-4-3.7-6.2-8.4-6.2zm-4.1 6.3c1.6 0 2.7 1.1 2.7 2.8s-1.1 2.9-2.7 2.9-2.8-1.2-2.8-2.9 1.2-2.8 2.8-2.8zm8.2 0c1.6 0 2.8 1.1 2.8 2.8s-1.2 2.9-2.8 2.9-2.7-1.2-2.7-2.9 1.1-2.8 2.7-2.8z"
+          />
+          <circle cx="8.1" cy="13.3" r="1.25" fill="#818CF8" />
+          <circle cx="15.9" cy="13.3" r="1.25" fill="#818CF8" />
+        </>
+      ) : id === "gemini" ? (
+        <path
+          fill="url(#gemini-grad)"
+          d="M12 1.6C12 7.4 16.6 12 22.4 12 16.6 12 12 16.6 12 22.4 12 16.6 7.4 12 1.6 12 7.4 12 12 7.4 12 1.6Z"
+        />
+      ) : id === "qwen" ? (
+        <path
+          fill="url(#qwen-grad)"
+          fillRule="evenodd"
+          d="M12 1.8l3.1 4.6 5.5-.1-2.6 4.9 2.9 4.7-5.5.1L12 22.2l-3.4-6.2-5.5-.1 2.9-4.7-2.6-4.9 5.5.1L12 1.8zm0 6.1a4.1 4.1 0 1 0 0 8.2 4.1 4.1 0 0 0 0-8.2z"
+        />
+      ) : id === "minimax" ? (
+        <g fill="url(#minimax-grad)">
+          <rect x="2.2" y="9.2" width="2.4" height="5.6" rx="1.2" />
+          <rect x="6.5" y="5.6" width="2.4" height="12.8" rx="1.2" />
+          <rect x="10.8" y="3" width="2.4" height="18" rx="1.2" />
+          <rect x="15.1" y="5.6" width="2.4" height="12.8" rx="1.2" />
+          <rect x="19.4" y="9.2" width="2.4" height="5.6" rx="1.2" />
+        </g>
+      ) : id === "qoder" ? (
+        <>
+          <path
+            d="M12 3.2a8.2 8.2 0 1 0 5.9 13.9"
+            fill="none"
+            stroke="currentColor"
+            strokeWidth="2.5"
+            strokeLinecap="round"
+          />
+          <path
+            d="M13.6 13.4l5.8 5.8"
+            fill="none"
+            stroke="#2DD4BF"
+            strokeWidth="2.6"
+            strokeLinecap="round"
+          />
+          <circle cx="17.8" cy="6.6" r="2.1" fill="#2DD4BF" />
+        </>
+      ) : id === "openclaw" ? (
+        <>
+          <path
+            d="M10.2 4.2C6 4.8 3.2 8 3.2 12c0 3.7 2.5 6.8 6.3 7.6-.8-1.8-.9-3.9-.2-5.8.5-1.3 1.4-2.2 2.4-2.8-1.4-.4-2.4-1.5-2.5-3.1-.1-1.4.4-2.7 1-3.7z"
+            fill="#F87171"
+          />
+          <path
+            d="M13.8 4.2c4.2.6 7 3.8 7 7.8 0 3.7-2.5 6.8-6.3 7.6.8-1.8.9-3.9.2-5.8-.5-1.3-1.4-2.2-2.4-2.8 1.4-.4 2.4-1.5 2.5-3.1.1-1.4-.4-2.7-1-3.7z"
+            fill="currentColor"
+          />
+        </>
+      ) : id === "hermes" ? (
+        <>
+          <path
+            d="M12 4.2v15.6"
+            fill="none"
+            stroke="currentColor"
+            strokeWidth="2.1"
+            strokeLinecap="round"
+          />
+          <path
+            d="M12 8.4C8.4 8.2 5.4 6.8 3 4.8c.7 2.9 2.4 5 5.4 6.1-2 .4-3.7.2-5-.4 1.3 2.1 3.7 3.4 8.6 3.5M12 8.4c3.6-.2 6.6-1.6 9-3.6-.7 2.9-2.4 5-5.4 6.1 2 .4 3.7.2 5-.4-1.3 2.1-3.7 3.4-8.6 3.5"
+            fill="none"
+            stroke="#FBBF24"
+            strokeWidth="1.95"
+            strokeLinecap="round"
+            strokeLinejoin="round"
           />
         </>
       ) : (

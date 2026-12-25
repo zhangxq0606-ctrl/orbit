@@ -8,21 +8,23 @@ import {
   RefreshIcon,
   SettingsIcon,
 } from "@orbit/Icons";
-import { CELESTIAL_PALETTES, TOOL_IDS, type ToolId } from "@orbit/tools";
+import { CELESTIAL_PALETTES } from "@orbit/tools";
 import type { UpdateScene } from "@orbit/updateOrbit";
 import {
   APP_VERSION,
   DEMO_TOOLS,
+  DEMO_TOOL_IDS,
   ISSUES_URL,
   ORBIT_CHANGELOG,
   RELEASES_URL,
   REPO_URL,
   type DemoChange,
+  type DemoToolId,
 } from "./data";
 
 type Props = {
-  activeTool: ToolId;
-  onSelectTool: (id: ToolId) => void;
+  activeTool: DemoToolId;
+  onSelectTool: (id: DemoToolId) => void;
   reduced: boolean;
   onFocusHint?: (hint: string) => void;
   externalTrigger?: { kind: "update" | "settings" | "context" | "notes"; seq: number } | null;
@@ -537,16 +539,16 @@ export function LiveStage({
   externalTrigger,
 }: Props) {
   const [settingsOpen, setSettingsOpen] = useState(false);
-  const [versions, setVersions] = useState<Record<ToolId, string>>({
+  const [versions, setVersions] = useState<Record<DemoToolId, string>>({
     codex: DEMO_TOOLS.codex.current,
     claude: DEMO_TOOLS.claude.current,
     agy: DEMO_TOOLS.agy.current,
     opencode: DEMO_TOOLS.opencode.current,
     kimi: DEMO_TOOLS.kimi.current,
   });
-  const [runningId, setRunningId] = useState<ToolId | null>(null);
+  const [runningId, setRunningId] = useState<DemoToolId | null>(null);
   const [runState, setRunState] = useState<RunState | null>(null);
-  const [doneMap, setDoneMap] = useState<Partial<Record<ToolId, boolean>>>({});
+  const [doneMap, setDoneMap] = useState<Partial<Record<DemoToolId, boolean>>>({});
   const [scanPulse, setScanPulse] = useState(0);
 
   // Interactive context states with real inline Undo
@@ -597,7 +599,7 @@ export function LiveStage({
     }
   }, [externalTrigger]);
 
-  function startSimulatedUpdate(id: ToolId) {
+  function startSimulatedUpdate(id: DemoToolId) {
     if (runningId) return;
     if (timerRef.current) window.clearInterval(timerRef.current);
     const totalMb = DEMO_TOOLS[id].downloadMb;
@@ -666,7 +668,7 @@ export function LiveStage({
   const hasUpdate = curVer !== tool.latest;
   const isRunningHere = runningId === activeTool;
 
-  const updatableCount = TOOL_IDS.filter(
+  const updatableCount = DEMO_TOOL_IDS.filter(
     (id) => versions[id] !== DEMO_TOOLS[id].latest,
   ).length;
 
@@ -711,7 +713,7 @@ export function LiveStage({
               type="button"
               className="stage-hdr-btn"
               onClick={() => {
-                const next = TOOL_IDS.find(
+                const next = DEMO_TOOL_IDS.find(
                   (id) => versions[id] !== DEMO_TOOLS[id].latest,
                 );
                 if (next) {
@@ -739,7 +741,7 @@ export function LiveStage({
       <div className="stage-spread">
         <aside className="stage-rail">
           <nav aria-label="模拟侧栏 CLI 列表">
-            {TOOL_IDS.map((id) => {
+            {DEMO_TOOL_IDS.map((id) => {
               const t = DEMO_TOOLS[id];
               const v = versions[id];
               const upd = v !== t.latest;

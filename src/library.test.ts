@@ -1,5 +1,5 @@
 import { expect, test, vi, beforeEach } from "vitest";
-import { available, batchable, createLibrary, ids, status } from "./library";
+import { available, batchable, createLibrary, hasConflictIssue, ids, isOnOrbit, status } from "./library";
 import { invoke } from "@tauri-apps/api/core";
 vi.mock("@tauri-apps/api/core", () => ({ Channel: class {}, invoke: vi.fn() }));
 let disconnected = false;
@@ -24,11 +24,40 @@ test("batch isolates failures and excludes major upgrades, Codex and skipped ver
   const lib = createLibrary();
   await lib.start();
   lib.skip("agy");
-  await lib.enqueue(ids);
+  await lib.enqueue(["codex", "claude", "agy", "opencode", "kimi"]);
   expect(calls).toEqual(["claude", "opencode"]);
   expect(lib.snapshot().opencode.done).toBe(true);
   expect(lib.snapshot().claude.failure).toMatch(/test failure/);
   expect(batchable(lib.snapshot().claude)).toBe(false);
+});
+
+test("cold start skips remote version probes for uninstalled tools until ensureRemote", async () => {
+  const remoteFetches: string[] = [];
+  vi.mocked(invoke).mockImplementation(async (cmd, args) => {
+    if (cmd === "set_queue_busy") return undefined;
+    const { tool, cached } = (args || {}) as { tool: string; cached?: boolean };
+    if (cmd === "local") {
+      if (tool === "opencode") return { version: "2.0.0", path: "opencode", channel: "npm" };
+      throw Error("未检测到支持的安装");
+    }
+    if (cmd === "release") {
+      if (cached) throw Error("尚无缓存");
+      remoteFetches.push(tool);
+      return { version: "2.1.0", checked: 123 };
+    }
+    return false;
+  });
+  const lib = createLibrary();
+  await lib.start();
+  expect(ids.length).toBe(13);
+  expect(remoteFetches).toEqual(["opencode"]);
+  expect(isOnOrbit(lib.snapshot().opencode)).toBe(true);
+  expect(isOnOrbit(lib.snapshot().pi)).toBe(false);
+  expect(lib.snapshot().pi.fresh).toBe(false);
+
+  lib.ensureRemote(["pi", "qwen"]);
+  await vi.waitFor(() => expect(lib.snapshot().qwen.fresh).toBe(true));
+  expect(remoteFetches).toEqual(["opencode", "pi", "qwen"]);
 });
 test("remove waiting job and reject duplicate submissions", async () => {
   const lib = createLibrary();
@@ -503,4 +532,22 @@ test("failed install re-verifies local disk state instead of leaving stale UI", 
   await lib.install("opencode");
   expect(lib.snapshot().opencode.failure).toContain("安装后被中止");
   expect(lib.snapshot().opencode.local?.version).toBe("2.6.6");
+});
+
+test("hasConflictIssue detects both managed conflicts and unmanaged-only entries", () => {
+  const base = { id: "codex" as const, fresh: true, skip: "", phase: "" as const };
+  expect(hasConflictIssue({ ...base, local: { version: "0.180.0", path: "a" } })).toBe(false);
+  expect(
+    hasConflictIssue({
+      ...base,
+      local: { version: "0.180.0", path: "a", conflict: "b" },
+    }),
+  ).toBe(true);
+  const unmanagedOnly = {
+    ...base,
+    issue: "未在支持目录找到安装，另检测到其他入口：C:\\scoop\\shims\\codex.exe",
+  };
+  expect(hasConflictIssue(unmanagedOnly)).toBe(true);
+  expect(isOnOrbit(unmanagedOnly)).toBe(true);
+  expect(hasConflictIssue({ ...base, issue: "未检测到支持的安装" })).toBe(false);
 });

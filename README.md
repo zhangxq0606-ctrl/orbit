@@ -1,7 +1,7 @@
 <div align="center">
   <img src="src-tauri/icons/128x128@2x.png" alt="Orbit" width="72" height="72" />
   <h1>Orbit</h1>
-  <p>面向日常使用多款 AI 命令行工具开发者的轻量桌面管理器——巡检版本、一键安装与安心更新、读中文更新摘要、原地调校上下文配置。</p>
+  <p>面向日常使用多款 AI 命令行工具开发者的轻量桌面管理器——「恒星」管理已装版本、「星座」以深空 3D 星野收录 13 款主流 AI CLI、「星轨」只读观测全部 13 款本地 Token 消耗与昼夜节律。</p>
   <p>
     简体中文 · <a href="README_EN.md">English</a> ·
     <a href="https://orbit.captainxq.me">官方网站</a> ·
@@ -18,7 +18,7 @@
 - **下载安装**：前往 [GitHub Releases](https://github.com/zhangxq0606-ctrl/orbit/releases) 下载对应安装包：
   - **Windows x64**：`Orbit_*_x64-setup.exe`（仅当前用户安装，无需管理员权限，内置微软 WebView2 轻引导器）。
   - **macOS (Apple Silicon)**：`Orbit_*_aarch64.dmg`，打开后将 `Orbit.app` 拖入「应用程序」。
-- **首次打开**：Orbit 自动扫描本机已安装的 CLI（Codex CLI、Claude Code、Antigravity CLI、OpenCode、Kimi Code CLI），展示当前版本、最新版本与中文更新摘要；需要代理时可在左下角「设置」切换系统代理、直连或本机 HTTP 端口。
+- **首次打开**：Orbit 扫描本机已安装的 CLI 归入「恒星」并自动检查更新；也可随时切到「星座」浏览全部 13 款海内外主流 AI CLI（Codex、Claude Code、Antigravity、OpenCode、Kimi Code、Pi Coding Agent、GitHub Copilot、Gemini CLI、Qwen Code、MiniMax Code、Qoder CLI、OpenClaw、Hermes Agent）按需一键安装，或在「星轨」查看本机跨 CLI 的 Token 与昼夜节律记录。需要代理时可在设置页切换系统代理、直连或本机 HTTP 端口。
 
 <details>
 <summary>未签名内测版首次运行提示与 SHA-256 校验方法</summary>
@@ -42,11 +42,11 @@
 
 ## 核心特点
 
-- **官方渠道与真实复核**：按各工具原始安装渠道检查、一键安装、更新与干净卸载（Windows 兼容标准与 nvm-windows / fnm / 自定义 npm 目录，Claude Code 双端兼容全局 npm，macOS 兼容 Homebrew、nvm 与原生脚本）；发现多入口冲突或 CLI 正在运行时主动拦截，执行后重新核对本机实际版本号。
+- **「恒星 / 星座 / 星轨」三视图**：恒星页专注管理本机已装 CLI，避免未装工具刷屏；星座页以大尺度 3D 深空星野与无框融底地平线呈现 13 款主流工具（默认聚焦未装主星、已装退为远景星珠），支持按星团与命令名检索、原地浏览定位、安装前 Node 版本体检及装前预览详情；星轨页纯本地只读解析全部 13 款账本（含 Antigravity 精确 Token 与项目归因），以深空光变曲线与无框三栏呈现用量、节律与缓存效率。
+- **官方渠道与真实复核**：按各工具原始安装渠道检查、一键安装、更新与干净卸载（Windows 兼容标准与 nvm-windows / fnm / 自定义 npm 目录及 WinGet，macOS 兼容 Homebrew、nvm 与原生脚本）；发现多入口冲突或 CLI 正在运行时主动拦截，执行后重新核对本机实际版本号。
 - **可观测下载与应用内更新**：本机纯透传回环测速代理实时展示网速与累计流量，长时间卡顿可受控中止；Orbit 自身发现新版时支持免签名 SHA-256 校验的应用内更新（零层顶栏提醒，支持取消与本地缓存复用）。
-- **五款全量中文更新摘要**：云端每 30 分钟错峰同步预清洗官方原文与静态中文摘要（`orbit-data.captainxq.me`），无摘要时自动回退排版展示官方日志，离线保留上次缓存。
-- **三款 CLI 原地无损调校**：Codex 自动补齐独立模型清单且不直改 `config.toml`，OpenCode 保留 JSONC 注释，Kimi Code 保留现有钩子；均支持一键恢复默认与当次修改即时撤回。
-- **数据完全留在本地**：无需注册账号、无遥测上报，不读取也不上传你的 API Key；无论卸载 CLI 还是卸载 Orbit，均绝不触碰本机个人配置目录。
+- **13 款全量中文更新摘要**：云端定时同步预清洗官方原文与静态中文摘要（`orbit-data.captainxq.me`），无摘要时自动回退排版展示官方日志，离线保留上次缓存。
+- **三款 CLI 原地无损调校与本地隐私**：支持 Codex、OpenCode、Kimi Code 上下文参数原地调校并可一键恢复默认或撤回；无需注册账号、无遥测上报，不读取对话正文也不上传任何 API Key。
 
 > 当前最新版本为 `v0.3.2`：Windows 与 macOS（Apple Silicon）均已通过离线单测与云端正式出包校验，欢迎通过 [Issues](https://github.com/zhangxq0606-ctrl/orbit/issues) 反馈不同机器的环境差异。
 

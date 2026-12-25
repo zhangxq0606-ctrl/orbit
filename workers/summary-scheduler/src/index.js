@@ -4,6 +4,14 @@ export const REPOS = [
   { tool: "opencode", repo: "anomalyco/opencode", prefix: "v", mode: "latest-redirect" },
   { tool: "kimi", repo: "MoonshotAI/kimi-code", prefix: "@moonshot-ai/kimi-code@", mode: "atom" },
   { tool: "agy", repo: "google-antigravity/antigravity-cli", prefix: "", mode: "latest-redirect" },
+  { tool: "pi", repo: "earendil-works/pi", prefix: "v", mode: "latest-redirect" },
+  { tool: "copilot", repo: "github/copilot-cli", prefix: "v", mode: "latest-redirect" },
+  { tool: "gemini", repo: "google-gemini/gemini-cli", prefix: "v", mode: "latest-redirect" },
+  { tool: "qwen", repo: "QwenLM/qwen-code", prefix: "v", mode: "atom" },
+  { tool: "minimax", repo: "MiniMax-AI/minimax-code", prefix: "v", mode: "latest-redirect" },
+  { tool: "qoder", repo: "QoderAI/changelog-CLI", prefix: "", mode: "latest-redirect" },
+  { tool: "openclaw", repo: "openclaw/openclaw", prefix: "v", mode: "latest-redirect" },
+  { tool: "hermes", repo: "NousResearch/hermes-agent", prefix: "v", mode: "latest-redirect" },
 ];
 
 const STABLE_RE = /^\d+\.\d+\.\d+$/;

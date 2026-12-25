@@ -1,10 +1,40 @@
 use crate::engine::{Result, Tool};
+use serde::Serialize;
 use std::{
     env,
     process::Command,
     sync::{Mutex, OnceLock},
     time::{Duration, Instant},
 };
+
+#[derive(Serialize, Clone, Debug, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct NetworkProbe {
+    pub id: &'static str,
+    pub label: &'static str,
+    pub ok: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ms: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub detail: Option<String>,
+}
+
+#[derive(Serialize, Clone, Debug, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct NetworkDiagnose {
+    pub ok: bool,
+    pub route: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub route_endpoint: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub env_proxy: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub system_proxy: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub hint: Option<String>,
+    pub total_ms: u64,
+    pub probes: Vec<NetworkProbe>,
+}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct SystemProxyInfo {
@@ -346,6 +376,238 @@ impl Network {
                 .env("npm_config_noproxy", "*");
         }
     }
+}
+
+pub(crate) fn redact_proxy_endpoint(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let parsed = reqwest::Url::parse(trimmed)
+        .or_else(|_| reqwest::Url::parse(&format!("http://{trimmed}")))
+        .ok()?;
+    let host = parsed.host_str()?;
+    let scheme = parsed.scheme();
+    if !matches!(scheme, "http" | "https" | "socks5" | "socks5h" | "socks4") {
+        return None;
+    }
+    match parsed.port_or_known_default() {
+        Some(port) => Some(format!("{scheme}://{host}:{port}")),
+        None => Some(format!("{scheme}://{host}")),
+    }
+}
+
+fn process_env_proxy() -> Option<String> {
+    [
+        "HTTPS_PROXY",
+        "https_proxy",
+        "HTTP_PROXY",
+        "http_proxy",
+        "ALL_PROXY",
+        "all_proxy",
+    ]
+    .iter()
+    .find_map(|k| env::var(k).ok().filter(|v| !v.trim().is_empty()))
+    .and_then(|v| redact_proxy_endpoint(&v))
+}
+
+fn is_loopback_proxy_unreachable(endpoint: &str) -> bool {
+    let Ok(u) = reqwest::Url::parse(endpoint) else {
+        return false;
+    };
+    if !matches!(u.host_str(), Some("127.0.0.1" | "localhost")) {
+        return false;
+    }
+    let Some(port) = u.port_or_known_default() else {
+        return false;
+    };
+    std::net::TcpStream::connect_timeout(
+        &([127, 0, 0, 1], port).into(),
+        Duration::from_millis(700),
+    )
+    .is_err()
+}
+
+pub(crate) fn diagnose_proxy_hint(
+    input_mode: &str,
+    env_proxy: Option<&str>,
+    sys_proxy: Option<&str>,
+    loopback_down: bool,
+    core_ok: bool,
+    extra_ok: bool,
+) -> Option<String> {
+    if loopback_down {
+        return Some("本机代理端口未在监听，请确认代理客户端已启动".into());
+    }
+    if input_mode == "direct" && !core_ok && sys_proxy.is_some() {
+        return Some("当前已设为直连，但系统代理处于开启状态；可尝试切回「自动检测」".into());
+    }
+    if input_mode == "auto" {
+        if let (Some(ep), Some(sp)) = (env_proxy, sys_proxy) {
+            if ep != sp {
+                return Some(
+                    "进程环境变量正在覆盖系统代理；如非预期，请检查 HTTPS_PROXY 或改用「本地代理」"
+                        .into(),
+                );
+            }
+        }
+        if env_proxy.is_none() && sys_proxy.is_some() {
+            return Some("Orbit 已自动接管系统代理；终端未设环境变量时可能与此结果不同".into());
+        }
+        if env_proxy.is_none() && sys_proxy.is_none() && !core_ok {
+            return Some("未检测到系统或进程代理；若使用代理，请开启系统代理、TUN 或手动填端口".into());
+        }
+    }
+    if core_ok && !extra_ok {
+        return Some("核心源可达，部分扩展源受限；对应工具检查或中文摘要将自动回退原文".into());
+    }
+    None
+}
+
+pub fn diagnose(input: &str) -> Result<NetworkDiagnose> {
+    let net = Network::new(input)?;
+    let client = net.client()?;
+    let env_proxy = process_env_proxy();
+    let system_proxy = cached_system_proxy()
+        .url
+        .as_deref()
+        .and_then(redact_proxy_endpoint);
+    let route_endpoint = if input == "direct" {
+        None
+    } else if !net.mode.is_empty() {
+        redact_proxy_endpoint(&net.mode)
+    } else {
+        env_proxy.clone()
+    };
+    let loopback_down = route_endpoint
+        .as_deref()
+        .is_some_and(is_loopback_proxy_unreachable);
+
+    let started = Instant::now();
+    let run_probe = |id: &'static str,
+                     label: &'static str,
+                     url: &'static str,
+                     head: bool,
+                     allow_redirect: bool,
+                     allow_not_found: bool|
+     -> NetworkProbe {
+        let t0 = Instant::now();
+        let req = if head {
+            client.head(url)
+        } else {
+            client.get(url)
+        };
+        match req.send() {
+            Ok(r) => {
+                let code = r.status().as_u16();
+                let ok = r.status().is_success()
+                    || (allow_redirect && r.status().is_redirection())
+                    || (allow_not_found && code == 404);
+                NetworkProbe {
+                    id,
+                    label,
+                    ok,
+                    ms: Some(t0.elapsed().as_millis() as u64),
+                    detail: if ok {
+                        None
+                    } else {
+                        Some(format!("HTTP {code}"))
+                    },
+                }
+            }
+            Err(e) => NetworkProbe {
+                id,
+                label,
+                ok: false,
+                ms: None,
+                detail: Some(if e.is_timeout() {
+                    "连接超时".into()
+                } else {
+                    "连接失败".into()
+                }),
+            },
+        }
+    };
+
+    let probes = std::thread::scope(|s| {
+        let npm = s.spawn(|| {
+            run_probe(
+                "npm",
+                "npm 源",
+                "https://registry.npmjs.org/-/ping",
+                false,
+                false,
+                false,
+            )
+        });
+        let gh = s.spawn(|| run_probe("github", "GitHub", "https://github.com", true, true, false));
+        let claude = s.spawn(|| {
+            run_probe(
+                "claude",
+                "Claude 源",
+                "https://downloads.claude.ai/claude-code-releases/latest",
+                true,
+                false,
+                false,
+            )
+        });
+        let summaries = s.spawn(|| {
+            run_probe(
+                "summaries",
+                "中文摘要源",
+                "https://orbit-data.captainxq.me/",
+                true,
+                true,
+                true,
+            )
+        });
+        let fallback = |id: &'static str, label: &'static str| NetworkProbe {
+            id,
+            label,
+            ok: false,
+            ms: None,
+            detail: Some("检查异常".into()),
+        };
+        vec![
+            npm.join().unwrap_or_else(|_| fallback("npm", "npm 源")),
+            gh.join().unwrap_or_else(|_| fallback("github", "GitHub")),
+            claude
+                .join()
+                .unwrap_or_else(|_| fallback("claude", "Claude 源")),
+            summaries
+                .join()
+                .unwrap_or_else(|_| fallback("summaries", "中文摘要源")),
+        ]
+    });
+
+    let total_ms = started.elapsed().as_millis() as u64;
+    let core_ok = probes
+        .iter()
+        .filter(|p| matches!(p.id, "npm" | "github"))
+        .all(|p| p.ok);
+    let extra_ok = probes
+        .iter()
+        .filter(|p| !matches!(p.id, "npm" | "github"))
+        .all(|p| p.ok);
+    let hint = diagnose_proxy_hint(
+        input,
+        env_proxy.as_deref(),
+        system_proxy.as_deref(),
+        loopback_down,
+        core_ok,
+        extra_ok,
+    );
+
+    Ok(NetworkDiagnose {
+        ok: core_ok,
+        route: net.label,
+        route_endpoint,
+        env_proxy,
+        system_proxy,
+        hint,
+        total_ms,
+        probes,
+    })
 }
 
 #[cfg(any(windows, test))]
@@ -745,5 +1007,84 @@ mod tests {
         }
         assert!(manual.join().unwrap().starts_with(&format!("GET {url} ")));
         assert!(direct.join().unwrap().starts_with("GET /test "));
+    }
+
+    #[test]
+    fn redacts_proxy_credentials_and_paths() {
+        assert_eq!(
+            redact_proxy_endpoint("http://user:secret@127.0.0.1:7897/path?token=1#frag").as_deref(),
+            Some("http://127.0.0.1:7897")
+        );
+        assert_eq!(
+            redact_proxy_endpoint("socks5://alice:pw@127.0.0.1:10808").as_deref(),
+            Some("socks5://127.0.0.1:10808")
+        );
+        assert_eq!(
+            redact_proxy_endpoint("127.0.0.1:7890").as_deref(),
+            Some("http://127.0.0.1:7890")
+        );
+        assert_eq!(redact_proxy_endpoint("file:///etc/passwd"), None);
+        assert_eq!(redact_proxy_endpoint("   "), None);
+    }
+
+    #[test]
+    fn produces_actionable_proxy_diagnostic_hints() {
+        // Loopback proxy port down takes top priority
+        let down = diagnose_proxy_hint(
+            "http://127.0.0.1:7897",
+            None,
+            None,
+            true,
+            false,
+            false,
+        )
+        .unwrap();
+        assert!(down.contains("未在监听"));
+
+        // Direct mode failing while system proxy is active
+        let direct_warn = diagnose_proxy_hint(
+            "direct",
+            None,
+            Some("http://127.0.0.1:7897"),
+            false,
+            false,
+            false,
+        )
+        .unwrap();
+        assert!(direct_warn.contains("自动检测"));
+
+        // Env proxy overriding differing system proxy
+        let override_warn = diagnose_proxy_hint(
+            "auto",
+            Some("http://127.0.0.1:10809"),
+            Some("http://127.0.0.1:7897"),
+            false,
+            true,
+            true,
+        )
+        .unwrap();
+        assert!(override_warn.contains("环境变量正在覆盖系统代理"));
+
+        // System proxy active without terminal env proxy
+        let sys_takeover = diagnose_proxy_hint(
+            "auto",
+            None,
+            Some("http://127.0.0.1:7897"),
+            false,
+            true,
+            true,
+        )
+        .unwrap();
+        assert!(sys_takeover.contains("接管系统代理"));
+
+        // Core ok, extra limited
+        let partial = diagnose_proxy_hint("direct", None, None, false, true, false).unwrap();
+        assert!(partial.contains("回退原文"));
+
+        // Clean direct success needs no hint
+        assert_eq!(
+            diagnose_proxy_hint("direct", None, None, false, true, true),
+            None
+        );
     }
 }

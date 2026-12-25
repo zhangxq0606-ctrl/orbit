@@ -41,6 +41,34 @@ export type Local = {
   channel?: "npm" | "homebrew" | "winget" | "native";
   conflict?: string;
 };
+export type EntryInfo = {
+  path: string;
+  source: string;
+  sourceLabel: string;
+  supported: boolean;
+  active: boolean;
+  pathFirst: boolean;
+  rank: number;
+  version?: string;
+  target?: string;
+};
+export type NetworkProbe = {
+  id: string;
+  label: string;
+  ok: boolean;
+  ms?: number;
+  detail?: string;
+};
+export type NetworkDiagnose = {
+  ok: boolean;
+  route: string;
+  routeEndpoint?: string;
+  envProxy?: string;
+  systemProxy?: string;
+  hint?: string;
+  totalMs: number;
+  probes: NetworkProbe[];
+};
 export type Release = { version: string; checked: number };
 export type NetTelemetry = {
   bytes: number;
@@ -106,6 +134,23 @@ export function formatLogForCopy(entries?: LogEntry[], fallback?: string[]): str
   return (fallback || []).join("\n");
 }
 
+export function hasConflictIssue(r: Item): boolean {
+  return Boolean(
+    r.local?.conflict ||
+      (r.issue && (r.issue.startsWith("发现") || r.issue.includes("其他入口"))),
+  );
+}
+
+export function isOnOrbit(r: Item): boolean {
+  return Boolean(
+    r.local ||
+      r.op ||
+      (r.phase && r.phase !== "checking") ||
+      r.failure ||
+      r.interrupted ||
+      hasConflictIssue(r),
+  );
+}
 export function available(r: Item) {
   return (
     !r.phase &&
@@ -262,7 +307,7 @@ export function createLibrary() {
     storageSet(pending(id), "");
   }
 
-  async function scan(id: Id) {
+  async function scan(id: Id, opts?: { remoteOnlyInstalled?: boolean }) {
     const tool = id;
     const gen = ++scanGen[id];
     const reqProxy = proxy;
@@ -276,25 +321,20 @@ export function createLibrary() {
       log: [],
       logEntries: [],
     });
-    const local = invoke<Local>("local", { tool })
-      .then((local) => {
-        if (scanGen[id] === gen) patch(id, { local });
-      })
-      .catch((e) => {
-        if (scanGen[id] === gen) patch(id, { local: undefined, issue: String(e) });
-      });
-    const remote = invoke<Release>("release", { tool, proxy: reqProxy, cached: false })
-      .then((remote) => {
-        if (scanGen[id] === gen) patch(id, { remote, fresh: true });
-      })
-      .catch((e) => {
-        if (scanGen[id] === gen) patch(id, { network: String(e) });
-      });
-    await local;
-    if (scanGen[id] !== gen) return;
     const marker = storageGet(pending(id));
-    if (marker && /^\d+\.\d+\.\d+>\d+\.\d+\.\d+$/.test(marker)) {
-      const [from, target] = marker.split(">");
+    const hasPending = Boolean(marker && /^\d+\.\d+\.\d+>\d+\.\d+\.\d+$/.test(marker));
+    let detectedLocal = false;
+    try {
+      const local = await invoke<Local>("local", { tool });
+      if (scanGen[id] !== gen) return;
+      detectedLocal = true;
+      patch(id, { local });
+    } catch (e) {
+      if (scanGen[id] !== gen) return;
+      patch(id, { local: undefined, issue: String(e) });
+    }
+    if (hasPending) {
+      const [from, target] = marker!.split(">");
       const now = rows[id].local;
       if (!now || now.conflict) {
         patch(id, {
@@ -310,7 +350,33 @@ export function createLibrary() {
         record(id, from, target, result, matched);
       }
     }
-    await remote;
+    if (opts?.remoteOnlyInstalled && !detectedLocal && !hasPending) {
+      if (scanGen[id] === gen) patch(id, { phase: "" });
+      return;
+    }
+    try {
+      const remote = await invoke<Release>("release", { tool, proxy: reqProxy, cached: false });
+      if (scanGen[id] === gen) patch(id, { remote, fresh: true });
+    } catch (e) {
+      if (scanGen[id] === gen) patch(id, { network: String(e) });
+    }
+    if (scanGen[id] === gen) patch(id, { phase: "" });
+  }
+
+  async function probeRemoteOnly(id: Id) {
+    if (rows[id].phase) return;
+    const gen = ++scanGen[id];
+    const reqProxy = proxy;
+    patch(id, {
+      phase: "checking",
+      network: "",
+    });
+    try {
+      const remote = await invoke<Release>("release", { tool: id, proxy: reqProxy, cached: false });
+      if (scanGen[id] === gen) patch(id, { remote, fresh: true });
+    } catch (e) {
+      if (scanGen[id] === gen) patch(id, { network: String(e) });
+    }
     if (scanGen[id] === gen) patch(id, { phase: "" });
   }
 
@@ -328,7 +394,7 @@ export function createLibrary() {
           .catch(() => {
             /* 缓存缺失时由实时查询接管 */
           });
-        await scan(tool);
+        await scan(tool, { remoteOnlyInstalled: true });
       }),
     );
   }
@@ -555,13 +621,18 @@ export function createLibrary() {
       storageSet("proxy", proxy);
       ids.forEach((id) => {
         if (rows[id].paused) return;
-        patch(id, { remote: undefined });
-        void scan(id);
+        patch(id, { remote: undefined, fresh: false, network: "" });
+        if (isOnOrbit(rows[id])) void scan(id);
       });
     },
     check(list: Id[]) {
       list.forEach((id) => {
         if (!rows[id].phase) void scan(id);
+      });
+    },
+    ensureRemote(list: Id[]) {
+      list.forEach((id) => {
+        if (!rows[id].phase && !rows[id].fresh) void probeRemoteOnly(id);
       });
     },
     skip(id: Id) {
@@ -634,28 +705,34 @@ export function createLibrary() {
     },
     async install(id: Id) {
       if (running || rows[id].phase || rows[id].local) return;
-      const target = rows[id].remote?.version;
-      if (!target || !rows[id].fresh) return;
       running = true;
       syncQueueBusy();
-      const taskId = crypto.getRandomValues(new Uint32Array(4)).join("-");
-      const progress = new Channel<string>();
-      patch(id, {
-        op: "install",
-        phase: "preparing",
-        taskId,
-        cancelError: undefined,
-        started: Date.now(),
-        feedback: Date.now(),
-        live: undefined,
-        net: undefined,
-        cancelling: false,
-        failure: undefined,
-        log: [],
-        logEntries: [],
-        done: false,
-      });
-      appendLog(id, "准备安装 v" + target);
+      let handoffToRun = false;
+      try {
+        if (!rows[id].fresh || !rows[id].remote?.version) {
+          await probeRemoteOnly(id);
+        }
+        const target = rows[id].remote?.version;
+        if (!target || !rows[id].fresh || rows[id].local || rows[id].phase) return;
+        handoffToRun = true;
+        const taskId = crypto.getRandomValues(new Uint32Array(4)).join("-");
+        const progress = new Channel<string>();
+        patch(id, {
+          op: "install",
+          phase: "preparing",
+          taskId,
+          cancelError: undefined,
+          started: Date.now(),
+          feedback: Date.now(),
+          live: undefined,
+          net: undefined,
+          cancelling: false,
+          failure: undefined,
+          log: [],
+          logEntries: [],
+          done: false,
+        });
+        appendLog(id, "准备安装 v" + target);
       progress.onmessage = (event) => {
         if (rows[id].taskId !== taskId) return;
         if (event === "cancel_failed" || event === "verifying" || event === "stopped")
@@ -776,6 +853,13 @@ export function createLibrary() {
         running = false;
         syncQueueBusy();
         if (queue.length) void drain();
+      }
+      } finally {
+        if (!handoffToRun) {
+          running = false;
+          syncQueueBusy();
+          if (queue.length) void drain();
+        }
       }
     },
     async uninstall(id: Id) {

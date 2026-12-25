@@ -1,6 +1,5 @@
 import pkg from "../../package.json";
 import { ORBIT_CHANGELOG } from "@orbit/changelog";
-import type { ToolId } from "@orbit/tools";
 
 export { ORBIT_CHANGELOG };
 export const APP_VERSION = pkg.version;
@@ -30,8 +29,18 @@ export type DemoChange = {
   text: string;
 };
 
+export type DemoToolId = "codex" | "claude" | "agy" | "opencode" | "kimi";
+
+export const DEMO_TOOL_IDS: readonly DemoToolId[] = [
+  "codex",
+  "claude",
+  "agy",
+  "opencode",
+  "kimi",
+] as const;
+
 export type DemoTool = {
-  id: ToolId;
+  id: DemoToolId;
   name: string;
   channel: string;
   current: string;
@@ -42,7 +51,7 @@ export type DemoTool = {
   downloadMb: number;
 };
 
-export const DEMO_TOOLS: Record<ToolId, DemoTool> = {
+export const DEMO_TOOLS: Record<DemoToolId, DemoTool> = {
   codex: {
     id: "codex",
     name: "Codex",

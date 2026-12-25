@@ -11,6 +11,28 @@ export type OrbitRelease = {
 
 export const ORBIT_CHANGELOG: readonly OrbitRelease[] = [
   {
+    version: "v0.4.0",
+    lead: "扩展至 13 款主流 AI CLI 全渠道管理，正式落成「恒星 / 星座 / 星轨」三大观测视图、9 套行星地貌贴图，以及四星无轨设置页与排障闭环。",
+    entries: [
+      {
+        kind: "feat",
+        text: "**13 款 AI CLI 全渠道接入** 新增 Pi Coding Agent、GitHub Copilot CLI、Gemini CLI、Qwen Code、MiniMax Code、Qoder CLI、OpenClaw 与 Hermes Agent，覆盖 npm、WinGet、Homebrew 与官方原生渠道，并补齐安装前 Node.js 实时版本核验与卸载前通道复核。",
+      },
+      {
+        kind: "feat",
+        text: "**「星座」大尺度 3D 发现视图** 全新深空星野支持三区聚光筛选、`/` 快捷检索与键盘巡星，9 套高精度行星地貌贴图适配全 13 款 CLI，未装项可原地预览并一键直达安装。",
+      },
+      {
+        kind: "feat",
+        text: "**「星轨」本地只读用量观测台** 新增光变山脊、连续分光带、项目星群下钻、24 小时昼夜节律与缓存省流环，支持全 13 款 CLI（含 Antigravity 本地会话精确解析）与 16:9 / 3:4 无隐私星轨纪念卡导出；本地增量缓存全面采用路径摘要脱敏。",
+      },
+      {
+        kind: "feat",
+        text: "**四星无轨设置页与排障闭环** 顶栏主视图正式定名为「恒星 / 星座 / 星轨」；设置页升级为无轨引力星盘（网络连接、官方网站、开源仓库、更新日志），补齐四源并行延迟诊断与多入口冲突逐条定位排查。",
+      },
+    ],
+  },
+  {
     version: "v0.3.2",
     lead: "打磨详情页与侧栏的视觉层次：恢复星球常态亮度、补齐克制的待更新星点，并升级更新说明双栏排版与阅读动线。",
     entries: [

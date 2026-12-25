@@ -7,12 +7,39 @@ use crate::{
         response_text, scan_entries, stable, Local, Result,
     },
     network::Network,
-    process::{emit_diag, quiet, run_process, Task, PROBE_OUTPUT_LIMIT, UPDATE_LIMIT},
+    process::{emit_diag, probe, quiet, run_process, Task, PROBE_OUTPUT_LIMIT, UPDATE_LIMIT},
 };
 use serde::Serialize;
 use std::{fs, path::PathBuf};
 #[cfg(target_os = "macos")]
 use std::path::Path;
+
+pub(crate) fn parse_node_major(raw: &str) -> Option<(u32, String)> {
+    let trimmed = raw.trim().trim_start_matches('v');
+    let first = trimmed.split_whitespace().next()?;
+    let major: u32 = first.split('.').next()?.parse().ok()?;
+    Some((major, first.to_owned()))
+}
+
+fn check_node_version(node_exe: &std::path::Path, min_major: u32) -> std::result::Result<(), String> {
+    let mut cmd = quiet(node_exe);
+    cmd.arg("--version");
+    let detected = probe(&mut cmd, 4)
+        .ok()
+        .filter(|r| r.status.success())
+        .and_then(|r| parse_node_major(&r.out));
+    let Some((major, full)) = detected else {
+        return Err(format!(
+            "无法确认本机 Node.js 版本（该工具要求 Node.js {min_major}+），请检查 Node.js 环境后再安装"
+        ));
+    };
+    if major < min_major {
+        return Err(format!(
+            "该工具要求 Node.js {min_major}+（当前本机为 v{full}），请先升级 Node.js 后再安装"
+        ));
+    }
+    Ok(())
+}
 
 const ORBIT_RELEASES_ATOM: &str = "https://github.com/zhangxq0606-ctrl/orbit/releases.atom";
 const ORBIT_ATOM_MAX_BYTES: u64 = 512 * 1024;
@@ -56,16 +83,28 @@ fn macos_install_spec(tool: Tool) -> Option<(&'static str, bool, &'static str)> 
         Tool::Agy => Some(("homebrew", true, "antigravity-cli")),
         Tool::Opencode => Some(("homebrew", false, "anomalyco/tap/opencode-v2")),
         Tool::Kimi => Some(("homebrew", false, "kimi-code")),
+        Tool::Copilot => Some(("homebrew", true, "copilot-cli")),
+        Tool::Qwen => Some(("homebrew", false, "qwen-code")),
+        Tool::Qoder => Some(("homebrew", true, "qoderai/qoder/qodercli")),
+        Tool::Pi | Tool::Gemini | Tool::Minimax | Tool::Openclaw | Tool::Hermes => None,
     }
 }
 
 pub fn install_plan(tool: Tool) -> InstallPlan {
     #[cfg(windows)]
     {
-        let npm_plan = |pkg: &str| {
-            let npm_root = engine::windows_default_npm_prefix().ok()?;
-            resolve_node_and_npm(&npm_root).ok()?;
-            Some(InstallPlan {
+        let min_node = tool.min_node_major().unwrap_or(20);
+        let npm_plan = |pkg: &str| -> std::result::Result<InstallPlan, Option<String>> {
+            let Ok(npm_root) = engine::windows_default_npm_prefix() else {
+                return Err(None);
+            };
+            let Ok((node_exe, _)) = resolve_node_and_npm(&npm_root) else {
+                return Err(None);
+            };
+            if let Err(msg) = check_node_version(&node_exe, min_node) {
+                return Err(Some(msg));
+            }
+            Ok(InstallPlan {
                 supported: true,
                 channel: "npm",
                 pin_version: true,
@@ -74,24 +113,28 @@ pub fn install_plan(tool: Tool) -> InstallPlan {
                 reason: None,
             })
         };
-        // Primary npm tools (OpenCode, Kimi) install via npm directly.
+        let mut npm_fail_reason: Option<String> = None;
         if let Some((pkg, _)) = tool.package() {
-            if let Some(plan) = npm_plan(pkg) {
-                return plan;
+            match npm_plan(pkg) {
+                Ok(plan) => return plan,
+                Err(reason) => {
+                    npm_fail_reason = Some(reason.unwrap_or_else(|| {
+                        "未检测到本机 Node.js 与 npm，请先安装 Node.js 或按官方指引安装".into()
+                    }));
+                    // Only short-circuit to manual when no WinGet fallback exists.
+                    if tool.spec().winget_id.is_none() {
+                        return InstallPlan {
+                            supported: false,
+                            channel: "manual",
+                            pin_version: false,
+                            label: "官方指引".into(),
+                            target_dir: String::new(),
+                            reason: npm_fail_reason,
+                        };
+                    }
+                }
             }
-            return InstallPlan {
-                supported: false,
-                channel: "manual",
-                pin_version: false,
-                label: "官方指引".into(),
-                target_dir: String::new(),
-                reason: Some(
-                    "未检测到本机 Node.js 与 npm，请先安装 Node.js 或按官方指引安装".into(),
-                ),
-            };
         }
-        // Prefer WinGet for tools that publish a native WinGet package (e.g. Claude Code)
-        // before falling back to an optional npm distribution.
         if let Some(winget_id) = tool.spec().winget_id {
             if engine::windows_winget_exe().is_ok() {
                 return InstallPlan {
@@ -103,9 +146,30 @@ pub fn install_plan(tool: Tool) -> InstallPlan {
                     reason: None,
                 };
             }
+            if let Some(reason) = npm_fail_reason {
+                return InstallPlan {
+                    supported: false,
+                    channel: "manual",
+                    pin_version: false,
+                    label: "官方指引".into(),
+                    target_dir: String::new(),
+                    reason: Some(reason),
+                };
+            }
             if let Some((pkg, _)) = tool.any_npm() {
-                if let Some(plan) = npm_plan(pkg) {
-                    return plan;
+                match npm_plan(pkg) {
+                    Ok(plan) => return plan,
+                    Err(Some(msg)) => {
+                        return InstallPlan {
+                            supported: false,
+                            channel: "manual",
+                            pin_version: false,
+                            label: "官方指引".into(),
+                            target_dir: String::new(),
+                            reason: Some(msg),
+                        };
+                    }
+                    Err(None) => {}
                 }
             }
             return InstallPlan {
@@ -118,19 +182,22 @@ pub fn install_plan(tool: Tool) -> InstallPlan {
             };
         }
         if let Some((pkg, _)) = tool.any_npm() {
-            if let Some(plan) = npm_plan(pkg) {
-                return plan;
+            match npm_plan(pkg) {
+                Ok(plan) => return plan,
+                Err(reason) => {
+                    return InstallPlan {
+                        supported: false,
+                        channel: "manual",
+                        pin_version: false,
+                        label: "官方指引".into(),
+                        target_dir: String::new(),
+                        reason: Some(reason.unwrap_or_else(|| {
+                            "未检测到本机 Node.js 与 npm，请先安装 Node.js 或按官方指引安装"
+                                .into()
+                        })),
+                    };
+                }
             }
-            return InstallPlan {
-                supported: false,
-                channel: "manual",
-                pin_version: false,
-                label: "官方指引".into(),
-                target_dir: String::new(),
-                reason: Some(
-                    "未检测到本机 Node.js 与 npm，请先安装 Node.js 或按官方指引安装".into(),
-                ),
-            };
         }
         return InstallPlan {
             supported: false,
@@ -167,7 +234,18 @@ pub fn install_plan(tool: Tool) -> InstallPlan {
         if let Some((pkg, _)) = tool.any_npm() {
             if let Ok(home) = engine::user_home() {
                 let npm_root = home.join(".npm-global");
-                if engine::macos_node_and_npm(&npm_root).is_ok() {
+                if let Ok((node_exe, _)) = engine::macos_node_and_npm(&npm_root) {
+                    let min_node = tool.min_node_major().unwrap_or(20);
+                    if let Err(msg) = check_node_version(&node_exe, min_node) {
+                        return InstallPlan {
+                            supported: false,
+                            channel: "manual",
+                            pin_version: false,
+                            label: "官方指引".into(),
+                            target_dir: String::new(),
+                            reason: Some(msg),
+                        };
+                    }
                     return InstallPlan {
                         supported: true,
                         channel: "npm",
@@ -224,10 +302,10 @@ fn check_existing_target(tool: Tool, plan: &InstallPlan) -> Result<()> {
         }
     }
     #[cfg(windows)]
-    if plan.channel == "winget" && tool == Tool::Claude {
-        if let Some(root) = engine::windows_find_winget_claude_root() {
+    if plan.channel == "winget" && tool.spec().winget_id.is_some() {
+        if let Some(root) = engine::windows_find_winget_root(tool) {
             if inspect(tool, &root).is_ok() {
-                return Err("本机 WinGet 目录已存在 Claude Code 安装，请重启应用或检查 PATH 后重试".into());
+                return Err("本机 WinGet 目录已存在该工具安装，请重启应用或检查 PATH 后重试".into());
             }
         }
     }
@@ -250,8 +328,8 @@ fn verify_installed_target(tool: Tool, plan: &InstallPlan) -> Result<Local> {
         }
     }
     #[cfg(windows)]
-    if plan.channel == "winget" && tool == Tool::Claude {
-        if let Some(root) = engine::windows_find_winget_claude_root() {
+    if plan.channel == "winget" && tool.spec().winget_id.is_some() {
+        if let Some(root) = engine::windows_find_winget_root(tool) {
             if let Ok(local) = inspect(tool, &root) {
                 return Ok(local);
             }
@@ -430,12 +508,21 @@ pub fn uninstall(task: &Task, tool: Tool, stage: impl Fn(&str)) -> Result<()> {
         return Err("已中止，未执行卸载".into());
     }
     let root = prefix(tool)?;
+    // Re-verify live installation identity & channel before invoking any package manager.
+    let current = inspect(tool, &root)?;
+    let expected_channel = current.channel;
+    if expected_channel == "native" {
+        return Err("原生独立安装请按官方说明卸载，Orbit 不执行盲目删除。".into());
+    }
     if crate::safety::in_use(tool, &root)? {
         return Err("检测到此安装正在运行。请保存工作并退出对应 CLI 后再卸载。".into());
     }
 
     let (mut cmd, channel_label): (std::process::Command, &'static str) =
-        if let Some((pkg, _)) = package_for(tool, &root) {
+        if expected_channel == "npm" {
+            let Some((pkg, _)) = package_for(tool, &root) else {
+                return Err("安装入口已变化，当前不再归属受控 npm 包目录，已中止卸载。".into());
+            };
             let (node, js) = resolve_node_and_npm(&root)?;
             let mut c = quiet(&node);
             c.current_dir(&root)
@@ -447,19 +534,23 @@ pub fn uninstall(task: &Task, tool: Tool, stage: impl Fn(&str)) -> Result<()> {
         } else {
             #[cfg(windows)]
             {
-                if let Some(winget_id) = tool.spec().winget_id {
-                    if engine::windows_winget_claude_entry(&root)?.is_some() {
-                        let winget = engine::windows_winget_exe()?;
-                        let mut c = quiet(&winget);
-                        c.args([
-                            "uninstall",
-                            "--id",
-                            winget_id,
-                            "--exact",
-                            "--silent",
-                            "--disable-interactivity",
-                        ]);
-                        (c, "WinGet")
+                if expected_channel == "winget" {
+                    if let Some(winget_id) = tool.spec().winget_id {
+                        if engine::windows_winget_entry(tool, &root)?.is_some() {
+                            let winget = engine::windows_winget_exe()?;
+                            let mut c = quiet(&winget);
+                            c.args([
+                                "uninstall",
+                                "--id",
+                                winget_id,
+                                "--exact",
+                                "--silent",
+                                "--disable-interactivity",
+                            ]);
+                            (c, "WinGet")
+                        } else {
+                            return Err("安装入口已变化，当前不再归属 WinGet 渠道，已中止卸载。".into());
+                        }
                     } else {
                         return Err("原生独立安装请按官方说明卸载，Orbit 不执行盲目删除。".into());
                     }
@@ -469,10 +560,13 @@ pub fn uninstall(task: &Task, tool: Tool, stage: impl Fn(&str)) -> Result<()> {
             }
             #[cfg(target_os = "macos")]
             {
-                let exe = root.join(tool.name());
+                if expected_channel != "homebrew" {
+                    return Err("原生独立安装请按官方说明卸载，Orbit 不执行盲目删除。".into());
+                }
+                let exe = root.join(tool.primary_bin());
                 let real = exe.canonicalize().map_err(|_| "无法定位安装目标")?;
                 if !engine::macos_homebrew_managed(&real) {
-                    return Err("原生独立安装请按官方说明卸载，Orbit 不执行盲目删除。".into());
+                    return Err("安装入口已变化，当前不再归属 Homebrew 渠道，已中止卸载。".into());
                 }
                 let brew = engine::macos_brew(&real);
                 let mut c = quiet(&brew);
@@ -628,8 +722,19 @@ mod tests {
         {
             assert!(!agy.supported);
         }
+        let hermes = install_plan(Tool::Hermes);
+        assert!(!hermes.pin_version);
+        assert_eq!(hermes.channel, "manual");
+        assert!(!hermes.supported);
         let opencode = install_plan(Tool::Opencode);
         assert!(!opencode.label.is_empty());
+        let pi = install_plan(Tool::Pi);
+        assert!(!pi.label.is_empty());
+        let openclaw = install_plan(Tool::Openclaw);
+        assert!(!openclaw.label.is_empty());
+        assert_eq!(parse_node_major("v25.2.1\n"), Some((25, "25.2.1".into())));
+        assert_eq!(parse_node_major("v18.20.4"), Some((18, "18.20.4".into())));
+        assert_eq!(parse_node_major("invalid"), None);
         #[cfg(windows)]
         {
             let claude = install_plan(Tool::Claude);

@@ -12,6 +12,14 @@ export const REPOS = {
   opencode: { repo: "anomalyco/opencode", prefix: "v" },
   kimi: { repo: "MoonshotAI/kimi-code", prefix: "@moonshot-ai/kimi-code@" },
   agy: { repo: "google-antigravity/antigravity-cli", prefix: "" },
+  pi: { repo: "earendil-works/pi", prefix: "v" },
+  copilot: { repo: "github/copilot-cli", prefix: "v" },
+  gemini: { repo: "google-gemini/gemini-cli", prefix: "v" },
+  qwen: { repo: "QwenLM/qwen-code", prefix: "v" },
+  minimax: { repo: "MiniMax-AI/minimax-code", prefix: "v" },
+  qoder: { repo: "QoderAI/changelog-CLI", prefix: "" },
+  openclaw: { repo: "openclaw/openclaw", prefix: "v" },
+  hermes: { repo: "NousResearch/hermes-agent", prefix: "v" },
 };
 
 const STABLE_RE = /^\d+\.\d+\.\d+$/;

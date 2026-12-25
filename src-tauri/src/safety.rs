@@ -42,7 +42,7 @@ fn windows_entry_candidates(raw_entry: &Path) -> Vec<String> {
 #[cfg(windows)]
 pub fn in_use(tool: Tool, root: &Path) -> Result<bool> {
     let package = crate::catalog::package_for(tool, root);
-    let node_script = package.is_some() && matches!(tool, Tool::Kimi | Tool::Codex);
+    let node_script = package.is_some_and(|(_, bin)| crate::catalog::is_js_entry(bin));
     // For native executables: if a same-named process exists but its Path is null (e.g. elevated
     // admin terminal running this CLI), conservatively treat it as in-use rather than clobbering it.
     let script = if node_script {
@@ -50,9 +50,10 @@ pub fn in_use(tool: Tool, root: &Path) -> Result<bool> {
     } else {
         r#"$ErrorActionPreference='Stop'; $entries=@($env:LIBRARY_ENTRIES -split "`n" | Where-Object { $_ }); $procs=Get-Process -Name $env:LIBRARY_PROCESS -ErrorAction SilentlyContinue; $m=$procs | Where-Object { $p=$_.Path; if (-not $p) { $true } else { @($entries | Where-Object { $p.Equals($_,[StringComparison]::OrdinalIgnoreCase) }).Count -gt 0 } }; if($m){exit 17};exit 0"#
     };
+    let bin_name = tool.primary_bin();
     let raw_entry = match package {
         Some((pkg, bin)) => root.join("node_modules").join(pkg).join(bin),
-        None => root.join(format!("{}.exe", tool.name())),
+        None => root.join(format!("{bin_name}.exe")),
     };
     let entries = windows_entry_candidates(&raw_entry).join("\n");
     let system = std::env::var_os("SystemRoot").ok_or("无法定位系统目录")?;
@@ -65,7 +66,7 @@ pub fn in_use(tool: Tool, root: &Path) -> Result<bool> {
         script,
     ])
     .env("LIBRARY_ENTRIES", entries)
-    .env("LIBRARY_PROCESS", tool.name());
+    .env("LIBRARY_PROCESS", bin_name);
     let exit = crate::engine::probe(&mut proc, 8).map_err(|e| format!("无法检查进程占用：{e}"))?;
     match exit.status.code() {
         Some(0) => Ok(false),
@@ -76,12 +77,13 @@ pub fn in_use(tool: Tool, root: &Path) -> Result<bool> {
 
 #[cfg(unix)]
 pub fn in_use(tool: Tool, root: &Path) -> Result<bool> {
+    let bin_name = tool.primary_bin();
     let (entry, bin_link) = match crate::catalog::package_for(tool, root) {
         Some((pkg, bin)) => (
             root.join("lib/node_modules").join(pkg).join(bin),
-            Some(root.join("bin").join(tool.name())),
+            Some(root.join("bin").join(bin_name)),
         ),
-        None => (root.join(tool.name()), None),
+        None => (root.join(bin_name), None),
     };
     let real_entry = entry.canonicalize().ok();
     let real_bin = bin_link.as_deref().and_then(|p| p.canonicalize().ok());
@@ -182,7 +184,7 @@ fn matches_unix_ps(ps_out: &str, self_pid: u32, _tool: Tool, needles: &[String])
         let first = cmd.split_whitespace().next().unwrap_or("");
         let script_runtime = matches!(
             Path::new(first).file_name().and_then(|s| s.to_str()),
-            Some("node" | "node.exe" | "bun" | "deno")
+            Some("node" | "node.exe" | "bun" | "deno" | "python" | "python3")
         );
         let matched = needles.iter().any(|n| {
             !n.is_empty()

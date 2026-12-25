@@ -197,20 +197,22 @@ summary:focus-visible {
   mask-composite: intersect;
   opacity: 0.84;
 }
-.planet[data-world="codex"] { --surface: url("@orbit/space/codex.webp"); }
-.planet[data-world="claude"] { --surface: url("@orbit/space/claude.webp"); }
-.planet[data-world="agy"] { --surface: url("@orbit/space/agy.webp"); }
-.planet[data-world="opencode"] { --surface: url("@orbit/space/opencode.webp"); }
-.planet[data-world="kimi"] { --surface: url("@orbit/space/kimi.webp"); }
+.planet[data-world="codex"],
+.planet[data-surface="codex"] { --surface: url("@orbit/space/codex.webp"); }
+.planet[data-world="claude"],
+.planet[data-surface="claude"] { --surface: url("@orbit/space/claude.webp"); }
+.planet[data-world="agy"],
+.planet[data-surface="agy"] { --surface: url("@orbit/space/agy.webp"); }
+.planet[data-world="opencode"],
+.planet[data-surface="opencode"] { --surface: url("@orbit/space/opencode.webp"); }
+.planet[data-world="kimi"],
+.planet[data-surface="kimi"] { --surface: url("@orbit/space/kimi.webp"); }
+.planet[data-surface="emerald"] { --surface: url("@orbit/space/emerald.webp"); }
+.planet[data-surface="crimson"] { --surface: url("@orbit/space/crimson.webp"); }
+.planet[data-surface="gold"] { --surface: url("@orbit/space/gold.webp"); }
+.planet[data-surface="sapphire"] { --surface: url("@orbit/space/sapphire.webp"); }
 
 .planet {
-  position: absolute;
-  inset: 0;
-  background: black;
-  isolation: isolate;
-  transform-origin: 115% 332.143%;
-}
-.planet i {
   position: absolute;
   left: -6.25%;
   top: 0;
@@ -218,14 +220,8 @@ summary:focus-visible {
   height: 178.57143%;
   transform-origin: 92.38095% 186%;
   background: var(--surface) center / 100% 100% no-repeat;
-  mix-blend-mode: plus-lighter;
-  animation: polar-turn 240s linear infinite;
-}
-.planet i:nth-child(2) { --start: -38deg; }
-.planet i:nth-child(3) { --start: -76deg; }
-@keyframes polar-turn {
-  from { transform: rotate(var(--start, 0deg)); }
-  to { transform: rotate(calc(var(--start, 0deg) + 38deg)); }
+  filter: hue-rotate(var(--planet-hue, 0deg));
+  mask-image: linear-gradient(transparent 4%, black 22%);
 }
 .planet.arriving { animation: planet-arrive 720ms cubic-bezier(.2,.65,.2,1); }
 .planet.departing { animation: planet-leave 720ms ease-in forwards; }
@@ -235,10 +231,6 @@ summary:focus-visible {
 }
 @keyframes planet-leave {
   to { opacity: 0; transform: translateY(32%) rotate(5deg); }
-}
-.is-reduced-motion .planet i {
-  animation: none;
-  transform: rotate(var(--start, 0deg));
 }
 
 .fx-canvas {

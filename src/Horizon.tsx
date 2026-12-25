@@ -1,5 +1,6 @@
-import { useEffect, useState } from "react";
+import React, { useEffect, useState } from "react";
 import type { Id } from "./library";
+import { TOOL_MAP } from "./tools";
 
 export function useSpaceMotion() {
   const [system] = useState(() => matchMedia("(prefers-reduced-motion: reduce)"));
@@ -48,22 +49,29 @@ export function Horizon({
 
   return (
     <div className="horizon" data-world={active} aria-hidden="true">
-      {[departing, active].map(
-        (id) =>
-          id && (
-            <div
-              key={id}
-              data-world={id}
-              className={
-                "planet " +
-                (!departing ? "" : id === active ? "arriving" : "departing")
-              }
-              onAnimationEnd={(event) => {
-                if (event.animationName === "planet-arrive") setDeparting(null);
-              }}
-            />
-          ),
-      )}
+      {[departing, active].map((id) => {
+        if (!id) return null;
+        const meta = TOOL_MAP[id];
+        return (
+          <div
+            key={id}
+            data-world={id}
+            data-surface={meta.surface}
+            style={
+              meta.hue
+                ? ({ "--planet-hue": `${meta.hue}deg` } as React.CSSProperties)
+                : undefined
+            }
+            className={
+              "planet " +
+              (!departing ? "" : id === active ? "arriving" : "departing")
+            }
+            onAnimationEnd={(event) => {
+              if (event.animationName === "planet-arrive") setDeparting(null);
+            }}
+          />
+        );
+      })}
     </div>
   );
 }

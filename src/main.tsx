@@ -14,7 +14,10 @@ import { ErrorBoundary } from "./components/ErrorBoundary";
 import { InfoModal } from "./components/InfoModal";
 import { AppUpdateModal } from "./components/AppUpdateModal";
 import { PulseBox } from "./components/PulseBox";
+import { StarChart } from "./components/StarChart";
+import { StarTrails } from "./components/StarTrails";
 import { Horizon, useSpaceMotion } from "./Horizon";
+import type { TrailsReport } from "./trailsModel";
 import {
   Logo,
   OrbitMark,
@@ -31,8 +34,10 @@ import {
   caution,
   createLibrary,
   formatLogForCopy,
+  hasConflictIssue,
   ids,
   installChannel,
+  isOnOrbit,
   status,
   type AppUpdate,
   type Id,
@@ -59,6 +64,8 @@ const Page = React.memo(function Page({
   onScrollState,
   initialNotesOpen,
   onNotesToggle,
+  backToChart,
+  onGoOrbit,
 }: {
   row: Item;
   network: () => void;
@@ -70,6 +77,8 @@ const Page = React.memo(function Page({
   onScrollState: (id: Id, top: number) => void;
   initialNotesOpen: boolean;
   onNotesToggle: (id: Id, open: boolean) => void;
+  backToChart?: () => void;
+  onGoOrbit?: () => void;
 }) {
   const { id, local, remote, phase, fresh, started } = r;
   const a = local?.version;
@@ -162,6 +171,7 @@ const Page = React.memo(function Page({
   const showNetworkAction =
     Boolean(r.network) ||
     /网络|代理|连接|超时|HTTP|DNS|SSL|TLS|不可达/i.test(r.failure || "");
+  const conflictOnly = !r.local && hasConflictIssue(r);
   const showDiagDrawer =
     Boolean(r.failure || r.cancelError) &&
     diagEntries.length > 0 &&
@@ -176,6 +186,18 @@ const Page = React.memo(function Page({
       }}
     >
       <div className="sheet-inner">
+        {backToChart && (
+          <div className="preview-bar">
+            <button type="button" className="preview-back" onClick={backToChart}>
+              ← 返回星座
+            </button>
+            {isOnOrbit(r) && onGoOrbit && (
+              <button type="button" className="preview-go" onClick={onGoOrbit}>
+                前往「恒星」管理 →
+              </button>
+            )}
+          </div>
+        )}
         <div className="detail-head">
           <span className="hero-logo">
             <Logo id={id} />
@@ -368,15 +390,17 @@ const Page = React.memo(function Page({
                 : "✓ 已完成更新，版本复核通过"}
             </p>
           )}
-          {r.local?.conflict && !phase && (
+          {(r.local?.conflict || conflictOnly) && !phase && (
             <p className="status-line warn">
-              发现其他安装入口，已暂停自动更新。请保留单一入口后重新检查。
+              {r.local?.conflict
+                ? "发现其他安装入口，已暂停自动更新。请保留单一入口后重新检查。"
+                : "未在支持目录找到安装，另检测到其他同名入口，已暂停自动更新。"}
               <button className="inline-link" onClick={openInfo}>
-                查看冲突入口
+                排查并定位入口
               </button>
             </p>
           )}
-          {[r.failure, r.issue, r.network].filter(Boolean).map((m) => (
+          {[r.failure, conflictOnly ? "" : r.issue, r.network].filter(Boolean).map((m) => (
             <p className="status-line err" key={m}>
               {m}
             </p>
@@ -412,15 +436,23 @@ const Page = React.memo(function Page({
 
         <ContextPanel tool={id} active={true} />
 
-        {(local || !!r.history?.length) && (
+        {(local || !!r.history?.length || conflictOnly) && (
           <div className="sheet-footnote">
             <button className="footnote-trigger" onClick={openInfo}>
-              <span>{local ? installChannel(id, local) : "本机记录"}</span>
+              <span>
+                {local
+                  ? installChannel(id, local)
+                  : conflictOnly
+                    ? "多入口冲突"
+                    : "本机记录"}
+              </span>
               <span className="sep">·</span>
               <span>
-                {local && !local.conflict && local.channel && local.channel !== "native"
-                  ? "路径、历史与卸载"
-                  : "安装位置与历史"}
+                {hasConflictIssue(r)
+                  ? "冲突排查与历史"
+                  : local && !local.conflict && local.channel && local.channel !== "native"
+                    ? "路径、历史与卸载"
+                    : "安装位置与历史"}
               </span>
             </button>
           </div>
@@ -435,6 +467,12 @@ function App() {
   const [order, reorder] = useState<Id[]>(() => loadOrder(ids));
   const [message, notify] = useState("");
   const manual = useRef(false);
+  const userSwitchedView = useRef(false);
+  const [view, setView] = useState<"orbit" | "chart" | "trails">("orbit");
+  const [previewTool, setPreviewTool] = useState<Id | null>(null);
+  const [trailsReport, setTrailsReport] = useState<TrailsReport | null>(null);
+  const [trailsLoading, setTrailsLoading] = useState(false);
+  const [trailsError, setTrailsError] = useState("");
   const [active, setActive] = useState<Id>(() => {
     const saved = storageGet("current");
     return ids.find((id) => id === saved) || order[0];
@@ -518,22 +556,137 @@ function App() {
     [applyScrollFade],
   );
 
+  const onOrbitOrder = order.filter((id) => isOnOrbit(rows[id]));
+  const pending = ids.filter((id) => rows[id].phase === "checking");
+  const refreshRef = useRefreshSpin(pending.length > 0, still);
+  const paused = ids.filter((id) => rows[id].paused);
+  const hot = onOrbitOrder.filter(
+    (id) => available(rows[id]) && rows[id].skip !== rows[id].remote?.version,
+  );
+  const uncertain = onOrbitOrder.filter(
+    (id) =>
+      rows[id].network ||
+      rows[id].failure ||
+      rows[id].local?.conflict ||
+      (rows[id].issue &&
+        (rows[id].issue.startsWith("发现") ||
+          rows[id].issue.includes("其他入口"))),
+  );
+  const list = onOrbitOrder.filter((id) => batchable(rows[id]));
+  const busy = ids.some((id) => rows[id].phase && !rows[id].paused);
+  const jobs = ids.filter(
+    (id) => rows[id].phase && rows[id].phase !== "checking",
+  );
+  const queued = jobs.filter(
+    (id) => rows[id].phase === "queued" && !rows[id].paused,
+  );
+  const failed = ids.filter((id) => rows[id].failure);
+  const completed = onOrbitOrder.filter((id) => rows[id].done);
+
   const openNetwork = useCallback(() => setSettingsOpen(true), []);
-  const openInfoActive = useCallback(() => setInfoTool(active), [active]);
+
+  const showingChartList =
+    !settingsOpen && view === "chart" && previewTool === null;
+  const detailId: Id =
+    view === "chart" && previewTool
+      ? previewTool
+      : onOrbitOrder.includes(active)
+        ? active
+        : onOrbitOrder[0] || active;
+
+  const openInfoActive = useCallback(() => setInfoTool(detailId), [detailId]);
+
+  const trailsGenRef = useRef(0);
+  const trailsLoadingRef = useRef(false);
+
+  const loadTrails = useCallback((forceRefresh = false) => {
+    if (trailsLoadingRef.current && forceRefresh) return;
+    const gen = ++trailsGenRef.current;
+    trailsLoadingRef.current = true;
+    setTrailsLoading(true);
+    setTrailsError("");
+    const tzOffsetMinutes = -new Date().getTimezoneOffset();
+    invoke<TrailsReport>("trails_report", { tzOffsetMinutes, forceRefresh })
+      .then((res) => {
+        if (trailsGenRef.current !== gen) return;
+        setTrailsReport(res);
+      })
+      .catch((e) => {
+        if (trailsGenRef.current !== gen) return;
+        setTrailsError(String(e));
+      })
+      .finally(() => {
+        if (trailsGenRef.current !== gen) return;
+        trailsLoadingRef.current = false;
+        setTrailsLoading(false);
+      });
+  }, []);
 
   const refreshAll = useCallback(() => {
+    if (view === "trails") {
+      if (!trailsLoadingRef.current) loadTrails(true);
+      return;
+    }
     setCacheGen(0);
     if (!still && !settingsOpen) setScan((n) => n + 1);
-    void library.check(ids);
-  }, [still, settingsOpen]);
+    if (view === "chart") {
+      if (previewTool) {
+        library.check([previewTool]);
+      } else {
+        library.check(ids);
+      }
+      return;
+    }
+    library.check(onOrbitOrder.length ? onOrbitOrder : ids);
+  }, [still, settingsOpen, view, previewTool, onOrbitOrder, loadTrails]);
 
   const select = useCallback(
     (id: Id) => {
       manual.current = true;
+      userSwitchedView.current = true;
       setSettingsOpen(false);
+      setView("orbit");
+      setPreviewTool(null);
       setActive(id);
       applyScrollFade(scrollPosRef.current[id] || 0);
       storageSet("current", id);
+    },
+    [applyScrollFade],
+  );
+
+  const openChart = useCallback(() => {
+    userSwitchedView.current = true;
+    setSettingsOpen(false);
+    setView("chart");
+    setPreviewTool(null);
+    library.ensureRemote(ids);
+  }, []);
+
+  const openTrails = useCallback(() => {
+    userSwitchedView.current = true;
+    setSettingsOpen(false);
+    setView("trails");
+    setPreviewTool(null);
+    if (!trailsReport && !trailsLoading) {
+      loadTrails(false);
+    }
+  }, [trailsReport, trailsLoading, loadTrails]);
+
+  const openOrbitView = useCallback(() => {
+    userSwitchedView.current = true;
+    setSettingsOpen(false);
+    setView("orbit");
+    setPreviewTool(null);
+  }, []);
+
+  const openPreview = useCallback(
+    (id: Id) => {
+      userSwitchedView.current = true;
+      setSettingsOpen(false);
+      setView("chart");
+      setPreviewTool(id);
+      applyScrollFade(scrollPosRef.current[id] || 0);
+      library.ensureRemote([id]);
     },
     [applyScrollFade],
   );
@@ -551,35 +704,16 @@ function App() {
     });
   }, []);
 
-  const pending = ids.filter((id) => rows[id].phase === "checking");
-  const refreshRef = useRefreshSpin(pending.length > 0, still);
-  const paused = ids.filter((id) => rows[id].paused);
-  const hot = order.filter(
-    (id) => available(rows[id]) && rows[id].skip !== rows[id].remote?.version,
-  );
-  const uncertain = ids.filter(
-    (id) =>
-      rows[id].issue ||
-      rows[id].network ||
-      rows[id].failure ||
-      rows[id].local?.conflict,
-  );
-  const list = order.filter((id) => batchable(rows[id]));
-  const busy = ids.some((id) => rows[id].phase && !rows[id].paused);
-  const jobs = ids.filter(
-    (id) => rows[id].phase && rows[id].phase !== "checking",
-  );
-  const queued = jobs.filter(
-    (id) => rows[id].phase === "queued" && !rows[id].paused,
-  );
-  const failed = ids.filter((id) => rows[id].failure);
-  const completed = ids.filter((id) => rows[id].done);
-
   const headline = pending.length
     ? "正在检查 · " + pending.length
     : jobs.length
       ? [
-          jobs.some((id) => rows[id].started) && "更新中 1",
+          jobs.some((id) => rows[id].started) &&
+            (rows[jobs.find((id) => rows[id].started)!].op === "install"
+              ? "安装中 1"
+              : rows[jobs.find((id) => rows[id].started)!].op === "uninstall"
+                ? "卸载中 1"
+                : "更新中 1"),
           queued.length > 0 && "排队 " + queued.length,
           paused.length > 0 && "等待网络 " + paused.length,
         ]
@@ -588,30 +722,50 @@ function App() {
       : failed.length
         ? failed.length + " 款未完成"
         : completed.length
-          ? "已更新 " + completed.length + " 项"
-          : hot.length
-            ? hot.length +
-              " 款可更新" +
-              (uncertain.length ? " · " + uncertain.length + " 款待核对" : "")
-            : uncertain.length
-              ? uncertain.length + " 款待核对"
-              : ids.some((id) => available(rows[id]))
-                ? "已跳过可用更新"
-                : "全部已是最新";
+          ? "已就绪 " + completed.length + " 项"
+          : onOrbitOrder.length === 0
+            ? "从星座选择 CLI 入轨"
+            : hot.length
+              ? hot.length +
+                " 款可更新" +
+                (uncertain.length ? " · " + uncertain.length + " 款待核对" : "")
+              : uncertain.length
+                ? uncertain.length + " 款待核对"
+                : onOrbitOrder.some((id) => available(rows[id]))
+                  ? "已跳过可用更新"
+                  : "恒星全部最新";
 
   useEffect(() => {
     if (!pending.length && !manual.current) {
-      if (hot.length) setActive(hot[0]);
+      if (onOrbitOrder.length === 0) {
+        if (!userSwitchedView.current) {
+          setView("chart");
+          library.ensureRemote(ids);
+        }
+      } else if (hot.length) {
+        setActive(hot[0]);
+      } else if (!onOrbitOrder.includes(active)) {
+        setActive(onOrbitOrder[0]);
+      }
       manual.current = true;
     }
-  }, [pending.length, hot]);
+  }, [pending.length, hot, onOrbitOrder, active]);
+
+  useEffect(() => {
+    if (view === "orbit" && onOrbitOrder.length > 0 && !onOrbitOrder.includes(active)) {
+      setActive(onOrbitOrder[0]);
+    }
+  }, [view, onOrbitOrder, active]);
 
   const eventStateRef = useRef({
     settingsOpen,
     infoTool,
+    appUpdateOpen,
     busy,
-    order,
-    active,
+    view,
+    previewTool,
+    onOrbitOrder,
+    active: detailId,
     refreshAll,
     select,
     moveTool,
@@ -619,9 +773,12 @@ function App() {
   eventStateRef.current = {
     settingsOpen,
     infoTool,
+    appUpdateOpen,
     busy,
-    order,
-    active,
+    view,
+    previewTool,
+    onOrbitOrder,
+    active: detailId,
     refreshAll,
     select,
     moveTool,
@@ -636,16 +793,24 @@ function App() {
       if (
         st.settingsOpen ||
         st.infoTool ||
+        st.appUpdateOpen ||
+        document.querySelector('[aria-modal="true"]') ||
         e.target instanceof HTMLInputElement ||
         e.target instanceof HTMLSelectElement
       )
         return;
+      if (e.key === "Escape" && st.view === "chart" && st.previewTool) {
+        setPreviewTool(null);
+        return;
+      }
       manual.current = true;
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "r") {
         e.preventDefault();
         if (!st.busy) st.refreshAll();
       }
       if (
+        st.view === "orbit" &&
+        st.onOrbitOrder.length > 1 &&
         ["ArrowUp", "ArrowDown"].includes(e.key) &&
         !(e.target as Element)?.closest("article")
       ) {
@@ -655,10 +820,11 @@ function App() {
           st.moveTool(st.active, delta);
           return;
         }
+        const idx = st.onOrbitOrder.indexOf(st.active);
+        const safeIdx = idx < 0 ? 0 : idx;
         st.select(
-          st.order[
-            (st.order.indexOf(st.active) + delta + st.order.length) %
-              st.order.length
+          st.onOrbitOrder[
+            (safeIdx + delta + st.onOrbitOrder.length) % st.onOrbitOrder.length
           ],
         );
       }
@@ -681,14 +847,23 @@ function App() {
     return () => clearTimeout(t);
   }, [message]);
 
-  const activePalette = settingsOpen
-    ? {
-        rgb: [138, 180, 255] as [number, number, number],
-        sec: [110, 200, 255] as [number, number, number],
-        hex: "#8AB4FF",
-      }
-    : CELESTIAL_PALETTES[active];
-  const activeRow = rows[active];
+  const activePalette =
+    settingsOpen ||
+    showingChartList ||
+    view === "trails" ||
+    (view === "orbit" && onOrbitOrder.length === 0)
+      ? {
+          rgb: [138, 180, 255] as [number, number, number],
+          sec: [110, 200, 255] as [number, number, number],
+          hex: "#8AB4FF",
+        }
+      : CELESTIAL_PALETTES[detailId];
+  const activeRow = rows[detailId];
+  const showRail = view === "orbit";
+  const showDetailPage =
+    !settingsOpen &&
+    ((view === "orbit" && onOrbitOrder.length > 0) ||
+      (view === "chart" && previewTool !== null));
 
   return (
     <main
@@ -745,10 +920,57 @@ function App() {
           )}
         </div>
 
+        <nav className="view-switch" aria-label="主视图切换">
+          <button
+            type="button"
+            aria-current={view === "orbit" && !settingsOpen ? "page" : undefined}
+            className={
+              "view-tab" + (view === "orbit" && !settingsOpen ? " active" : "")
+            }
+            onClick={openOrbitView}
+          >
+            <span>恒星</span>
+            <span className="view-tab-n">{onOrbitOrder.length}</span>
+            {hot.length > 0 && (
+              <span className="view-tab-dot" title={`${hot.length} 款可更新`} />
+            )}
+          </button>
+          <button
+            type="button"
+            aria-current={view === "chart" && !settingsOpen ? "page" : undefined}
+            className={
+              "view-tab" + (view === "chart" && !settingsOpen ? " active" : "")
+            }
+            onClick={openChart}
+          >
+            <span>星座</span>
+            {ids.length - onOrbitOrder.length > 0 && (
+              <span className="view-tab-n">
+                {ids.length - onOrbitOrder.length}
+              </span>
+            )}
+          </button>
+          <button
+            type="button"
+            aria-current={view === "trails" && !settingsOpen ? "page" : undefined}
+            className={
+              "view-tab" + (view === "trails" && !settingsOpen ? " active" : "")
+            }
+            onClick={openTrails}
+          >
+            <span>星轨</span>
+          </button>
+        </nav>
+
         <div className="hdr-right">
-          <span className="hdr-status" aria-live="polite">
-            {headline}
-          </span>
+          {(view === "orbit" ||
+            jobs.length > 0 ||
+            paused.length > 0 ||
+            failed.length > 0) && (
+            <span className="hdr-status" aria-live="polite">
+              {headline}
+            </span>
+          )}
           {paused.length && !busy ? (
             <button
               className="btn-primary"
@@ -759,11 +981,13 @@ function App() {
           ) : jobs.length > 0 ? (
             <button
               className="btn-ghost"
-              onClick={() =>
-                select(jobs.find((id) => rows[id].started) || jobs[0])
-              }
+              onClick={() => {
+                const jobId = jobs.find((id) => rows[id].started) || jobs[0];
+                if (isOnOrbit(rows[jobId])) select(jobId);
+                else openPreview(jobId);
+              }}
             >
-              查看更新任务
+              查看任务
             </button>
           ) : !busy &&
             failed.length > 1 &&
@@ -793,201 +1017,303 @@ function App() {
           )}
           <button
             className="btn-icon-round"
-            disabled={busy}
+            disabled={busy || (view === "trails" && trailsLoading)}
             aria-label="检查更新"
-            title="检查更新"
+            title={
+              view === "trails"
+                ? "重新扫描本地星轨"
+                : view === "chart"
+                  ? "刷新星座版本"
+                  : "检查恒星更新"
+            }
             ref={refreshRef}
             onClick={refreshAll}
           >
             <RefreshIcon />
           </button>
+          {!showRail && (
+            <button
+              type="button"
+              className={
+                "btn-icon-round" + (settingsOpen ? " active" : "")
+              }
+              aria-pressed={settingsOpen}
+              aria-label="设置"
+              title="设置"
+              onClick={() => setSettingsOpen((v) => !v)}
+            >
+              <SettingsIcon />
+              {appUpdate && <span className="hdr-settings-dot" />}
+            </button>
+          )}
         </div>
       </header>
 
-      <div className="spread">
-        <aside className="rail" ref={railRef}>
-          <nav className="rail-nav" aria-label="CLI 工具列表">
-            {order.map((id) => {
-              const r = rows[id];
-              const a = r.local?.version;
-              const b = r.remote?.version;
-              const isHot = available(r) && r.skip !== b;
-              const pal = CELESTIAL_PALETTES[id];
+      <div className={"spread" + (!showRail ? " is-full" : "")}>
+        {showRail && (
+          <aside className="rail" ref={railRef}>
+            <nav className="rail-nav" aria-label="恒星 CLI 工具列表">
+              {onOrbitOrder.map((id) => {
+                const r = rows[id];
+                const a = r.local?.version;
+                const b = r.remote?.version;
+                const isHot = available(r) && r.skip !== b;
+                const pal = CELESTIAL_PALETTES[id];
 
-              let sub: React.ReactNode = "";
-              let muted = false;
-              let geo: React.ReactNode = null;
+                let sub: React.ReactNode = "";
+                let muted = false;
+                let geo: React.ReactNode = null;
 
-              if (r.started) {
-                sub = status(r);
-                geo = <span className="geo dot-accent" />;
-              } else if (r.phase === "queued") {
-                sub = "排队中";
-                muted = true;
-                geo = <span className="geo dot-muted" />;
-              } else if (r.failure) {
-                sub = "更新未完成";
-                geo = <span className="geo sq-err" title="更新未完成" />;
-              } else if (a) {
-                if (r.local?.conflict) {
-                  sub = "v" + a + " · 入口冲突";
-                  geo = (
-                    <span
-                      className="geo sq-warn-hollow"
-                      title="存在入口冲突"
-                    />
-                  );
-                } else if (isHot) {
-                  sub = (
-                    <>
-                      v{a} → <span className="row-ver-new">{b}</span>
-                    </>
-                  );
-                  geo = batchable(r) ? (
-                    <span className="geo dot-ready" title="有可用更新" />
-                  ) : (
-                    <span className="geo ring-ready" title="需单独确认" />
-                  );
-                } else if (r.network) {
-                  sub = "v" + a + " · 检查失败";
-                  geo = (
-                    <span className="geo sq-muted-hollow" title="检查失败" />
-                  );
-                } else if (available(r) && r.skip === b) {
-                  sub = "已跳过 " + b;
+                if (r.started) {
+                  sub = status(r);
+                  geo = <span className="geo dot-accent" />;
+                } else if (r.phase === "queued") {
+                  sub = "排队中";
                   muted = true;
+                  geo = <span className="geo dot-muted" />;
+                } else if (r.failure) {
+                  sub = "未完成";
+                  geo = <span className="geo sq-err" title="未完成" />;
+                } else if (a) {
+                  if (r.local?.conflict) {
+                    sub = "v" + a + " · 入口冲突";
+                    geo = (
+                      <span
+                        className="geo sq-warn-hollow"
+                        title="存在入口冲突"
+                      />
+                    );
+                  } else if (isHot) {
+                    sub = (
+                      <>
+                        v{a} → <span className="row-ver-new">{b}</span>
+                      </>
+                    );
+                    geo = batchable(r) ? (
+                      <span className="geo dot-ready" title="有可用更新" />
+                    ) : (
+                      <span className="geo ring-ready" title="需单独确认" />
+                    );
+                  } else if (r.network) {
+                    sub = "v" + a + " · 检查失败";
+                    geo = (
+                      <span className="geo sq-muted-hollow" title="检查失败" />
+                    );
+                  } else if (available(r) && r.skip === b) {
+                    sub = "已跳过 " + b;
+                    muted = true;
+                  } else {
+                    sub = "v" + a;
+                    muted = true;
+                  }
+                } else if (r.phase) {
+                  sub = "检查中";
+                  muted = true;
+                  geo = <span className="geo dot-pulse" />;
+                } else if (
+                  r.issue?.startsWith("发现") ||
+                  r.issue?.includes("其他入口")
+                ) {
+                  sub = "入口冲突";
+                  geo = (
+                    <span className="geo sq-warn-hollow" title="存在入口冲突" />
+                  );
                 } else {
-                  sub = "v" + a;
+                  sub = "待核对";
                   muted = true;
                 }
-              } else if (r.phase) {
-                sub = "检查中";
-                muted = true;
-                geo = <span className="geo dot-pulse" />;
-              } else if (r.issue?.startsWith("发现")) {
-                sub = "入口冲突";
-                geo = (
-                  <span className="geo sq-warn-hollow" title="存在入口冲突" />
-                );
-              } else {
-                sub = "未识别";
-                muted = true;
-              }
 
-              return (
-                <div
-                  className="row-wrap"
-                  key={id}
-                  draggable
-                  onDragStart={(e) => e.dataTransfer.setData("text/plain", id)}
-                  onDragOver={(e) => e.preventDefault()}
-                  onDrop={(e) => {
-                    e.preventDefault();
-                    const from = e.dataTransfer.getData("text/plain") as Id;
-                    if (!ids.includes(from) || from === id) return;
-                    const next = order.filter((k) => k !== from);
-                    next.splice(order.indexOf(id), 0, from);
-                    reorder(next);
-                    storageSet("order", next.join(","));
-                  }}
-                >
-                  <button
-                    aria-pressed={!settingsOpen && id === active}
-                    className={
-                      "row-btn" +
-                      (!settingsOpen && id === active ? " selected" : "")
-                    }
-                    style={{ "--row-col": pal.hex } as React.CSSProperties}
-                    onClick={() => select(id)}
+                return (
+                  <div
+                    className="row-wrap"
+                    key={id}
+                    draggable
+                    onDragStart={(e) => e.dataTransfer.setData("text/plain", id)}
+                    onDragOver={(e) => e.preventDefault()}
+                    onDrop={(e) => {
+                      e.preventDefault();
+                      const from = e.dataTransfer.getData("text/plain") as Id;
+                      if (!ids.includes(from) || from === id) return;
+                      const next = order.filter((k) => k !== from);
+                      next.splice(order.indexOf(id), 0, from);
+                      reorder(next);
+                      storageSet("order", next.join(","));
+                    }}
                   >
-                    <span className="row-needle" />
-                    <span
-                      className={"row-logo" + (!a && !r.phase ? " dim" : "")}
-                    >
-                      <Logo id={id} />
-                    </span>
-                    <span className="row-text">
-                      <span className="row-name">{catalog[id][0]}</span>
-                      <span className={"row-sub" + (muted ? " muted" : "")}>
-                        {sub}
-                      </span>
-                    </span>
-                    <span className="geo-slot">{geo}</span>
-                  </button>
-                  {isHot && batchable(r) && (
                     <button
-                      disabled={!!paused.length}
-                      className="quick-up"
-                      aria-label={"快速更新 " + catalog[id][0]}
-                      title="更新"
-                      onClick={() => {
-                        select(id);
-                        void library.enqueue([id]);
-                      }}
+                      aria-pressed={!settingsOpen && id === detailId}
+                      className={
+                        "row-btn" +
+                        (!settingsOpen && id === detailId ? " selected" : "")
+                      }
+                      style={{ "--row-col": pal.hex } as React.CSSProperties}
+                      onClick={() => select(id)}
                     >
-                      <UpArrowIcon />
+                      <span className="row-needle" />
+                      <span
+                        className={"row-logo" + (!a && !r.phase ? " dim" : "")}
+                      >
+                        <Logo id={id} />
+                      </span>
+                      <span className="row-text">
+                        <span className="row-name">{catalog[id][0]}</span>
+                        <span className={"row-sub" + (muted ? " muted" : "")}>
+                          {sub}
+                        </span>
+                      </span>
+                      <span className="geo-slot">{geo}</span>
                     </button>
-                  )}
-                </div>
-              );
-            })}
-          </nav>
-          <footer className="rail-foot">
-            <button
-              type="button"
-              aria-pressed={settingsOpen}
-              className={"foot-settings" + (settingsOpen ? " selected" : "")}
-              onClick={() => setSettingsOpen((v) => !v)}
-            >
-              <span className="row-needle" />
-              <SettingsIcon />
-              <span>设置</span>
-              {appUpdate && (
-                <span
-                  className="foot-update-dot"
-                  title={`Orbit 发现新版本 v${appUpdate.latest}`}
-                />
-              )}
-            </button>
-          </footer>
-        </aside>
+                    {isHot && batchable(r) && (
+                      <button
+                        disabled={!!paused.length}
+                        className="quick-up"
+                        aria-label={"快速更新 " + catalog[id][0]}
+                        title="更新"
+                        onClick={() => {
+                          select(id);
+                          void library.enqueue([id]);
+                        }}
+                      >
+                        <UpArrowIcon />
+                      </button>
+                    )}
+                  </div>
+                );
+              })}
+            </nav>
+            <footer className="rail-foot">
+              <button
+                type="button"
+                aria-pressed={settingsOpen}
+                className={"foot-settings" + (settingsOpen ? " selected" : "")}
+                onClick={() => setSettingsOpen((v) => !v)}
+              >
+                <span className="row-needle" />
+                <SettingsIcon />
+                <span>设置</span>
+                {appUpdate && (
+                  <span
+                    className="foot-update-dot"
+                    title={`Orbit 发现新版本 v${appUpdate.latest}`}
+                  />
+                )}
+              </button>
+            </footer>
+          </aside>
+        )}
 
         <div className="sheets-host" ref={sheetsHostRef}>
-          {!settingsOpen && (
+          {showDetailPage && (
             <Horizon
-              active={active}
+              active={detailId}
               still={still}
               paused={spacePaused}
               docHidden={docHidden}
             />
           )}
           <BlackHole
-            active={active}
+            active={detailId}
             scene={updateScene(activeRow)}
             conflict={Boolean(activeRow.local?.conflict)}
             scan={scan}
-            hidden={settingsOpen}
+            hidden={!showDetailPage}
             docHidden={docHidden}
             still={still}
-            paused={spacePaused || settingsOpen}
+            paused={spacePaused || !showDetailPage}
           />
           <div className="ambient-spill" aria-hidden="true" />
-          {!settingsOpen && (
+          {showDetailPage && (
             <Page
-              key={active}
+              key={detailId}
               row={activeRow}
               network={openNetwork}
               openInfo={openInfoActive}
               paused={!!paused.length}
               busy={busy}
               cacheGen={cacheGen}
-              initialScrollTop={scrollPosRef.current[active] || 0}
+              initialScrollTop={scrollPosRef.current[detailId] || 0}
               onScrollState={handleScrollState}
               initialNotesOpen={
-                notesOpenRef.current[active] ??
-                (available(activeRow) && activeRow.skip !== activeRow.remote?.version)
+                notesOpenRef.current[detailId] ??
+                (available(activeRow) &&
+                  activeRow.skip !== activeRow.remote?.version)
               }
               onNotesToggle={handleNotesToggle}
+              backToChart={
+                view === "chart" && previewTool
+                  ? () => setPreviewTool(null)
+                  : undefined
+              }
+              onGoOrbit={
+                view === "chart" && previewTool
+                  ? () => select(previewTool)
+                  : undefined
+              }
+            />
+          )}
+          {!settingsOpen && view === "orbit" && onOrbitOrder.length === 0 && (
+            <section className="orbit-empty" aria-label="暂无恒星工具">
+              <div className="orbit-empty-inner">
+                <span className="orbit-empty-mark">
+                  <OrbitMark />
+                </span>
+                <h2>
+                  {pending.length > 0
+                    ? "正在扫描本机已安装的 CLI…"
+                    : "当前轨道尚无已识别的 AI CLI"}
+                </h2>
+                <p>
+                  {pending.length > 0
+                    ? "识别到本机工具后会自动落入左侧轨道，也可先去星座探索全部收录。"
+                    : `星座已收录 ${ids.length} 款海内外主流 AI CLI，支持一键安装、版本对比与中文更新摘要。`}
+                </p>
+                <button
+                  type="button"
+                  className="btn-primary hero"
+                  onClick={openChart}
+                >
+                  打开星座探索 →
+                </button>
+              </div>
+            </section>
+          )}
+          {showingChartList && (
+            <StarChart
+              rows={rows}
+              proxy={library.proxy()}
+              busy={busy}
+              paused={!!paused.length}
+              onOpenOrbit={select}
+              onPreview={openPreview}
+              onInstall={(id) => {
+                // Directly open detail preview without invoking ensureRemote first,
+                // so library.install(id) isn't silently rejected by phase==="checking".
+                manual.current = true;
+                userSwitchedView.current = true;
+                setSettingsOpen(false);
+                setView("chart");
+                setPreviewTool(id);
+                applyScrollFade(0);
+                void library.install(id);
+              }}
+              onUpdate={(id) => {
+                select(id);
+                void library.enqueue([id]);
+              }}
+              onOfficial={(id) => {
+                invoke("official_page", { tool: id }).catch((e) =>
+                  notify(String(e)),
+                );
+              }}
+            />
+          )}
+          {!settingsOpen && view === "trails" && (
+            <StarTrails
+              report={trailsReport}
+              loading={trailsLoading}
+              error={trailsError}
+              onRefresh={loadTrails}
+              onOpenChart={openChart}
             />
           )}
           {settingsOpen && (
@@ -1000,6 +1326,9 @@ function App() {
               onApplyProxy={(val) => {
                 setCacheGen(0);
                 library.setProxy(val);
+                if (view === "chart") {
+                  library.ensureRemote(ids);
+                }
               }}
               onClose={() => setSettingsOpen(false)}
             />
@@ -1012,6 +1341,7 @@ function App() {
           item={rows[infoTool]}
           busy={busy}
           onUninstall={() => void library.uninstall(infoTool)}
+          onRecheck={() => library.check([infoTool])}
           close={() => setInfoTool(null)}
         />
       )}

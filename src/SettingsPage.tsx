@@ -3,11 +3,11 @@ import { invoke } from "@tauri-apps/api/core";
 import { OrbitMark } from "./Icons";
 import { OrbitalTrack } from "./Notes";
 import { ORBIT_CHANGELOG } from "./changelog";
-import { type AppUpdate } from "./library";
+import { type AppUpdate, type NetworkDiagnose } from "./library";
 
-const APP_VERSION = "0.3.2";
+const APP_VERSION = "0.4.0";
 
-function openProjectLink(kind: "repo" | "releases" | "issues") {
+function openProjectLink(kind: "repo" | "releases" | "issues" | "website") {
   invoke("project_link", { kind }).catch((e) => {
     console.error("打开项目链接失败", e);
   });
@@ -46,7 +46,7 @@ function ClockIcon() {
 }
 
 type SatelliteSpec = {
-  id: "network" | "repo" | "log";
+  id: "network" | "repo" | "log" | "website";
   label: string;
   tint: string;
   rxRatio: number;
@@ -61,31 +61,41 @@ const satellites: readonly SatelliteSpec[] = [
     id: "network",
     label: "网络连接",
     tint: "#78dcff",
-    rxRatio: 0.40,
-    ryRatio: 0.30,
+    rxRatio: 0.36,
+    ryRatio: 0.27,
     tilt: -0.21,
-    period: 48000,
+    period: 56000,
     startAngle: -2.42,
+  },
+  {
+    id: "website",
+    label: "官方网站",
+    tint: "#6ee7c8",
+    rxRatio: 0.42,
+    ryRatio: 0.32,
+    tilt: 0.18,
+    period: 56000,
+    startAngle: -0.82,
   },
   {
     id: "repo",
     label: "开源仓库",
     tint: "#c4a8ff",
-    rxRatio: 0.47,
-    ryRatio: 0.36,
-    tilt: 0.14,
-    period: 64000,
-    startAngle: -0.44,
+    rxRatio: 0.475,
+    ryRatio: 0.365,
+    tilt: 0.1,
+    period: 56000,
+    startAngle: 0.72,
   },
   {
     id: "log",
     label: "更新日志",
     tint: "#ffd08c",
-    rxRatio: 0.435,
-    ryRatio: 0.33,
-    tilt: -0.07,
+    rxRatio: 0.39,
+    ryRatio: 0.295,
+    tilt: -0.1,
     period: 56000,
-    startAngle: 1.56,
+    startAngle: 2.34,
   },
 ];
 type Satellite = SatelliteSpec["id"];
@@ -94,8 +104,6 @@ type Point = { x: number; y: number };
 type PopoverPos = {
   left: number;
   top: number;
-  lineFrom: Point;
-  lineTo: Point;
 };
 
 function orbitPoint(
@@ -168,12 +176,17 @@ function computePopoverPosition(
     { x: sx < cx ? pad : W - pw - pad, y: sy < cy ? pad : H - ph - pad },
   ];
 
-  let best = { x: clampX(sx + gap), y: clampY(sy - ph / 2), score: Infinity };
+  let best = { x: pad, y: pad, score: Infinity };
   for (const cand of rawCandidates) {
     const x = clampX(cand.x);
     const y = clampY(cand.y);
-    if (circleRectOverlap(cx, cy, coreR, x, y, pw, ph)) continue;
-    let score = 0;
+    // Compute penetration into the central Orbit logo zone: zero-overlap positions always win;
+    // on very tight viewports fall back to the corner with minimal overlap rather than covering center.
+    const nearestX = Math.max(x, Math.min(cx, x + pw));
+    const nearestY = Math.max(y, Math.min(cy, y + ph));
+    const coreDist = Math.hypot(cx - nearestX, cy - nearestY);
+    const corePen = Math.max(0, coreR - coreDist);
+    let score = corePen > 0 ? 50000 + corePen * 400 : 0;
     if (circleRectOverlap(sx, sy, satR, x, y, pw, ph)) score += 2400;
     const pcx = x + pw / 2;
     const pcy = y + ph / 2;
@@ -183,21 +196,9 @@ function computePopoverPosition(
     if (score < best.score) best = { x, y, score };
   }
 
-  const anchorX = Math.max(best.x + 14, Math.min(best.x + pw - 14, sx));
-  const anchorY = Math.max(best.y + 14, Math.min(best.y + ph - 14, sy));
-  const dx = anchorX - sx;
-  const dy = anchorY - sy;
-  const dist = Math.hypot(dx, dy) || 1;
-  const startOffset = Math.min(22, dist * 0.35);
-
   return {
     left: best.x,
     top: best.y,
-    lineFrom: {
-      x: sx + (dx / dist) * startOffset,
-      y: sy + (dy / dist) * startOffset,
-    },
-    lineTo: { x: anchorX, y: anchorY },
   };
 }
 
@@ -230,11 +231,11 @@ function useSolarSystem(
 
     const radii = (s: SatelliteSpec) => {
       const rx = Math.min(W * s.rxRatio, W / 2 - 50, H * .88);
-      // The tilted ellipse also projects part of its long axis vertically.
+      // The tilted ellipse also projects part of its long axis vertically; reserve 72px for sat-sub.
       const verticalLimit = Math.sqrt(Math.max(0,
-        (H / 2 - 56) ** 2 - (rx * Math.sin(s.tilt)) ** 2,
+        (H / 2 - 72) ** 2 - (rx * Math.sin(s.tilt)) ** 2,
       )) / Math.cos(s.tilt);
-      const ry = Math.min(Math.max(108, H * s.ryRatio), verticalLimit);
+      const ry = Math.min(Math.max(96, H * s.ryRatio), verticalLimit);
       return { rx, ry };
     };
 
@@ -343,8 +344,8 @@ export function SettingsPage({
       ? currentProxy.split(":")[2]
       : "",
   );
-  const [result, setResult] = useState("");
-  const [ok, setOk] = useState(true);
+  const [diag, setDiag] = useState<NetworkDiagnose | null>(null);
+  const [diagErr, setDiagErr] = useState("");
   const [testing, setTesting] = useState(false);
 
   useEffect(() => {
@@ -425,7 +426,7 @@ export function SettingsPage({
         ph,
       ),
     );
-  }, [selected, anchor, mode, dirty, result, testing]);
+  }, [selected, anchor, mode, dirty, diag, diagErr, testing]);
 
   function dismiss() {
     clearLeaveTimer();
@@ -437,26 +438,31 @@ export function SettingsPage({
           ? currentProxy.split(":")[2]
           : "",
       );
-      setResult("");
+      setDiag(null);
+      setDiagErr("");
     }
     select(null);
     pin(false);
     trigger.current?.focus({ preventScroll: true });
   }
 
+  const escStateRef = useRef({ testing, view, logOrigin, selected, dismiss, onClose });
+  escStateRef.current = { testing, view, logOrigin, selected, dismiss, onClose };
+
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") {
-        if (testing) return;
-        if (view === "changelog") setView(logOrigin);
-        else if (view === "about") setView("main");
-        else if (selected) dismiss();
-        else onClose();
-      }
+      if (e.key !== "Escape") return;
+      if (document.querySelector('[aria-modal="true"]')) return;
+      const st = escStateRef.current;
+      if (st.testing) return;
+      if (st.view === "changelog") setView(st.logOrigin);
+      else if (st.view === "about") setView("main");
+      else if (st.selected) st.dismiss();
+      else st.onClose();
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  });
+  }, []);
 
   const invalid =
     mode === "manual" &&
@@ -464,17 +470,16 @@ export function SettingsPage({
 
   async function runDiagnose() {
     if (invalid || testing) return;
-    setResult("");
+    setDiag(null);
+    setDiagErr("");
     setTesting(true);
     try {
-      const res = await invoke<string>("diagnose", {
+      const res = await invoke<NetworkDiagnose>("diagnose", {
         proxy: value,
       });
-      setOk(true);
-      setResult(res);
+      setDiag(res);
     } catch (e) {
-      setOk(false);
-      setResult(String(e));
+      setDiagErr(String(e));
     } finally {
       setTesting(false);
     }
@@ -559,49 +564,33 @@ export function SettingsPage({
                     key={id}
                     className={"orbit-layer" + (dimmed ? " is-dim" : "")}
                   >
-                    <linearGradient id={`wake-${id}`} gradientUnits="userSpaceOnUse"
-                      x1="0" y1="-86.603" x2="0" y2="0">
-                      <stop stopColor={tint} stopOpacity="0" />
-                      <stop offset=".65" stopColor={tint} stopOpacity=".24" />
-                      <stop offset="1" stopColor={tint} stopOpacity=".85" />
-                    </linearGradient>
                     <g className="orbit-plane" fill="none">
-                      <circle r="100" stroke={tint} strokeOpacity=".06" vectorEffect="non-scaling-stroke" />
+                      {/* 无轨引力星盘：零椭圆轨道线、零实线弧尾，仅保留渐隐星尘微粒 */}
                       <g className="orbit-wake">
-                        <path d="M50 -86.60254 A100 100 0 0 1 100 0"
-                          stroke={`url(#wake-${id})`} strokeWidth="1.35" vectorEffect="non-scaling-stroke" />
-                        {[.2, .39, .62, .88].map((a, i) => (
-                          <circle key={a} cx={100 * Math.cos(a)} cy={-100 * Math.sin(a)}
-                            r=".01" stroke={tint} strokeWidth={3 - i * .62}
-                            opacity={.76 - i * .18} vectorEffect="non-scaling-stroke" />
+                        {[
+                          { a: 0.14, w: 3.1, o: 0.72 },
+                          { a: 0.27, w: 2.5, o: 0.54 },
+                          { a: 0.43, w: 2.0, o: 0.36 },
+                          { a: 0.62, w: 1.5, o: 0.21 },
+                          { a: 0.84, w: 1.1, o: 0.11 },
+                        ].map((d) => (
+                          <circle
+                            key={d.a}
+                            cx={100 * Math.cos(d.a)}
+                            cy={-100 * Math.sin(d.a)}
+                            r=".01"
+                            stroke={tint}
+                            strokeWidth={d.w}
+                            strokeLinecap="round"
+                            opacity={d.o}
+                            vectorEffect="non-scaling-stroke"
+                          />
                         ))}
                       </g>
                     </g>
                   </g>
                 );
               })}
-
-              {selected && popPos && activeSpec && (
-                <g className="tether-line">
-                  <line
-                    x1={popPos.lineFrom.x}
-                    y1={popPos.lineFrom.y}
-                    x2={popPos.lineTo.x}
-                    y2={popPos.lineTo.y}
-                    stroke={activeSpec.tint}
-                    strokeOpacity="0.52"
-                    strokeWidth="1"
-                    strokeDasharray="2 3"
-                  />
-                  <circle
-                    cx={popPos.lineTo.x}
-                    cy={popPos.lineTo.y}
-                    r="2.6"
-                    fill={activeSpec.tint}
-                    opacity="0.9"
-                  />
-                </g>
-              )}
             </svg>
 
             <button
@@ -620,47 +609,69 @@ export function SettingsPage({
               <span className="core-cue">{appUpdate ? "立即更新 ›" : "关于 Orbit ›"}</span>
             </button>
 
-            {/* 独立多轨环绕卫星 */}
-            {satellites.map(({ id, label, tint }) => (
-              <button
-                key={id}
-                type="button"
-                className="satellite"
-                aria-label={label}
-                data-body={id}
-                style={{ "--tint": tint } as React.CSSProperties}
-                aria-expanded={selected === id}
-                disabled={(dirty || testing) && selected !== id}
-                onPointerEnter={(e) => {
-                  clearLeaveTimer();
-                  if (!locked && e.pointerType === "mouse") {
+            {/* 无轨多倾角公转微行星（名称下附当前现状摘要） */}
+            {satellites.map(({ id, label, tint }) => {
+              const satSub =
+                id === "network"
+                  ? currentProxy === "direct"
+                    ? "直连"
+                    : currentProxy.startsWith("http://127.0.0.1:")
+                      ? `代理 :${currentProxy.split(":")[2]}`
+                      : "自动代理"
+                  : id === "website"
+                    ? "orbit.captainxq.me"
+                    : id === "log"
+                      ? appUpdate
+                        ? `v${appUpdate.latest} 可用`
+                        : `v${APP_VERSION}`
+                      : "GitHub";
+              return (
+                <button
+                  key={id}
+                  type="button"
+                  className="satellite"
+                  aria-label={label}
+                  data-body={id}
+                  style={{ "--tint": tint } as React.CSSProperties}
+                  aria-expanded={selected === id}
+                  disabled={(dirty || testing) && selected !== id}
+                  onPointerEnter={(e) => {
+                    clearLeaveTimer();
+                    if (!locked && e.pointerType === "mouse") {
+                      trigger.current = e.currentTarget;
+                      select(id);
+                    }
+                  }}
+                  onPointerLeave={(e) => {
+                    if (e.pointerType === "mouse") scheduleSoftClose();
+                  }}
+                  onClick={(e) => {
+                    clearLeaveTimer();
+                    if (id === "log" && pinned && selected === "log") {
+                      return navigate("changelog");
+                    }
+                    if (id === "repo" && pinned && selected === "repo") {
+                      return openProjectLink("repo");
+                    }
+                    if (id === "website" && pinned && selected === "website") {
+                      return openProjectLink("website");
+                    }
                     trigger.current = e.currentTarget;
                     select(id);
-                  }
-                }}
-                onPointerLeave={(e) => {
-                  if (e.pointerType === "mouse") scheduleSoftClose();
-                }}
-                onClick={(e) => {
-                  clearLeaveTimer();
-                  if (id === "log" && pinned && selected === "log") {
-                    return navigate("changelog");
-                  }
-                  if (id === "repo" && pinned && selected === "repo") {
-                    return openProjectLink("repo");
-                  }
-                  trigger.current = e.currentTarget;
-                  select(id);
-                  pin(true);
-                  if (e.detail === 0) {
-                    requestAnimationFrame(() => panelRef.current?.focus());
-                  }
-                }}
-              >
-                <i aria-hidden="true" />
-                <span className="sat-name">{label}</span>
-              </button>
-            ))}
+                    pin(true);
+                    if (e.detail === 0) {
+                      requestAnimationFrame(() => panelRef.current?.focus());
+                    }
+                  }}
+                >
+                  <i aria-hidden="true" />
+                  <span className="sat-cap">
+                    <span className="sat-name">{label}</span>
+                    <span className="sat-sub">{satSub}</span>
+                  </span>
+                </button>
+              );
+            })}
 
             {/* 原处展开的精雕星图注记浮层（绝不遮盖中心 Logo） */}
             {selected && activeSpec && (
@@ -668,7 +679,10 @@ export function SettingsPage({
                 key={selected}
                 ref={panelRef}
                 tabIndex={-1}
-                className="orbit-panel"
+                className={
+                  "orbit-panel" +
+                  (selected === "network" && diag ? " has-diag" : "")
+                }
                 aria-label={activeSpec.label}
                 style={
                   {
@@ -690,9 +704,7 @@ export function SettingsPage({
                     <i
                       className={
                         "op-dot" +
-                        (selected === "network" && result && ok
-                          ? " is-ok"
-                          : "")
+                        (selected === "network" && diag?.ok ? " is-ok" : "")
                       }
                       aria-hidden="true"
                     />
@@ -732,7 +744,8 @@ export function SettingsPage({
                           disabled={testing}
                           onClick={() => {
                             setMode(val);
-                            setResult("");
+                            setDiag(null);
+                            setDiagErr("");
                           }}
                         >
                           {text}
@@ -756,7 +769,8 @@ export function SettingsPage({
                           placeholder="端口"
                           onChange={(e) => {
                             setPort(e.target.value);
-                            setResult("");
+                            setDiag(null);
+                            setDiagErr("");
                           }}
                         />
                         {port && invalid && (
@@ -790,16 +804,82 @@ export function SettingsPage({
                       )}
                     </div>
 
-                    {result && (
-                      <div
-                        title={result}
-                        role="status"
-                        className={"op-diag " + (ok ? "ok" : "err")}
-                      >
-                        {ok ? "✓ " : "✕ "}
-                        {result}
+                    {diag && (
+                      <div className="op-diag-box" role="status">
+                        <div className={"op-diag-head " + (diag.ok ? "ok" : "err")}>
+                          <span
+                            className="op-diag-route"
+                            title={diag.routeEndpoint || diag.route}
+                          >
+                            {diag.ok ? "✓ " : "✕ "}
+                            {diag.route}
+                            {diag.routeEndpoint && (
+                              <span className="op-diag-ep">
+                                {diag.routeEndpoint.replace(/^http:\/\//, "")}
+                              </span>
+                            )}
+                          </span>
+                          <span className="op-diag-ms">{diag.totalMs} ms</span>
+                        </div>
+                        <div className="op-probe-grid">
+                          {diag.probes.map((p) => (
+                            <div
+                              key={p.id}
+                              className={"op-probe-row " + (p.ok ? "ok" : "err")}
+                            >
+                              <span className="op-probe-name">
+                                <i className="op-probe-dot" aria-hidden="true" />
+                                {p.label}
+                              </span>
+                              <span className="op-probe-val">
+                                {p.ok
+                                  ? p.ms !== undefined
+                                    ? `${p.ms} ms`
+                                    : "可达"
+                                  : p.detail || "失败"}
+                              </span>
+                            </div>
+                          ))}
+                        </div>
+                        {diag.envProxy &&
+                          diag.systemProxy &&
+                          diag.envProxy !== diag.systemProxy && (
+                            <p className="op-diag-env">
+                              进程 {diag.envProxy.replace(/^http:\/\//, "")} ≠ 系统{" "}
+                              {diag.systemProxy.replace(/^http:\/\//, "")}
+                            </p>
+                          )}
+                        {diag.hint && <p className="op-diag-hint">{diag.hint}</p>}
                       </div>
                     )}
+                    {diagErr && (
+                      <div
+                        title={diagErr}
+                        role="status"
+                        className="op-diag err"
+                      >
+                        ✕ {diagErr}
+                      </div>
+                    )}
+                  </div>
+                ) : selected === "website" ? (
+                  <div className="op-body">
+                    <div className="op-repo-meta">
+                      <code>orbit.captainxq.me</code>
+                      <span>官网</span>
+                    </div>
+                    <p className="op-log-lead">
+                      提供 Windows 与 macOS 双端安装包、SHA-256 校验指引与在线交互演示。
+                    </p>
+                    <div className="op-actions">
+                      <button
+                        type="button"
+                        className="op-primary"
+                        onClick={() => openProjectLink("website")}
+                      >
+                        访问官方网站 ↗
+                      </button>
+                    </div>
                   </div>
                 ) : selected === "repo" ? (
                   <div className="op-body">
@@ -894,6 +974,7 @@ export function SettingsPage({
             </div>
             <p>让你的 AI CLI，始终在轨。</p>
             <nav aria-label="Orbit 项目">
+              <button type="button" onClick={() => openProjectLink("website")}>官方网站 ↗</button>
               <button type="button" onClick={() => navigate("changelog")}>更新日志</button>
               <button type="button" onClick={() => openProjectLink("repo")}>开源仓库 ↗</button>
               <button type="button" onClick={() => openProjectLink("releases")}>版本发布 ↗</button>

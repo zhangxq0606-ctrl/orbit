@@ -67,6 +67,13 @@ test("runCheck skips dispatch when all summaries exist and dispatches once when 
         "anthropics/claude-code": "v2.1.357",
         "anomalyco/opencode": "v2.6.7",
         "google-antigravity/antigravity-cli": "1.6.3",
+        "earendil-works/pi": "v1.11.0",
+        "github/copilot-cli": "v1.0.129",
+        "google-gemini/gemini-cli": "v0.74.1",
+        "MiniMax-AI/minimax-code": "v0.8.5",
+        "QoderAI/changelog-CLI": "1.2.5",
+        "openclaw/openclaw": "v2026.12.20",
+        "NousResearch/hermes-agent": "v1.1.1",
       };
       for (const [repo, tag] of Object.entries(map)) {
         if (s.includes(repo)) {
@@ -77,6 +84,12 @@ test("runCheck skips dispatch when all summaries exist and dispatches once when 
     if (s.includes("MoonshotAI/kimi-code/releases.atom")) {
       return new Response(
         '<link rel="alternate" href="https://github.com/MoonshotAI/kimi-code/releases/tag/@moonshot-ai/kimi-code@2.11.0"/>',
+        { status: 200 },
+      );
+    }
+    if (s.includes("QwenLM/qwen-code/releases.atom")) {
+      return new Response(
+        '<link rel="alternate" href="https://github.com/QwenLM/qwen-code/releases/tag/sdk-typescript-v0.1.61"/><link rel="alternate" href="https://github.com/QwenLM/qwen-code/releases/tag/v0.31.1"/>',
         { status: 200 },
       );
     }

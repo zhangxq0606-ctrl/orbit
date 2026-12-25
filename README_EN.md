@@ -1,7 +1,7 @@
 <div align="center">
   <img src="src-tauri/icons/128x128@2x.png" alt="Orbit" width="72" height="72" />
   <h1>Orbit</h1>
-  <p>A lightweight desktop manager for AI CLIs — check versions, install and update safely, read concise release summaries, and tune context settings in place.</p>
+  <p>A lightweight desktop observatory for AI CLIs — manage installed tools in Stars, discover 13 mainstream CLIs in Constellation, and inspect local cross-CLI token usage in Star Trails.</p>
   <p>
     <a href="README.md">简体中文</a> · English ·
     <a href="https://orbit.captainxq.me">Website</a> ·
@@ -18,7 +18,7 @@
 - **Download**: Grab the installer from [GitHub Releases](https://github.com/zhangxq0606-ctrl/orbit/releases):
   - **Windows x64**: `Orbit_*_x64-setup.exe` (per-user install, no admin UAC prompt, embeds Microsoft WebView2 bootstrapper).
   - **macOS (Apple Silicon)**: `Orbit_*_aarch64.dmg` — drag `Orbit.app` into Applications.
-- **First Launch**: Orbit scans installed CLIs (Codex CLI, Claude Code, Antigravity CLI, OpenCode, Kimi Code CLI) and checks official channels. Configure proxy mode (system / direct / local HTTP port) under Settings.
+- **First Launch**: Orbit detects installed CLIs for your Stars view and checks their channels automatically. Switch to Constellation to explore and install across 13 supported CLIs (Codex, Claude Code, Antigravity, OpenCode, Kimi Code, Pi Coding Agent, GitHub Copilot, Gemini CLI, Qwen Code, MiniMax Code, Qoder CLI, OpenClaw, Hermes Agent), or open Star Trails for read-only local token and circadian rhythm tracking. Configure proxy mode under Settings.
 
 <details>
 <summary>Unsigned beta first-run notes & SHA-256 verification</summary>
@@ -40,11 +40,11 @@
 
 ## Highlights
 
-- **Official channels & real verification**: Checks, installs, updates, and cleanly uninstalls CLIs via their official channels (supports standard & custom/nvm-windows/fnm npm prefixes on Windows, global npm for Claude Code, and Homebrew/nvm/native scripts on macOS), blocks conflicting entrypoints or active processes, and re-verifies the installed version afterward.
+- **Three focused views (Stars · Constellation · Star Trails)**: Keep installed CLIs clutter-free in Stars, explore and install 13 mainstream CLIs on a 3D deep-space Constellation sky map with a frameless horizon dock, pre-install Node checks, and release highlights, and view read-only local ledgers across all 13 CLIs (including Antigravity) in Star Trails.
+- **Official channels & real verification**: Checks, installs, updates, and cleanly uninstalls CLIs via their official channels (standard/custom/nvm-windows/fnm npm prefixes and WinGet on Windows; Homebrew/nvm/native scripts on macOS), blocks conflicting entrypoints or active processes, and re-verifies the installed version afterward.
 - **Observable updates & in-app self-update**: Local loopback metering shows real transfer speed and bytes downloaded without decrypting TLS; Orbit itself surfaces a zero-layer header update pill and downloads SHA-256 verified installers in app with cancel and cache reuse.
-- **Unified Chinese release summaries**: Syncs pre-cleaned official release notes and static summaries from `orbit-data.captainxq.me` every 30 minutes across all five CLIs, with automatic formatted fallback and offline caching.
-- **Lossless in-place context tuning**: Auto-syncs Codex's standalone model catalog without touching `config.toml`, preserves comments in OpenCode's JSONC, and preserves hooks in Kimi Code's TOML — with one-click reset to default and instant undo.
-- **Local-first by design**: No login, no telemetry, and no key uploads. Uninstalling a CLI or Orbit never touches your personal CLI config directories or API keys.
+- **Unified release summaries for all 13 CLIs**: Syncs pre-cleaned official release notes and static Chinese summaries from `orbit-data.captainxq.me`, with automatic formatted fallback and offline caching.
+- **In-place context tuning & local-first privacy**: Losslessly tunes Codex, OpenCode, and Kimi Code context parameters with one-click reset and instant undo; no login, no telemetry, no prompt reading, and no key uploads.
 
 > Latest release: `v0.3.2`. Both Windows x64 and macOS Apple Silicon installers pass automated tests and release builds. Report environment quirks via [Issues](https://github.com/zhangxq0606-ctrl/orbit/issues).
 
