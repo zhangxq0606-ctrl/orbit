@@ -46,6 +46,7 @@ import {
   type Item,
 } from "./library";
 import { Notes } from "./Notes";
+import { ORBIT_CHANGELOG } from "./changelog";
 import { SettingsPage } from "./SettingsPage";
 import { loadOrder, storageGet, storageSet } from "./storage";
 import { CELESTIAL_PALETTES, TOOL_MAP } from "./tools";
@@ -954,10 +955,27 @@ function App() {
             <button
               type="button"
               className="hdr-update-pill"
-              title={`Orbit 发现新版本 v${appUpdate.latest}，点击下载更新`}
+              title={`Orbit 发现新版本 v${appUpdate.latest}，点击升级`}
               onClick={() => setAppUpdateOpen(true)}
             >
-              新版 v{appUpdate.latest} ↑
+              <span className="hdr-update-orb" aria-hidden="true" />
+              <span className="hdr-update-ver">v{appUpdate.latest}</span>
+              <svg
+                className="hdr-update-arr"
+                width="10"
+                height="10"
+                viewBox="0 0 12 12"
+                fill="none"
+                aria-hidden="true"
+              >
+                <path
+                  d="M3.5 8.5L8.5 3.5M8.5 3.5H4.2M8.5 3.5V7.8"
+                  stroke="currentColor"
+                  strokeWidth="1.35"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                />
+              </svg>
             </button>
           )}
         </div>
@@ -1246,15 +1264,17 @@ function App() {
                 className={"foot-settings" + (settingsOpen ? " selected" : "")}
                 onClick={() => setSettingsOpen((v) => !v)}
               >
-                <span className="row-needle" />
                 <SettingsIcon />
                 <span>设置</span>
-                {appUpdate && (
-                  <span
-                    className="foot-update-dot"
-                    title={`Orbit 发现新版本 v${appUpdate.latest}`}
-                  />
-                )}
+                <span className="foot-settings-meta">
+                  {appUpdate && (
+                    <span
+                      className="foot-update-dot"
+                      title={`Orbit 发现新版本 v${appUpdate.latest}`}
+                    />
+                  )}
+                  <span className="foot-ver">{ORBIT_CHANGELOG[0].version}</span>
+                </span>
               </button>
             </footer>
           </aside>

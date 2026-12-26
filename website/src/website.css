@@ -681,6 +681,17 @@ summary:focus-visible {
   width: 15px;
   height: 15px;
 }
+.stage-foot-btn .settings-ico .s-dot-1,
+.stage-foot-btn .settings-ico .s-dot-2,
+.stage-foot-btn .settings-ico .s-dot-3 {
+  transition: transform 300ms cubic-bezier(0.22, 1, 0.36, 1), fill 180ms ease;
+}
+.stage-foot-btn:hover .settings-ico .s-dot-1 { transform: translateX(3.5px); }
+.stage-foot-btn:hover .settings-ico .s-dot-2 { transform: translateX(-4px); }
+.stage-foot-btn:hover .settings-ico .s-dot-3 { transform: translateX(2.5px); }
+.stage-foot-btn.selected .settings-ico .s-dot-1 { transform: translateX(4px); fill: #a9ceff; }
+.stage-foot-btn.selected .settings-ico .s-dot-2 { transform: translateX(-4px); fill: #a9ceff; }
+.stage-foot-btn.selected .settings-ico .s-dot-3 { transform: translateX(3px); fill: #a9ceff; }
 
 .stage-host {
   position: relative;
