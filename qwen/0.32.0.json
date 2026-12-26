@@ -1,0 +1,32 @@
+{
+  "schema": 1,
+  "tool": "qwen",
+  "version": "0.32.0",
+  "sourceUrl": "https://github.com/QwenLM/qwen-code/releases/tag/v0.32.0",
+  "sourcePublishedAt": "2026-12-26T07:10:05Z",
+  "tldr": "qwen 0.32.0 聚焦 serve 与 CLI 集成、一次性运行权限钩子及 MCP 依赖提示",
+  "changes": [
+    {
+      "kind": "breaking",
+      "text": "**Skills 路径** `serve` 不再逐轮复制 Skills，改为从安装路径运行，保留相对导入与常规发现、权限和钩子"
+    },
+    {
+      "kind": "feat",
+      "text": "**serve 子进程** `qwen serve` 可用新 CLI 作为 ACP 子进程运行，新 CLI 支持 `serve`/`daemon` 并拒绝不支持的参数"
+    },
+    {
+      "kind": "feat",
+      "text": "**权限钩子** 一次性运行中需审批的工具调用先交给 PermissionRequest 钩子，可批准、拒绝或保持拒绝"
+    },
+    {
+      "kind": "feat",
+      "text": "**子代理模式** 一次性运行中子代理始终沿用本次运行模式，每次调用按主代理同样校验；交互、ACP 与 stream-JSON 会话不变"
+    },
+    {
+      "kind": "feat",
+      "text": "**MCP 依赖提示** 激活 Skill 时提示未配置的 MCP 依赖；MCP elicitation 为可选开关，默认关闭"
+    }
+  ],
+  "riskNote": "",
+  "generatedAt": "2026-12-26T07:16:12.918Z"
+}
