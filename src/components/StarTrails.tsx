@@ -1,8 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Logo, RefreshIcon } from "../Icons";
+import { Logo } from "../Icons";
 import {
   buildTrailsView,
-  formatRangeDates,
   formatShortDate,
   formatTokens,
   type TrailRange,
@@ -94,6 +93,10 @@ function shortHourBand(startHour: number, endHour: number): string {
   return `${String(startHour).padStart(2, "0")}–${String(endHour).padStart(2, "0")}h`;
 }
 
+function shortPeakPeriod(title: string): string {
+  return title.slice(0, 2);
+}
+
 function isPeakHour(h: number, startHour: number): boolean {
   return (
     h === startHour ||
@@ -106,13 +109,11 @@ export function StarTrails({
   report,
   loading,
   error,
-  onRefresh,
   onOpenChart,
 }: {
   report: TrailsReport | null;
   loading: boolean;
   error: string;
-  onRefresh: (force: boolean) => void;
   onOpenChart: () => void;
 }) {
   const [range, setRange] = useState<TrailRange>("30d");
@@ -131,12 +132,13 @@ export function StarTrails({
     [report, range, focusTool, focusProject],
   );
   // Share poster strictly excludes local workspace project names for zero privacy leakage.
+  // Computed lazily only when the share modal is actually opened.
   const shareView = useMemo(
     () =>
-      focusProject
+      shareOpen && focusProject
         ? buildTrailsView(report, range, focusTool, undefined, null)
         : view,
-    [report, range, focusTool, focusProject, view],
+    [shareOpen, report, range, focusTool, focusProject, view],
   );
 
   const effectiveFocus =
@@ -207,7 +209,27 @@ export function StarTrails({
       return [x, y];
     });
     const crestD = monotonePath(crestPts);
-    return { layers, crestPts, crestD };
+
+    let peakIdx = -1;
+    let peakTotal = 0;
+    for (let i = 0; i < view.days.length; i++) {
+      if (view.days[i].total > peakTotal) {
+        peakTotal = view.days[i].total;
+        peakIdx = i;
+      }
+    }
+    const peakPoint =
+      peakIdx >= 0 && peakTotal > 0 && crestPts[peakIdx]
+        ? {
+            idx: peakIdx,
+            xPct: (crestPts[peakIdx][0] / W) * 100,
+            yPct: (crestPts[peakIdx][1] / H) * 100,
+            total: peakTotal,
+            date: view.days[peakIdx].date,
+          }
+        : null;
+
+    return { layers, crestPts, crestD, peakPoint };
   }, [view.days, view.tracks, effectiveFocus, dayCount, maxDay, plotH]);
 
   const handleCurveMove = useCallback(
@@ -247,14 +269,16 @@ export function StarTrails({
     setHoverDayIdx(null);
   }, []);
 
+  const projectLabel =
+    effectiveProject === "~" ? "主目录 (~)" : effectiveProject;
   const defaultKicker =
-    lockMeta && effectiveProject
-      ? `${lockMeta.name} · ${effectiveProject === "~" ? "主目录 (~)" : effectiveProject}`
-      : effectiveProject
-        ? `项目 · ${effectiveProject === "~" ? "主目录 (~)" : effectiveProject}`
+    lockMeta && projectLabel
+      ? `${lockMeta.name} · ${projectLabel} · 算力吞吐`
+      : projectLabel
+        ? `${projectLabel} · 算力吞吐`
         : lockMeta
-          ? `${lockMeta.name} · 专属轨道`
-          : "全轨道算力吞吐";
+          ? `${lockMeta.name} · 算力吞吐`
+          : "算力吞吐";
 
   const axisIndices = useMemo(() => {
     if (view.dates.length <= 1) return [0];
@@ -274,7 +298,14 @@ export function StarTrails({
       ? TOOL_MAP[hoveredDay.segments[0].tool]
       : null;
 
-  const visibleProjects = view.projects.slice(0, 6);
+  const visibleProjects = useMemo(() => {
+    const top = view.projects.slice(0, 6);
+    if (effectiveProject && !top.some((p) => p.key === effectiveProject)) {
+      const locked = view.projects.find((p) => p.key === effectiveProject);
+      if (locked) return [...top.slice(0, 5), locked];
+    }
+    return top;
+  }, [view.projects, effectiveProject]);
   const maxProjectTotal = visibleProjects[0]?.total || 1;
   const cacheTracks = useMemo(
     () =>
@@ -283,10 +314,6 @@ export function StarTrails({
         .slice(0, 4),
     [view.tracks],
   );
-
-  const refreshTooltip = report
-    ? `重新扫描本地账本（上次本机只读耗时 ${report.scanMs} ms，缓存命中 ${report.cacheHits}）`
-    : "重新扫描本地账本";
 
   return (
     <section
@@ -310,13 +337,13 @@ export function StarTrails({
           <div className="trails-hero-readout" aria-live="polite">
             <div className="trails-kicker-row">
               <span className="trails-kicker">
-                {hoveredDay ? "单日脉冲" : defaultKicker}
+                {hoveredDay ? "单日观测" : defaultKicker}
               </span>
-              <span className="trails-date-span">
-                {hoveredDay
-                  ? hoveredDay.date.replace(/-/g, ".")
-                  : formatRangeDates(view.startDate, view.endDate)}
-              </span>
+              {hoveredDay && (
+                <span className="trails-date-span">
+                  {hoveredDay.date.replace(/-/g, ".")}
+                </span>
+              )}
               {(effectiveFocus || effectiveProject) && (
                 <button
                   type="button"
@@ -350,19 +377,24 @@ export function StarTrails({
                     <span>
                       输入 <b>{formatTokens(hoveredDay.input)}</b>
                     </span>
+                    <span className="trails-sub-dot" aria-hidden="true">·</span>
                     <span>
                       输出 <b>{formatTokens(hoveredDay.output)}</b>
                     </span>
+                    <span className="trails-sub-dot" aria-hidden="true">·</span>
                     <span>
-                      会话 <b>{hoveredDay.sessions} 场</b>
+                      <b>{hoveredDay.sessions}</b> 场
                     </span>
                     {topDayTool && (
-                      <span>
-                        主力{" "}
-                        <b style={{ color: topDayTool.palette.hex }}>
-                          {topDayTool.name}
-                        </b>
-                      </span>
+                      <>
+                        <span className="trails-sub-dot" aria-hidden="true">·</span>
+                        <span>
+                          主力{" "}
+                          <b style={{ color: topDayTool.palette.hex }}>
+                            {topDayTool.name}
+                          </b>
+                        </span>
+                      </>
                     )}
                   </>
                 ) : hoveredDay.sessions > 0 ? (
@@ -375,19 +407,24 @@ export function StarTrails({
                   <span>
                     输入 <b>{formatTokens(view.input)}</b>
                   </span>
+                  <span className="trails-sub-dot" aria-hidden="true">·</span>
                   <span>
                     输出 <b>{formatTokens(view.output)}</b>
                   </span>
                   {view.cacheHitRate !== null && (
-                    <span>
-                      缓存复用{" "}
-                      <b className="is-ok">
-                        {Math.round(view.cacheHitRate * 100)}%
-                      </b>
-                    </span>
+                    <>
+                      <span className="trails-sub-dot" aria-hidden="true">·</span>
+                      <span>
+                        缓存复用{" "}
+                        <b className="is-ok">
+                          {Math.round(view.cacheHitRate * 100)}%
+                        </b>
+                      </span>
+                    </>
                   )}
+                  <span className="trails-sub-dot" aria-hidden="true">·</span>
                   <span>
-                    会话 <b>{view.totalSessions} 场</b>
+                    <b>{view.totalSessions}</b> 场
                   </span>
                 </>
               ) : (
@@ -418,16 +455,6 @@ export function StarTrails({
                 </button>
               ))}
             </div>
-            <button
-              type="button"
-              className="btn-icon-round trails-refresh-btn"
-              disabled={loading}
-              title={refreshTooltip}
-              aria-label="重新扫描本地账本"
-              onClick={() => onRefresh(true)}
-            >
-              <RefreshIcon />
-            </button>
             <button
               type="button"
               className="trails-share-cta"
@@ -465,68 +492,158 @@ export function StarTrails({
           </div>
         ) : (
           <>
-            {/* 全宽深空光变山脊（60fps GPU 游标，零背景坐标网格线） */}
-            <div className="trails-curve-wrap">
-              <svg
-                ref={curveSvgRef}
-                className="trails-curve-svg"
-                viewBox={`0 0 ${W} ${H}`}
-                preserveAspectRatio="none"
-                role="img"
-                aria-label="每日算力吞吐光变曲线"
-                onPointerMove={handleCurveMove}
-                onPointerLeave={handleCurveLeave}
-              >
-                <defs>
-                  {curveData.layers.map((ly) => (
+            {/* 全宽深空光变山脊（双层星晕描边 + 峰顶微十字星芒 + 60fps GPU 游标） */}
+            <div
+              className={
+                "trails-curve-wrap" + (hoverDayIdx !== null ? " is-hovering" : "")
+              }
+            >
+              <div className="trails-curve-canvas">
+                <svg
+                  ref={curveSvgRef}
+                  className="trails-curve-svg"
+                  viewBox={`0 0 ${W} ${H}`}
+                  preserveAspectRatio="none"
+                  role="img"
+                  aria-label="每日算力吞吐光变曲线"
+                  onPointerMove={handleCurveMove}
+                  onPointerLeave={handleCurveLeave}
+                >
+                  <defs>
+                    {curveData.layers.map((ly) => (
+                      <linearGradient
+                        key={ly.id}
+                        id={`trail-g-${ly.id}`}
+                        x1="0"
+                        y1="0"
+                        x2="0"
+                        y2="1"
+                      >
+                        <stop offset="0%" stopColor={ly.hex} stopOpacity="0.42" />
+                        <stop offset="66%" stopColor={ly.hex} stopOpacity="0.14" />
+                        <stop offset="100%" stopColor={ly.hex} stopOpacity="0.01" />
+                      </linearGradient>
+                    ))}
                     <linearGradient
-                      key={ly.id}
-                      id={`trail-g-${ly.id}`}
-                      x1="0"
-                      y1="0"
-                      x2="0"
-                      y2="1"
+                      id="trail-crest-fade"
+                      x1="0%"
+                      y1="0%"
+                      x2="100%"
+                      y2="0%"
                     >
-                      <stop offset="0%" stopColor={ly.hex} stopOpacity="0.46" />
-                      <stop offset="68%" stopColor={ly.hex} stopOpacity="0.18" />
-                      <stop offset="100%" stopColor={ly.hex} stopOpacity="0.03" />
+                      <stop
+                        offset="0%"
+                        stopColor={lockMeta ? lockMeta.palette.hex : "#d8e7ff"}
+                        stopOpacity="0.18"
+                      />
+                      <stop
+                        offset="14%"
+                        stopColor={lockMeta ? lockMeta.palette.hex : "#d8e7ff"}
+                        stopOpacity="0.8"
+                      />
+                      <stop
+                        offset={`${(curveData.peakPoint?.xPct ?? 50).toFixed(1)}%`}
+                        stopColor="#ffffff"
+                        stopOpacity="0.98"
+                      />
+                      <stop
+                        offset="90%"
+                        stopColor={lockMeta ? lockMeta.palette.hex : "#d8e7ff"}
+                        stopOpacity="0.82"
+                      />
+                      <stop
+                        offset="100%"
+                        stopColor={lockMeta ? lockMeta.palette.hex : "#d8e7ff"}
+                        stopOpacity="0.28"
+                      />
                     </linearGradient>
-                  ))}
-                </defs>
+                    <filter
+                      id="trail-crest-glow"
+                      x="-4%"
+                      y="-25%"
+                      width="108%"
+                      height="150%"
+                    >
+                      <feGaussianBlur stdDeviation="3.4" />
+                    </filter>
+                  </defs>
 
-                {curveData.layers.map((ly) =>
-                  ly.ribbonD ? (
-                    <path
-                      key={ly.id}
-                      d={ly.ribbonD}
-                      fill={`url(#trail-g-${ly.id})`}
+                  {curveData.layers.map((ly) =>
+                    ly.ribbonD ? (
+                      <path
+                        key={ly.id}
+                        d={ly.ribbonD}
+                        fill={`url(#trail-g-${ly.id})`}
+                      />
+                    ) : null,
+                  )}
+
+                  {dayCount === 1 && curveData.crestPts[0] ? (
+                    <circle
+                      cx={curveData.crestPts[0][0]}
+                      cy={curveData.crestPts[0][1]}
+                      r="5"
+                      fill={lockMeta ? lockMeta.palette.hex : "#d8e7ff"}
                     />
-                  ) : null,
+                  ) : (
+                    curveData.crestD && (
+                      <>
+                        <path
+                          d={curveData.crestD}
+                          fill="none"
+                          stroke={lockMeta ? lockMeta.palette.hex : "#d8e7ff"}
+                          strokeWidth="4"
+                          strokeOpacity="0.34"
+                          filter="url(#trail-crest-glow)"
+                        />
+                        <path
+                          d={curveData.crestD}
+                          fill="none"
+                          stroke="url(#trail-crest-fade)"
+                          strokeWidth="1.6"
+                        />
+                      </>
+                    )
+                  )}
+                </svg>
+
+                {dayCount > 1 && curveData.peakPoint && (
+                  <>
+                    <div
+                      className="trails-peak-star"
+                      aria-hidden="true"
+                      style={{
+                        left: `${curveData.peakPoint.xPct.toFixed(2)}%`,
+                        top: `${curveData.peakPoint.yPct.toFixed(2)}%`,
+                      }}
+                    >
+                      <span className="halo" />
+                      <span className="ray-h" />
+                      <span className="ray-v" />
+                      <span className="core" />
+                    </div>
+                    <div
+                      className="trails-peak-callout"
+                      aria-hidden="true"
+                      style={{
+                        left: `${Math.max(8, Math.min(92, curveData.peakPoint.xPct)).toFixed(2)}%`,
+                        top: `${curveData.peakPoint.yPct.toFixed(2)}%`,
+                      }}
+                    >
+                      <b>{formatTokens(curveData.peakPoint.total)}</b>
+                      <span>
+                        {" · "}
+                        {curveData.peakPoint.idx === view.days.length - 1
+                          ? "今天"
+                          : formatShortDate(curveData.peakPoint.date)}
+                      </span>
+                    </div>
+                  </>
                 )}
 
-                {dayCount === 1 && curveData.crestPts[0] ? (
-                  <circle
-                    cx={curveData.crestPts[0][0]}
-                    cy={curveData.crestPts[0][1]}
-                    r="5"
-                    fill={lockMeta ? lockMeta.palette.hex : "#d8e7ff"}
-                  />
-                ) : (
-                  curveData.crestD && (
-                    <path
-                      d={curveData.crestD}
-                      fill="none"
-                      stroke={lockMeta ? lockMeta.palette.hex : "#d8e7ff"}
-                      strokeWidth="2"
-                      strokeOpacity="0.92"
-                      className="trails-crest-line"
-                    />
-                  )
-                )}
-              </svg>
-
-              <div ref={cursorRef} className="trails-curve-cursor" aria-hidden="true" />
-              <div ref={beadRef} className="trails-curve-bead" aria-hidden="true" />
+                <div ref={cursorRef} className="trails-curve-cursor" aria-hidden="true" />
+                <div ref={beadRef} className="trails-curve-bead" aria-hidden="true" />
+              </div>
 
               <div
                 className={
@@ -543,35 +660,8 @@ export function StarTrails({
               </div>
             </div>
 
-            {/* 第二拍：连续星色分光带 + 一键锁单轨胶囊 */}
-            <section className="trails-spectrum" aria-label="各工具占比分光">
-              {view.tracks.length > 0 && (
-                <div className="trails-spec-bar">
-                  {view.tracks.map((tr) => {
-                    const dimmed = Boolean(
-                      effectiveFocus && effectiveFocus !== tr.id,
-                    );
-                    return (
-                      <button
-                        key={tr.id}
-                        type="button"
-                        className="trails-spec-seg"
-                        title={`${tr.name} · ${formatTokens(tr.total)} (${Math.round(tr.share * 100)}%)`}
-                        aria-label={`筛选 ${tr.name}`}
-                        style={{
-                          flexGrow: Math.max(tr.share, 0.02),
-                          background: tr.hex,
-                          opacity: dimmed ? 0.2 : 0.94,
-                        }}
-                        onClick={() =>
-                          setFocusTool((prev) => (prev === tr.id ? null : tr.id))
-                        }
-                      />
-                    );
-                  })}
-                </div>
-              )}
-
+            {/* 第二拍：一键锁单轨星色胶囊 + 静默伴星微注 */}
+            <section className="trails-spectrum" aria-label="各工具占比筛选">
               <div className="trails-spec-legend">
                 <div className="trails-spec-tools">
                   {view.tracks.map((tr) => {
@@ -597,28 +687,28 @@ export function StarTrails({
                           setFocusTool((prev) => (prev === tr.id ? null : tr.id))
                         }
                       >
-                        <span className="t-dot" />
                         <span className="t-ico">
                           <Logo id={tr.id} />
                         </span>
                         <span className="t-name">{tr.name}</span>
                         <code>{formatTokens(tr.total)}</code>
                         <em>{Math.round(tr.share * 100)}%</em>
+                        <span className="t-chip-bar" aria-hidden="true" />
                       </button>
                     );
                   })}
                 </div>
 
                 {view.activityOnly.length > 0 && (
-                  <div className="trails-companions">
+                  <div
+                    className="trails-companions"
+                    title="仅记录本地活跃场次，不混入 Token 占比"
+                  >
+                    <span>仅计会话</span>
                     {view.activityOnly.map((act) => (
-                      <span
-                        key={act.id}
-                        className="trails-companion-pill"
-                        title="仅记录本地活跃场次，不混入 Token 占比"
-                      >
-                        <i style={{ background: act.hex }} />
-                        <span>活跃 · {act.name}</span>
+                      <span key={act.id} className="trails-companion-item">
+                        <span className="trails-companion-sep" aria-hidden="true">·</span>
+                        <span>{act.name}</span>
                         <b>{act.sessions} 场</b>
                       </span>
                     ))}
@@ -627,13 +717,13 @@ export function StarTrails({
               </div>
             </section>
 
-            {/* 第三拍：无框黄金三栏（横细轨项目星群 × 竖脉冲航行节律 × 星环缓存省流） */}
+            {/* 第三拍：无框黄金三栏（横细轨项目星群 × 竖脉冲航行节律 × 经纬仪星环缓存省流） */}
             <section className="trails-triad" aria-label="深度复盘">
-              {/* 左栏：项目星群（无框交互列表，单主色细轨 + 工具微珠） */}
+              {/* 左栏：项目星群（去杂点，常态只留主数，悬停展开占比，前 3 主力微光尖） */}
               <div className="t-col">
                 <div className="t-head">
                   <h3>项目星群</h3>
-                  {effectiveProject ? (
+                  {effectiveProject && (
                     <button
                       type="button"
                       className="t-head-action"
@@ -641,8 +731,6 @@ export function StarTrails({
                     >
                       清除筛选 ×
                     </button>
-                  ) : (
-                    <span className="t-head-tag">点击下钻</span>
                   )}
                 </div>
 
@@ -650,10 +738,17 @@ export function StarTrails({
                   <p className="t-empty">当前时间窗内暂无带工作区记录的会话</p>
                 ) : (
                   <div className="t-proj-list">
-                    {visibleProjects.map((p) => {
+                    {visibleProjects.map((p, idx) => {
                       const locked = effectiveProject === p.key;
                       const dimmed = Boolean(effectiveProject && !locked);
+                      const isTop = idx < 3 && p.total > 0;
                       const primaryHex = p.tools[0]?.hex || accentHex;
+                      const primaryTool = p.tools[0]?.id
+                        ? TOOL_MAP[p.tools[0].id]
+                        : null;
+                      const primaryRgb = primaryTool
+                        ? `${primaryTool.palette.rgb[0]}, ${primaryTool.palette.rgb[1]}, ${primaryTool.palette.rgb[2]}`
+                        : accentRgb;
                       const widthPct = Math.max(
                         4,
                         Math.round((p.total / maxProjectTotal) * 100),
@@ -665,10 +760,16 @@ export function StarTrails({
                           aria-pressed={locked}
                           className={
                             "t-proj-row" +
+                            (isTop ? " is-top" : "") +
                             (locked ? " is-locked" : "") +
                             (dimmed ? " is-dim" : "")
                           }
-                          style={{ "--p-col": primaryHex } as React.CSSProperties}
+                          style={
+                            {
+                              "--p-col": primaryHex,
+                              "--p-rgb": primaryRgb,
+                            } as React.CSSProperties
+                          }
                           onClick={() =>
                             setFocusProject((prev) =>
                               prev === p.key ? null : p.key,
@@ -680,11 +781,6 @@ export function StarTrails({
                               <span className="t-proj-name" title={p.label}>
                                 {p.label}
                               </span>
-                              <span className="t-proj-dots" aria-hidden="true">
-                                {p.tools.slice(0, 3).map((t) => (
-                                  <i key={t.id} style={{ background: t.hex }} />
-                                ))}
-                              </span>
                             </span>
                             <span className="t-proj-vals">
                               <b>{formatTokens(p.total)}</b>
@@ -695,7 +791,7 @@ export function StarTrails({
                             <i
                               style={{
                                 width: `${widthPct}%`,
-                                background: primaryHex,
+                                background: `linear-gradient(90deg, rgba(${primaryRgb}, 0.28) 0%, ${primaryHex} 100%)`,
                               }}
                             />
                           </span>
@@ -706,7 +802,7 @@ export function StarTrails({
                 )}
               </div>
 
-              {/* 中栏：航行节律（单行齐底三读数 + 24h 竖向发光脉冲光柱） */}
+              {/* 中栏：航行节律（齐平静默读数 + 24h 光谱阶梯脉冲柱 + 邻域余晖） */}
               <div className="t-col">
                 <div className="t-head">
                   <h3>航行节律</h3>
@@ -734,17 +830,14 @@ export function StarTrails({
                   </div>
                   <div className="t-kpi">
                     <span>主力航段</span>
-                    <strong className="is-text">
+                    <strong className="is-band">
                       {view.peakWindow ? (
                         <>
-                          {view.peakWindow.title}
-                          <small>
-                            {" "}
-                            {shortHourBand(
-                              view.peakWindow.startHour,
-                              view.peakWindow.endHour,
-                            )}
-                          </small>
+                          {shortHourBand(
+                            view.peakWindow.startHour,
+                            view.peakWindow.endHour,
+                          )}
+                          <small> {shortPeakPeriod(view.peakWindow.title)}</small>
                         </>
                       ) : (
                         "—"
@@ -758,22 +851,29 @@ export function StarTrails({
                   onMouseLeave={() => setHoverHour(null)}
                 >
                   <div
-                    className="t-pulse-bars"
+                    className={
+                      "t-pulse-bars" + (hoverHour !== null ? " has-hover" : "")
+                    }
                     role="list"
                     aria-label="24 小时昼夜脉冲节律"
                   >
                     {view.hourlyTotals.map((val, h) => {
+                      const ratio =
+                        view.maxHourTotal > 0 ? val / view.maxHourTotal : 0;
                       const pct =
-                        view.maxHourTotal > 0 && val > 0
-                          ? Math.max(10, Math.round((val / view.maxHourTotal) * 100))
-                          : 8;
+                        val > 0 ? Math.max(10, Math.round(ratio * 100)) : 8;
                       const peak = Boolean(
                         view.peakWindow &&
                           view.maxHourTotal > 0 &&
                           val > 0 &&
                           isPeakHour(h, view.peakWindow.startHour),
                       );
-                      const hot = hoverHour === h;
+                      const mid = !peak && ratio >= 0.42;
+                      const dist =
+                        hoverHour === null ? 99 : Math.abs(h - hoverHour);
+                      const hot = dist === 0;
+                      const near = dist === 1;
+                      const far = dist === 2;
                       return (
                         <div
                           key={h}
@@ -781,7 +881,10 @@ export function StarTrails({
                           className={
                             "t-pulse-col" +
                             (peak ? " is-peak" : "") +
+                            (mid ? " is-mid" : "") +
                             (hot ? " is-hot" : "") +
+                            (near ? " is-near" : "") +
+                            (far ? " is-far" : "") +
                             (val === 0 ? " is-zero" : "")
                           }
                           onMouseEnter={() => setHoverHour(h)}
@@ -801,7 +904,7 @@ export function StarTrails({
                 </div>
               </div>
 
-              {/* 右栏：缓存省流（无框 240° 星色光学星环仪表，天然缺字段不填 0%） */}
+              {/* 右栏：缓存省流（经纬仪微刻度 + 拖尾渐变细弧 + 弧尾光珠 + 复用量） */}
               <div className="t-col">
                 <div className="t-head">
                   <h3>缓存省流</h3>
@@ -828,6 +931,13 @@ export function StarTrails({
                       const startDeg = 150;
                       const sweepMax = 240;
                       const endDeg = startDeg + Math.max(2, rate * sweepMax);
+                      const cx = 48;
+                      const cy = 46;
+                      const r = 32;
+                      const tickR = 38.8;
+                      const endRad = (endDeg * Math.PI) / 180;
+                      const ex = cx + Math.cos(endRad) * r;
+                      const ey = cy + Math.sin(endRad) * r;
                       const dimmed = Boolean(
                         effectiveFocus && effectiveFocus !== tr.id,
                       );
@@ -844,24 +954,82 @@ export function StarTrails({
                         >
                           <div className="t-gauge-dial">
                             <svg
-                              viewBox="0 0 88 74"
+                              viewBox="0 0 96 82"
                               className="t-gauge-svg"
                               aria-hidden="true"
                             >
+                              <defs>
+                                <linearGradient
+                                  id={`trail-arc-${tr.id}`}
+                                  x1="15%"
+                                  y1="90%"
+                                  x2="85%"
+                                  y2="10%"
+                                >
+                                  <stop
+                                    offset="0%"
+                                    stopColor={tr.hex}
+                                    stopOpacity="0.24"
+                                  />
+                                  <stop
+                                    offset="55%"
+                                    stopColor={tr.hex}
+                                    stopOpacity="0.72"
+                                  />
+                                  <stop
+                                    offset="100%"
+                                    stopColor="#f2f7ff"
+                                    stopOpacity="0.98"
+                                  />
+                                </linearGradient>
+                              </defs>
+                              <g className="t-gauge-ticks">
+                                {Array.from({ length: 21 }, (_, k) => {
+                                  const deg = startDeg + (k / 20) * sweepMax;
+                                  const rad = (deg * Math.PI) / 180;
+                                  const tx = cx + Math.cos(rad) * tickR;
+                                  const ty = cy + Math.sin(rad) * tickR;
+                                  const on = deg <= endDeg + 0.5;
+                                  return (
+                                    <circle
+                                      key={k}
+                                      cx={tx.toFixed(2)}
+                                      cy={ty.toFixed(2)}
+                                      r={k % 5 === 0 ? "1.05" : "0.7"}
+                                      fill={on ? tr.hex : "#ffffff"}
+                                      opacity={on ? "0.36" : "0.1"}
+                                      className={on ? "is-on" : undefined}
+                                    />
+                                  );
+                                })}
+                              </g>
                               <path
-                                d={gaugeArc(44, 44, 33, startDeg, startDeg + sweepMax)}
+                                d={gaugeArc(cx, cy, r, startDeg, startDeg + sweepMax)}
                                 fill="none"
-                                stroke="rgba(255,255,255,0.085)"
-                                strokeWidth="4.6"
+                                stroke="rgba(255,255,255,0.06)"
+                                strokeWidth="2.5"
                                 strokeLinecap="round"
                               />
                               <path
-                                d={gaugeArc(44, 44, 33, startDeg, endDeg)}
+                                d={gaugeArc(cx, cy, r, startDeg, endDeg)}
                                 fill="none"
-                                stroke={tr.hex}
-                                strokeWidth="4.6"
+                                stroke={`url(#trail-arc-${tr.id})`}
+                                strokeWidth="2.5"
                                 strokeLinecap="round"
-                                className="t-gauge-arc"
+                              />
+                              <circle
+                                cx={ex.toFixed(2)}
+                                cy={ey.toFixed(2)}
+                                r="4.5"
+                                fill={tr.hex}
+                                opacity="0.26"
+                              />
+                              <circle
+                                cx={ex.toFixed(2)}
+                                cy={ey.toFixed(2)}
+                                r="1.9"
+                                fill="#ffffff"
+                                opacity="0.96"
                               />
                             </svg>
                             <strong className="t-gauge-pct">
@@ -875,6 +1043,11 @@ export function StarTrails({
                             </span>
                             <span>{tr.name}</span>
                           </div>
+                          {tr.cacheRead > 0 && (
+                            <span className="t-gauge-saved">
+                              复用 <b>{formatTokens(tr.cacheRead)}</b>
+                            </span>
+                          )}
                         </div>
                       );
                     })}

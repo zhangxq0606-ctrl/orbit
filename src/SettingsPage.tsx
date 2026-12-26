@@ -61,31 +61,11 @@ const satellites: readonly SatelliteSpec[] = [
     id: "network",
     label: "网络连接",
     tint: "#78dcff",
-    rxRatio: 0.36,
-    ryRatio: 0.27,
-    tilt: -0.21,
+    rxRatio: 0.34,
+    ryRatio: 0.255,
+    tilt: -0.18,
     period: 56000,
     startAngle: -2.42,
-  },
-  {
-    id: "website",
-    label: "官方网站",
-    tint: "#6ee7c8",
-    rxRatio: 0.42,
-    ryRatio: 0.32,
-    tilt: 0.18,
-    period: 56000,
-    startAngle: -0.82,
-  },
-  {
-    id: "repo",
-    label: "开源仓库",
-    tint: "#c4a8ff",
-    rxRatio: 0.475,
-    ryRatio: 0.365,
-    tilt: 0.1,
-    period: 56000,
-    startAngle: 0.72,
   },
   {
     id: "log",
@@ -96,6 +76,26 @@ const satellites: readonly SatelliteSpec[] = [
     tilt: -0.1,
     period: 56000,
     startAngle: 2.34,
+  },
+  {
+    id: "website",
+    label: "官方网站",
+    tint: "#6ee7c8",
+    rxRatio: 0.43,
+    ryRatio: 0.33,
+    tilt: 0.16,
+    period: 56000,
+    startAngle: -0.78,
+  },
+  {
+    id: "repo",
+    label: "开源仓库",
+    tint: "#c4a8ff",
+    rxRatio: 0.46,
+    ryRatio: 0.35,
+    tilt: 0.1,
+    period: 56000,
+    startAngle: 0.78,
   },
 ];
 type Satellite = SatelliteSpec["id"];
@@ -322,6 +322,7 @@ export function SettingsPage({
   stationary,
   appUpdate,
   onOpenUpdate,
+  onFoundUpdate,
   onApplyProxy,
   onClose,
 }: {
@@ -330,6 +331,7 @@ export function SettingsPage({
   stationary: boolean;
   appUpdate?: AppUpdate | null;
   onOpenUpdate?: () => void;
+  onFoundUpdate?: (u: AppUpdate) => void;
   onApplyProxy: (value: string) => void;
   onClose: () => void;
 }) {
@@ -347,6 +349,8 @@ export function SettingsPage({
   const [diag, setDiag] = useState<NetworkDiagnose | null>(null);
   const [diagErr, setDiagErr] = useState("");
   const [testing, setTesting] = useState(false);
+  const [checkingUpdate, setCheckingUpdate] = useState(false);
+  const [updateCheckHint, setUpdateCheckHint] = useState("");
 
   useEffect(() => {
     setMode(currentProxy.startsWith("http") ? "manual" : currentProxy);
@@ -500,6 +504,28 @@ export function SettingsPage({
     else navigate(logOrigin);
   }
 
+  async function handleCheckAppUpdate(e: React.MouseEvent) {
+    e.stopPropagation();
+    if (checkingUpdate) return;
+    setCheckingUpdate(true);
+    setUpdateCheckHint("");
+    try {
+      const res = await invoke<AppUpdate | null>("check_app_update", {
+        proxy: currentProxy,
+      });
+      if (res) {
+        onFoundUpdate?.(res);
+        setUpdateCheckHint(`发现新版 v${res.latest}`);
+      } else {
+        setUpdateCheckHint("已是最新");
+      }
+    } catch {
+      setUpdateCheckHint("检查失败");
+    } finally {
+      setCheckingUpdate(false);
+    }
+  }
+
   const activeSpec = satellites.find((s) => s.id === selected) ?? null;
   const backLabel =
     view === "main"
@@ -593,31 +619,52 @@ export function SettingsPage({
               })}
             </svg>
 
-            <button
-              type="button"
-              className="orbit-core"
-              aria-label={appUpdate ? `发现 Orbit 新版本 v${appUpdate.latest}` : "关于 Orbit"}
-              disabled={dirty || testing}
-              onClick={() => (appUpdate && onOpenUpdate ? onOpenUpdate() : navigate("about"))}
-            >
-              <span className="core-corona" aria-hidden="true" />
-              <OrbitMark />
-              <strong>Orbit</strong>
-              <small className={appUpdate ? "has-update" : ""}>
-                {appUpdate ? `v${APP_VERSION} → ${appUpdate.latest}` : `v${APP_VERSION}`}
-              </small>
-              <span className="core-cue">{appUpdate ? "立即更新 ›" : "关于 Orbit ›"}</span>
-            </button>
+            <div className="orbit-core-wrap">
+              <button
+                type="button"
+                className="orbit-core"
+                aria-label={appUpdate ? `发现 Orbit 新版本 v${appUpdate.latest}` : "关于 Orbit"}
+                disabled={dirty || testing}
+                onClick={() => (appUpdate && onOpenUpdate ? onOpenUpdate() : navigate("about"))}
+              >
+                <span className="core-corona" aria-hidden="true" />
+                <OrbitMark />
+                <strong>Orbit</strong>
+                <small className={appUpdate ? "has-update" : ""}>
+                  {appUpdate ? `v${APP_VERSION} → ${appUpdate.latest}` : `v${APP_VERSION}`}
+                </small>
+                <span className="core-cue">{appUpdate ? "立即更新 ›" : "关于 Orbit ›"}</span>
+              </button>
+              {!appUpdate && (
+                <button
+                  type="button"
+                  className="core-check-btn"
+                  disabled={checkingUpdate || dirty || testing}
+                  onClick={handleCheckAppUpdate}
+                >
+                  {checkingUpdate
+                    ? "正在检查新版…"
+                    : updateCheckHint || "检查新版"}
+                </button>
+              )}
+            </div>
 
-            {/* 无轨多倾角公转微行星（名称下附当前现状摘要） */}
+            {/* 无轨多倾角公转微行星（按高频主次配权；悬停看注记，外链与日志单击直达） */}
             {satellites.map(({ id, label, tint }) => {
+              const netModeLabel =
+                currentProxy === "direct"
+                  ? "直连"
+                  : currentProxy.startsWith("http://127.0.0.1:")
+                    ? `代理 :${currentProxy.split(":")[2]}`
+                    : "自动代理";
+              const netDiagTag = diag
+                ? diag.ok
+                  ? ` · ${diag.probes.filter((p) => p.ok).length} 源可达`
+                  : " · 连通受限"
+                : "";
               const satSub =
                 id === "network"
-                  ? currentProxy === "direct"
-                    ? "直连"
-                    : currentProxy.startsWith("http://127.0.0.1:")
-                      ? `代理 :${currentProxy.split(":")[2]}`
-                      : "自动代理"
+                  ? `${netModeLabel}${netDiagTag}`
                   : id === "website"
                     ? "orbit.captainxq.me"
                     : id === "log"
@@ -647,13 +694,13 @@ export function SettingsPage({
                   }}
                   onClick={(e) => {
                     clearLeaveTimer();
-                    if (id === "log" && pinned && selected === "log") {
+                    if (id === "log") {
                       return navigate("changelog");
                     }
-                    if (id === "repo" && pinned && selected === "repo") {
+                    if (id === "repo") {
                       return openProjectLink("repo");
                     }
-                    if (id === "website" && pinned && selected === "website") {
+                    if (id === "website") {
                       return openProjectLink("website");
                     }
                     trigger.current = e.currentTarget;

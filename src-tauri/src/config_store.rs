@@ -12,8 +12,73 @@ use std::{
 #[derive(serde::Deserialize, serde::Serialize)]
 pub(crate) struct Undo {
     pub revision: String,
-    pub before: String,
+    #[serde(default)]
+    pub before: Option<String>,
     pub after: String,
+}
+
+#[cfg(windows)]
+fn current_windows_user_sid() -> Option<&'static str> {
+    use std::sync::OnceLock;
+    static SID: OnceLock<Option<String>> = OnceLock::new();
+    SID.get_or_init(|| {
+        let sys_root = std::env::var_os("SystemRoot")?;
+        let whoami = PathBuf::from(sys_root).join("System32/whoami.exe");
+        let out = crate::engine::probe(
+            crate::engine::quiet(&whoami).args(["/user", "/fo", "csv", "/nh"]),
+            3,
+        )
+        .ok()?;
+        if !out.status.success() {
+            return None;
+        }
+        // Output format: `"DOMAIN\\User","S-1-5-21-..."`
+        let sid = out
+            .out
+            .trim()
+            .rsplit(',')
+            .next()?
+            .trim()
+            .trim_matches('"')
+            .to_owned();
+        if sid.starts_with("S-1-")
+            && sid.len() <= 96
+            && sid.bytes().all(|b| b.is_ascii_digit() || b == b'S' || b == b'-')
+        {
+            Some(sid)
+        } else {
+            None
+        }
+    })
+    .as_deref()
+}
+
+#[cfg(windows)]
+fn restrict_windows_owner_only(path: &Path) -> std::io::Result<()> {
+    let Some(sid) = current_windows_user_sid() else {
+        return Ok(());
+    };
+    let Some(sys_root) = std::env::var_os("SystemRoot") else {
+        return Ok(());
+    };
+    let icacls = PathBuf::from(sys_root).join("System32/icacls.exe");
+    if !icacls.is_file() {
+        return Ok(());
+    }
+    let user_grant = format!("*{sid}:(F)");
+    let res = crate::engine::probe(
+        crate::engine::quiet(&icacls)
+            .arg(path)
+            .args(["/inheritance:r", "/grant:r", &user_grant, "/grant:r", "*S-1-5-18:(F)"]),
+        4,
+    );
+    match res {
+        Ok(r) if r.status.success() => Ok(()),
+        _ => Err(std::io::Error::new(
+            std::io::ErrorKind::PermissionDenied,
+            "failed to restrict backup ACL",
+        )),
+    }
 }
 
 /// Strip a leading UTF-8 BOM (`\u{FEFF}`) if present.
@@ -75,8 +140,16 @@ pub(crate) fn replace_file(
         fs::set_permissions(&tmp, fs::Permissions::from_mode(0o600))
     };
     #[cfg(not(unix))]
-    let perm_res: std::io::Result<()> = {
-        let _ = owner_only;
+    let perm_res: std::io::Result<()> = if owner_only {
+        #[cfg(windows)]
+        {
+            restrict_windows_owner_only(&tmp)
+        }
+        #[cfg(not(windows))]
+        {
+            Ok(())
+        }
+    } else {
         Ok(())
     };
 
@@ -127,6 +200,15 @@ pub(crate) fn undo_revision(path: &Path) -> Option<String> {
 
 // Serialize Orbit writers across processes. Re-read under the lock before replacing.
 pub(crate) fn save_config(path: &Path, expected: Option<&str>, next: &str) -> Result<()> {
+    save_config_with_hook(path, expected, next, || {})
+}
+
+fn save_config_with_hook(
+    path: &Path,
+    expected: Option<&str>,
+    next: &str,
+    after_undo_written: impl FnOnce(),
+) -> Result<()> {
     let dir = path.parent().ok_or("配置路径无效")?;
     fs::create_dir_all(dir).map_err(|_| "无法创建配置目录")?;
     let lock = OpenOptions::new()
@@ -148,45 +230,41 @@ pub(crate) fn save_config(path: &Path, expected: Option<&str>, next: &str) -> Re
     if expected == Some(next) {
         return Ok(());
     }
-    if let Some(before) = expected {
-        let previous = read_undo(path)?;
-        let entry = Undo {
-            revision: SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .map_err(|_| "系统时间异常")?
-                .as_nanos()
-                .to_string(),
-            before: before.to_owned(),
-            after: next.to_owned(),
-        };
-        let u_path = undo_path(path);
-        replace_file(
-            &u_path,
-            &serde_json::to_string(&entry).map_err(|_| "无法生成恢复记录")?,
-            true,
-            || Ok(()),
-        )?;
-        if let Err(error) = replace_file(path, next, false, check) {
-            if let Some(old) = previous {
-                let raw = serde_json::to_string(&old).map_err(|_| "无法还原上次备份")?;
-                replace_file(&u_path, &raw, true, || Ok(()))
-                    .map_err(|_| "未保存，且无法还原上次备份")?;
-            } else {
-                // Clean up orphan undo file created for the failed first write.
-                let _ = fs::remove_file(&u_path);
-            }
-            return Err(error);
+    let previous = read_undo(path)?;
+    let entry = Undo {
+        revision: SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_err(|_| "系统时间异常")?
+            .as_nanos()
+            .to_string(),
+        before: expected.map(str::to_owned),
+        after: next.to_owned(),
+    };
+    let u_path = undo_path(path);
+    replace_file(
+        &u_path,
+        &serde_json::to_string(&entry).map_err(|_| "无法生成恢复记录")?,
+        true,
+        || Ok(()),
+    )?;
+    after_undo_written();
+    if let Err(error) = replace_file(path, next, false, check) {
+        if let Some(old) = previous {
+            let raw = serde_json::to_string(&old).map_err(|_| "无法还原上次备份")?;
+            replace_file(&u_path, &raw, true, || Ok(()))
+                .map_err(|_| "未保存，且无法还原上次备份")?;
+        } else {
+            // Clean up orphan undo file created for the failed first write.
+            let _ = fs::remove_file(&u_path);
         }
-        return Ok(());
+        return Err(error);
     }
-    if read_undo(path)?.is_some_and(|old| old.after == next) {
-        return Err("检测到同名文件的旧备份，请先移走备份再创建".into());
-    }
-    replace_file(path, next, false, check)
+    Ok(())
 }
 
 /// Atomically restore from `.orbit-undo` under a single cross-process file lock so a concurrent
-/// window cannot swap the undo revision between reading and writing.
+/// window cannot swap the undo revision between reading and writing. Removes the sensitive undo
+/// backup immediately after restoration succeeds.
 pub(crate) fn restore_config(
     path: &Path,
     revision: &str,
@@ -207,7 +285,9 @@ pub(crate) fn restore_config(
     if entry.revision != revision {
         return Err("备份已变化，请重新检测后再操作".into());
     }
-    validate_before(&entry.before)?;
+    if let Some(ref before) = entry.before {
+        validate_before(before)?;
+    }
     let check = || -> Result<()> {
         if read_optional(path)?.as_deref() != Some(entry.after.as_str()) {
             return Err("文件已被其他程序修改，请重新检测后再操作".into());
@@ -215,30 +295,24 @@ pub(crate) fn restore_config(
         Ok(())
     };
     check()?;
-    if entry.after == entry.before {
+    if entry.before.as_deref() == Some(entry.after.as_str()) {
+        let _ = fs::remove_file(undo_path(path));
         return Ok(());
     }
-    let flipped = Undo {
-        revision: SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map_err(|_| "系统时间异常")?
-            .as_nanos()
-            .to_string(),
-        before: entry.after.clone(),
-        after: entry.before.clone(),
-    };
+    match entry.before {
+        Some(ref before) => {
+            replace_file(path, before, false, check)?;
+        }
+        None => {
+            fs::remove_file(path)
+                .map_err(|_| "撤回新建配置失败，请检查文件占用或权限")?;
+        }
+    }
+    // Single-step undo semantics: delete backup immediately after successful restore so secrets
+    // do not remain duplicated on disk.
     let u_path = undo_path(path);
-    replace_file(
-        &u_path,
-        &serde_json::to_string(&flipped).map_err(|_| "无法生成恢复记录")?,
-        true,
-        || Ok(()),
-    )?;
-    if let Err(error) = replace_file(path, &entry.before, false, check) {
-        let raw = serde_json::to_string(&entry).map_err(|_| "无法还原上次备份")?;
-        replace_file(&u_path, &raw, true, || Ok(()))
-            .map_err(|_| "未恢复，且无法还原上次备份")?;
-        return Err(error);
+    if u_path.exists() {
+        let _ = fs::remove_file(&u_path);
     }
     Ok(())
 }
@@ -267,6 +341,79 @@ mod tests {
         // Simulate external concurrent edit by passing mismatched expected content.
         assert!(save_config(&file, Some("{\"a\":0}"), "{\"a\":2}").is_err());
         assert!(!undo_path(&file).exists());
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn first_creation_is_reversible_and_restore_cleans_up_undo_file() {
+        let stamp = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!("orbit-create-undo-{stamp}"));
+        fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("config.json");
+
+        save_config(&file, None, "{\"created\":true}").unwrap();
+        assert!(file.is_file());
+        let rev = undo_revision(&file).expect("first creation must record undo revision");
+        restore_config(&file, &rev, |_| Ok(())).unwrap();
+        assert!(!file.exists());
+        assert!(!undo_path(&file).exists());
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn restore_after_overwrite_removes_sensitive_backup() {
+        let stamp = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!("orbit-clean-undo-{stamp}"));
+        fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("config.json");
+        fs::write(&file, "{\"secret\":\"v1\"}").unwrap();
+
+        save_config(&file, Some("{\"secret\":\"v1\"}"), "{\"secret\":\"v2\"}").unwrap();
+        let rev = undo_revision(&file).unwrap();
+        restore_config(&file, &rev, |_| Ok(())).unwrap();
+        assert_eq!(fs::read_to_string(&file).unwrap(), "{\"secret\":\"v1\"}");
+        assert!(!undo_path(&file).exists());
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn fault_after_undo_written_restores_previous_undo_or_removes_orphan() {
+        let stamp = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!("orbit-fault-undo-{stamp}"));
+        fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("config.json");
+        fs::write(&file, "{\"v\":1}").unwrap();
+
+        // Case 1: First save fails AFTER undo file is written -> orphan undo must be deleted.
+        let err1 = save_config_with_hook(&file, Some("{\"v\":1}"), "{\"v\":2}", || {
+            fs::write(&file, "{\"v\":99}").unwrap();
+        });
+        assert!(err1.is_err());
+        assert!(!undo_path(&file).exists());
+
+        // Case 2: Second save fails AFTER undo file is overwritten -> previous valid undo must be restored.
+        fs::write(&file, "{\"v\":1}").unwrap();
+        save_config(&file, Some("{\"v\":1}"), "{\"v\":2}").unwrap();
+        let prev_rev = undo_revision(&file).unwrap();
+        let err2 = save_config_with_hook(&file, Some("{\"v\":2}"), "{\"v\":3}", || {
+            fs::write(&file, "{\"v\":88}").unwrap();
+        });
+        assert!(err2.is_err());
+        let restored = read_undo(&file).unwrap().expect("previous undo must survive");
+        assert_eq!(restored.revision, prev_rev);
+        assert_eq!(restored.before.as_deref(), Some("{\"v\":1}"));
 
         let _ = fs::remove_dir_all(&dir);
     }

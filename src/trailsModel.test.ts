@@ -175,4 +175,86 @@ describe("trailsModel", () => {
     expect(view.activityOnly.map((a) => a.id)).toEqual(["qoder"]);
     expect(view.activityOnly[0].sessions).toBe(5);
   });
+
+  test("preserves multi-year history in 'all' range and counts zero-token sessions alongside token sessions", () => {
+    const multiYear: TrailsReport = {
+      ...SAMPLE_REPORT,
+      activityTools: [],
+      records: [
+        {
+          date: "2024-06-15",
+          tool: "codex",
+          model: "gpt-5",
+          project: "legacy",
+          input: 100_000,
+          output: 20_000,
+          cacheRead: 0,
+          cacheWrite: 0,
+          turns: 4,
+          sessions: 2,
+        },
+        {
+          date: "2026-12-25",
+          tool: "codex",
+          model: "gpt-6",
+          project: "cli-update",
+          input: 200_000,
+          output: 30_000,
+          cacheRead: 0,
+          cacheWrite: 0,
+          turns: 6,
+          sessions: 3,
+        },
+        {
+          date: "2026-12-24",
+          tool: "codex",
+          model: "",
+          project: "cli-update",
+          input: 0,
+          output: 0,
+          cacheRead: 0,
+          cacheWrite: 0,
+          turns: 0,
+          sessions: 4,
+        },
+      ],
+      hourly: [],
+    };
+    const view = buildTrailsView(multiYear, "all", null, "2026-12-25");
+    expect(view.startDate).toBe("2024-06-15");
+    expect(view.totalTokens).toBe(350_000);
+    // 2 (2024) + 3 (token 2026-12-25) + 4 (zero-token 2026-12-24) = 9 sessions, 3 active days
+    expect(view.totalSessions).toBe(9);
+    expect(view.activeDays).toBe(3);
+  });
+
+  test("retains all projects beyond top 8 for filter stability and ranks peakWindow by real tokens first", () => {
+    const records = Array.from({ length: 10 }, (_, i) => ({
+      date: "2026-12-25",
+      tool: "codex",
+      model: "gpt-6",
+      project: `proj-${i + 1}`,
+      input: (10 - i) * 10_000,
+      output: 1_000,
+      cacheRead: 0,
+      cacheWrite: 0,
+      turns: 2,
+      sessions: 1,
+    }));
+    const report: TrailsReport = {
+      ...SAMPLE_REPORT,
+      records,
+      hourly: [
+        // Hour 2 has 0 tokens but 20 activity sessions; hour 14 has real 500 tokens.
+        { date: "2026-12-25", hour: 2, tool: "qoder", project: "", total: 0, sessions: 20 },
+        { date: "2026-12-25", hour: 14, tool: "codex", project: "proj-1", total: 500, sessions: 1 },
+      ],
+    };
+    const view = buildTrailsView(report, "7d", null, "2026-12-25", "proj-9");
+    expect(view.projects.length).toBe(10);
+    expect(view.projects.some((p) => p.key === "proj-9")).toBe(true);
+    const full = buildTrailsView(report, "7d", null, "2026-12-25");
+    expect(full.peakWindow?.startHour).toBeGreaterThanOrEqual(12);
+    expect(full.peakWindow?.startHour).toBeLessThanOrEqual(14);
+  });
 });

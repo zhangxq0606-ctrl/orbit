@@ -22,6 +22,12 @@ function fmtSize(bytes?: number | null): string {
   return `${Math.round(bytes / 1024)} KB`;
 }
 
+function fmtSpeed(bps: number): string {
+  if (!Number.isFinite(bps) || bps <= 0) return "";
+  if (bps >= 1024 * 1024) return `${(bps / (1024 * 1024)).toFixed(1)} MB/s`;
+  return `${Math.max(1, Math.round(bps / 1024))} KB/s`;
+}
+
 export function AppUpdateModal({
   update,
   proxy,
@@ -43,6 +49,12 @@ export function AppUpdateModal({
   const [stage, setStage] = useState("");
   const [received, setReceived] = useState(0);
   const [total, setTotal] = useState<number | null>(null);
+  const [speedBps, setSpeedBps] = useState(0);
+  const speedRef = useRef<{ bytes: number; time: number; smooth: number }>({
+    bytes: 0,
+    time: 0,
+    smooth: 0,
+  });
   const [downloaded, setDownloaded] = useState<DownloadedUpdate | null>(null);
   const [error, setError] = useState("");
   const [installing, setInstalling] = useState(false);
@@ -71,13 +83,29 @@ export function AppUpdateModal({
     setStage("正在准备下载…");
     setReceived(0);
     setTotal(null);
+    setSpeedBps(0);
+    speedRef.current = { bytes: 0, time: Date.now(), smooth: 0 };
     setError("");
     const ch = new Channel<string>();
     ch.onmessage = (raw) => {
       try {
         const p = JSON.parse(raw) as ProgressPayload;
         if (typeof p.stage === "string") setStage(p.stage);
-        if (typeof p.received === "number") setReceived(p.received);
+        if (typeof p.received === "number") {
+          setReceived(p.received);
+          const now = Date.now();
+          const prev = speedRef.current;
+          const dt = (now - prev.time) / 1000;
+          if (p.received > prev.bytes && dt >= 0.25) {
+            const inst = (p.received - prev.bytes) / dt;
+            const smooth = prev.smooth > 0 ? prev.smooth * 0.4 + inst * 0.6 : inst;
+            speedRef.current = { bytes: p.received, time: now, smooth };
+            setSpeedBps(smooth);
+          } else if (p.received < prev.bytes) {
+            speedRef.current = { bytes: p.received, time: now, smooth: 0 };
+            setSpeedBps(0);
+          }
+        }
         if (p.total === null || typeof p.total === "number") setTotal(p.total ?? null);
       } catch {
         /* Ignore malformed progress frame */
@@ -168,6 +196,7 @@ export function AppUpdateModal({
               <span>
                 {received > 0 ? fmtSize(received) : ""}
                 {total ? ` / ${fmtSize(total)}${pct !== null ? ` (${pct}%)` : ""}` : ""}
+                {speedBps > 0 ? ` · ${fmtSpeed(speedBps)}` : ""}
               </span>
             </div>
             <div className="au-bar">

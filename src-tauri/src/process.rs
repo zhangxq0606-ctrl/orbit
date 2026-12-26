@@ -535,10 +535,26 @@ pub(crate) fn run_process(
         }
         std::thread::sleep(Duration::from_millis(50));
     };
+    let reader_count = readers.len();
     if timed_out {
         drop(job);
-        for h in readers {
-            let _ = h.join();
+        // Bound pipe-draining wait so an escaped grandchild holding stdio handles can never lock the app forever.
+        let deadline = Instant::now() + Duration::from_secs(1);
+        let mut finished = 0usize;
+        for _ in 0..reader_count {
+            let Some(rem) = deadline.checked_duration_since(Instant::now()) else {
+                break;
+            };
+            if outputs.recv_timeout(rem).is_ok() {
+                finished += 1;
+            } else {
+                break;
+            }
+        }
+        if finished == reader_count {
+            for h in readers {
+                let _ = h.join();
+            }
         }
         return Err("命令超时，已停止进程".into());
     }

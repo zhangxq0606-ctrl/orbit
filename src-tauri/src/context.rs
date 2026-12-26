@@ -395,6 +395,10 @@ fn codex_set_model_in(home: &Path, slug: &str, preset: &str) -> Result<CodexCont
         .get("max_context_window")
         .and_then(|v| v.as_u64())
         .unwrap_or(0);
+    let base_win = cached
+        .and_then(|m| m["context_window"].as_u64())
+        .or_else(|| target.get("context_window").and_then(|v| v.as_u64()))
+        .unwrap_or(0);
 
     match preset {
         "256" => {
@@ -407,6 +411,11 @@ fn codex_set_model_in(home: &Path, slug: &str, preset: &str) -> Result<CodexCont
         "512" => {
             if max_win > 0 && 512_000 > max_win {
                 return Err(format!("512k 超过 {slug} 的上限 {}k", max_win / 1000).into());
+            }
+            if max_win == 0 && base_win > 0 && base_win < 512_000 {
+                return Err(format!(
+                    "{slug} 未声明最大上下文上限，为防配置异常已拒绝直接设为 512k"
+                ));
             }
             target.insert("context_window".into(), Value::from(512_000u64));
             target.insert("auto_compact_token_limit".into(), Value::from(440_000u64));
@@ -758,6 +767,9 @@ fn kimi_set_in(
     if raw.as_ref().is_some_and(|s| s.contains("\r\n")) {
         next = next.replace("\r\n", "\n").replace('\n', "\r\n");
     }
+    if raw.as_deref().is_some_and(|s| s.starts_with('\u{FEFF}')) && !next.starts_with('\u{FEFF}') {
+        next.insert(0, '\u{FEFF}');
+    }
     validate_kimi(&next)?;
     save_config(&path, raw.as_deref(), &next)?;
     kimi_inspect_in(home)
@@ -1011,12 +1023,17 @@ mod tests {
         );
         restore_in(&home, Kimi, &rev).unwrap();
         assert_eq!(fs::read_to_string(&path).unwrap(), original);
+        // Single-step undo cleans up the sensitive backup immediately after restore.
+        assert!(undo_revision(&path).is_none());
+        assert!(!undo_path(&path).exists());
         assert!(restore_in(&home, Kimi, &rev).is_err());
-        restore_in(&home, Kimi, &undo_revision(&path).unwrap()).unwrap();
-        assert_eq!(fs::read_to_string(&path).unwrap(), next);
-        let rev = undo_revision(&path).unwrap();
+
+        let rev2 = kimi_set_in(&home, Some(0.75), None, false, false)
+            .unwrap()
+            .undo_revision
+            .unwrap();
         fs::write(&path, "# external").unwrap();
-        assert!(restore_in(&home, Kimi, &rev).is_err());
+        assert!(restore_in(&home, Kimi, &rev2).is_err());
         assert!(save_config(&path, Some(&next), "").is_err());
         assert_eq!(fs::read_to_string(&path).unwrap(), "# external");
         fs::write(&path, "[broken").unwrap();
@@ -1068,10 +1085,15 @@ mod tests {
     fn opencode_comment_only_object_and_broken_backup() {
         let home = temp_home("empty");
         let path = opencode_config_path(&home);
-        assert!(opencode_set_compaction_in(&home, Some(true), None, None)
+        // First-time creation now produces a reversible undo entry that deletes the newly created file.
+        let created_rev = opencode_set_compaction_in(&home, Some(true), None, None)
             .unwrap()
             .undo_revision
-            .is_none());
+            .unwrap();
+        assert!(path.is_file());
+        restore_in(&home, crate::engine::Tool::Opencode, &created_rev).unwrap();
+        assert!(!path.exists());
+        assert!(!undo_path(&path).exists());
         let raw = r#"{"compaction":{/* keep */}}"#;
         fs::write(&path, raw).unwrap();
         let rev = opencode_set_compaction_in(&home, Some(false), None, Some("15%"))

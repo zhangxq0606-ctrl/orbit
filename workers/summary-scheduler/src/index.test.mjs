@@ -141,3 +141,40 @@ test("runCheck avoids duplicate dispatch when workflow is already running", asyn
   assert.equal(res.action, "already-running");
   assert.equal(dispatched, 0);
 });
+
+test("runCheck dispatches when raw note is 404, ignores transient 503, and defers when runs API fails", async () => {
+  let dispatched = 0;
+  const makeFetch = ({ rawStatus = 200, summaryStatus = 200, runsStatus = 200 }) => async (url, init = {}) => {
+    const s = String(url);
+    if (s.includes("/releases/latest")) {
+      return new Response(null, { status: 302, headers: { location: "https://github.com/openai/codex/releases/tag/rust-v0.180.0" } });
+    }
+    if (s.includes("releases.atom")) return new Response("", { status: 200 });
+    if (s.startsWith("https://orbit-data.captainxq.me/raw/")) return new Response(null, { status: rawStatus });
+    if (s.startsWith("https://orbit-data.captainxq.me/")) return new Response(null, { status: summaryStatus });
+    if (s.includes("/runs")) {
+      return new Response(JSON.stringify({ workflow_runs: [] }), { status: runsStatus });
+    }
+    if (s.includes("/dispatches") && init.method === "POST") {
+      dispatched++;
+      return new Response(null, { status: 204 });
+    }
+    return new Response(null, { status: 404 });
+  };
+
+  const env = { GITHUB_DISPATCH_TOKEN: "test-token" };
+  // Missing raw note alone triggers dispatch
+  const missRaw = await runCheck(env, makeFetch({ rawStatus: 404 }));
+  assert.equal(missRaw.action, "dispatched");
+  assert.equal(dispatched, 1);
+
+  // Transient CDN 503 does not falsely trigger dispatch
+  const cdnErr = await runCheck(env, makeFetch({ summaryStatus: 503 }));
+  assert.equal(cdnErr.action, "noop");
+  assert.equal(dispatched, 1);
+
+  // When workflow runs API fails, defer dispatch conservatively
+  const runsErr = await runCheck(env, makeFetch({ summaryStatus: 404, runsStatus: 500 }));
+  assert.equal(runsErr.action, "already-running");
+  assert.equal(dispatched, 1);
+});

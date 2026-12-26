@@ -40,14 +40,18 @@ pub struct NetworkDiagnose {
 struct SystemProxyInfo {
     url: Option<String>,
     bypass: Option<String>,
+    unsupported: Option<String>,
 }
 
 const SYS_PROXY_TTL: Duration = Duration::from_secs(5);
+const USER_AGENT: &str = concat!("Orbit/", env!("CARGO_PKG_VERSION"));
 
-fn cached_system_proxy() -> SystemProxyInfo {
+fn cached_system_proxy_inner(force_refresh: bool) -> SystemProxyInfo {
     static CACHE: OnceLock<Mutex<Option<(Instant, SystemProxyInfo)>>> = OnceLock::new();
     let lock = CACHE.get_or_init(|| Mutex::new(None));
-    if let Ok(guard) = lock.lock() {
+    // Hold the mutex across probe_system_proxy so concurrent cold-start checks coalesce into a single reg/scutil probe.
+    let mut guard = lock.lock().unwrap_or_else(|e| e.into_inner());
+    if !force_refresh {
         if let Some((at, info)) = guard.as_ref() {
             if at.elapsed() < SYS_PROXY_TTL {
                 return info.clone();
@@ -55,35 +59,44 @@ fn cached_system_proxy() -> SystemProxyInfo {
         }
     }
     let fresh = probe_system_proxy();
-    if let Ok(mut guard) = lock.lock() {
-        *guard = Some((Instant::now(), fresh.clone()));
-    }
+    *guard = Some((Instant::now(), fresh.clone()));
     fresh
+}
+
+fn cached_system_proxy() -> SystemProxyInfo {
+    cached_system_proxy_inner(false)
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct ClientCacheKey {
     mode: String,
     bypass: Option<String>,
+    env_sig: Option<String>,
 }
 
 fn cached_client(mode: &str, bypass: Option<&str>) -> Result<reqwest::blocking::Client> {
     static CLIENT_CACHE: OnceLock<Mutex<Option<(ClientCacheKey, reqwest::blocking::Client)>>> =
         OnceLock::new();
+    let env_sig = if mode.is_empty() {
+        process_env_proxy()
+    } else {
+        None
+    };
     let key = ClientCacheKey {
         mode: mode.to_owned(),
         bypass: bypass.map(str::to_owned),
+        env_sig,
     };
     let lock = CLIENT_CACHE.get_or_init(|| Mutex::new(None));
-    if let Ok(guard) = lock.lock() {
-        if let Some((k, client)) = guard.as_ref() {
-            if *k == key {
-                return Ok(client.clone());
-            }
+    // Serialize client construction on cache miss so concurrent callers share one pooled client.
+    let mut guard = lock.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some((k, client)) = guard.as_ref() {
+        if *k == key {
+            return Ok(client.clone());
         }
     }
     let mut b = reqwest::blocking::Client::builder()
-        .user_agent("Orbit/0.2")
+        .user_agent(USER_AGENT)
         .timeout(Duration::from_secs(15))
         .connect_timeout(Duration::from_secs(6))
         .redirect(reqwest::redirect::Policy::none());
@@ -97,9 +110,7 @@ fn cached_client(mode: &str, bypass: Option<&str>) -> Result<reqwest::blocking::
         );
     }
     let built = b.build().map_err(|_| "网络初始化失败")?;
-    if let Ok(mut guard) = lock.lock() {
-        *guard = Some((key, built.clone()));
-    }
+    *guard = Some((key, built.clone()));
     Ok(built)
 }
 
@@ -181,8 +192,11 @@ impl Network {
             }
             "direct" => (input.into(), "直连"),
             _ => {
-                let u =
+                let mut u =
                     reqwest::Url::parse(input).map_err(|_| "代理格式应为 http://127.0.0.1:端口")?;
+                if u.host_str() == Some("localhost") {
+                    let _ = u.set_host(Some("127.0.0.1"));
+                }
                 if u.scheme() != "http"
                     || u.host_str() != Some("127.0.0.1")
                     || u.port_or_known_default() == Some(0)
@@ -217,6 +231,8 @@ impl Network {
         let address = if self.mode.is_empty() {
             env::var("HTTPS_PROXY")
                 .or_else(|_| env::var("https_proxy"))
+                .or_else(|_| env::var("HTTP_PROXY"))
+                .or_else(|_| env::var("http_proxy"))
                 .or_else(|_| env::var("ALL_PROXY"))
                 .or_else(|_| env::var("all_proxy"))
                 .unwrap_or_default()
@@ -237,6 +253,60 @@ impl Network {
             Duration::from_millis(800),
         )
         .is_err()
+    }
+
+    /// Real reachability check for queued updates after a network failure:
+    /// 1) Fast-fails if the configured loopback proxy port is down;
+    /// 2) Otherwise runs a short 3s HEAD probe against the tool's version host,
+    ///    coalesced per (route, host) over a 2s window so batch failures never spam probes.
+    pub fn probe_source_down(&self, tool: Tool) -> bool {
+        if self.disconnected(tool) {
+            return true;
+        }
+        let host = tool.version_host();
+        let probe_url = match host {
+            "registry.npmjs.org" => "https://registry.npmjs.org/-/ping",
+            "github.com" => "https://github.com",
+            "downloads.claude.ai" => "https://downloads.claude.ai/claude-code-releases/latest",
+            _ => "https://github.com",
+        };
+        let cache_key = (
+            self.mode.clone(),
+            self.bypass.clone(),
+            host.to_owned(),
+        );
+        static PROBE_CACHE: OnceLock<
+            Mutex<std::collections::HashMap<(String, Option<String>, String), (Instant, bool)>>,
+        > = OnceLock::new();
+        let lock = PROBE_CACHE.get_or_init(|| Mutex::new(std::collections::HashMap::new()));
+        if let Ok(map) = lock.lock() {
+            if let Some((at, down)) = map.get(&cache_key) {
+                if at.elapsed() < Duration::from_secs(2) {
+                    return *down;
+                }
+            }
+        }
+        let mut b = reqwest::blocking::Client::builder()
+            .user_agent(USER_AGENT)
+            .timeout(Duration::from_secs(3))
+            .connect_timeout(Duration::from_secs(2))
+            .redirect(reqwest::redirect::Policy::none());
+        if self.mode == "direct" {
+            b = b.no_proxy();
+        } else if !self.mode.is_empty() {
+            let Ok(p) = reqwest::Proxy::all(&self.mode) else {
+                return false;
+            };
+            b = b.proxy(p.no_proxy(self.bypass.as_deref().and_then(reqwest::NoProxy::from_string)));
+        }
+        let Ok(client) = b.build() else {
+            return false;
+        };
+        let down = client.head(probe_url).send().is_err();
+        if let Ok(mut map) = lock.lock() {
+            map.insert(cache_key, (Instant::now(), down));
+        }
+        down
     }
 
     // The probe is only for the HTTPS source used by the queued tool.
@@ -267,7 +337,7 @@ impl Network {
             attempt.follow()
         });
         let mut b = reqwest::blocking::Client::builder()
-            .user_agent("Orbit/0.2")
+            .user_agent(USER_AGENT)
             .timeout(Duration::from_secs(timeout_secs))
             .connect_timeout(Duration::from_secs(10))
             .redirect(policy);
@@ -284,6 +354,24 @@ impl Network {
     }
 
     pub fn meter_upstream(&self) -> Option<(Option<(String, u16)>, Option<String>)> {
+        // Skip loopback metering if bypass list contains CIDR ranges or host:port rules that
+        // the lightweight domain-suffix matcher cannot faithfully preserve.
+        if let Some(ref bp) = self.bypass {
+            let has_complex = bp.split(',').any(|raw| {
+                let item = raw.trim();
+                if item.is_empty() {
+                    return false;
+                }
+                if item.contains('/') {
+                    return true;
+                }
+                // Bare host:port (excluding bare IPv6 literals which have >= 2 colons)
+                item.matches(':').count() == 1 && !item.starts_with('[')
+            });
+            if has_complex {
+                return None;
+            }
+        }
         if self.mode == "direct" {
             return Some((None, None));
         }
@@ -428,10 +516,31 @@ fn is_loopback_proxy_unreachable(endpoint: &str) -> bool {
     .is_err()
 }
 
+#[cfg(test)]
 pub(crate) fn diagnose_proxy_hint(
     input_mode: &str,
     env_proxy: Option<&str>,
     sys_proxy: Option<&str>,
+    loopback_down: bool,
+    core_ok: bool,
+    extra_ok: bool,
+) -> Option<String> {
+    diagnose_proxy_hint_ext(
+        input_mode,
+        env_proxy,
+        sys_proxy,
+        None,
+        loopback_down,
+        core_ok,
+        extra_ok,
+    )
+}
+
+fn diagnose_proxy_hint_ext(
+    input_mode: &str,
+    env_proxy: Option<&str>,
+    sys_proxy: Option<&str>,
+    unsupported_sys_proxy: Option<&str>,
     loopback_down: bool,
     core_ok: bool,
     extra_ok: bool,
@@ -451,24 +560,35 @@ pub(crate) fn diagnose_proxy_hint(
                 );
             }
         }
-        if env_proxy.is_none() && sys_proxy.is_some() {
-            return Some("Orbit 已自动接管系统代理；终端未设环境变量时可能与此结果不同".into());
-        }
-        if env_proxy.is_none() && sys_proxy.is_none() && !core_ok {
-            return Some("未检测到系统或进程代理；若使用代理，请开启系统代理、TUN 或手动填端口".into());
+        if env_proxy.is_none() && sys_proxy.is_none() {
+            if let Some(reason) = unsupported_sys_proxy {
+                if !core_ok {
+                    return Some(reason.to_owned());
+                }
+            }
+            if !core_ok {
+                return Some(
+                    "未检测到系统或进程代理；若使用代理，请开启系统代理、TUN 或手动填端口".into(),
+                );
+            }
         }
     }
     if core_ok && !extra_ok {
         return Some("核心源可达，部分扩展源受限；对应工具检查或中文摘要将自动回退原文".into());
     }
+    if input_mode == "auto" && env_proxy.is_none() && sys_proxy.is_some() {
+        return Some("Orbit 已自动接管系统代理；终端未设环境变量时可能与此结果不同".into());
+    }
     None
 }
 
 pub fn diagnose(input: &str) -> Result<NetworkDiagnose> {
+    // Force a fresh system proxy probe on explicit diagnostics so recent proxy toggles show up immediately.
+    let fresh_sys = cached_system_proxy_inner(true);
     let net = Network::new(input)?;
     let client = net.client()?;
     let env_proxy = process_env_proxy();
-    let system_proxy = cached_system_proxy()
+    let system_proxy = fresh_sys
         .url
         .as_deref()
         .and_then(redact_proxy_endpoint);
@@ -508,10 +628,12 @@ pub fn diagnose(input: &str) -> Result<NetworkDiagnose> {
                     label,
                     ok,
                     ms: Some(t0.elapsed().as_millis() as u64),
-                    detail: if ok {
-                        None
-                    } else {
+                    detail: if !ok {
                         Some(format!("HTTP {code}"))
+                    } else if allow_not_found && code == 404 {
+                        Some("域名可达".into())
+                    } else {
+                        None
                     },
                 }
             }
@@ -589,10 +711,11 @@ pub fn diagnose(input: &str) -> Result<NetworkDiagnose> {
         .iter()
         .filter(|p| !matches!(p.id, "npm" | "github"))
         .all(|p| p.ok);
-    let hint = diagnose_proxy_hint(
+    let hint = diagnose_proxy_hint_ext(
         input,
         env_proxy.as_deref(),
         system_proxy.as_deref(),
+        fresh_sys.unsupported.as_deref(),
         loopback_down,
         core_ok,
         extra_ok,
@@ -628,14 +751,16 @@ fn parse_reg_value(output: &str, field: &str) -> Option<String> {
 
 #[cfg(windows)]
 fn probe_system_proxy() -> SystemProxyInfo {
+    let empty = SystemProxyInfo {
+        url: None,
+        bypass: None,
+        unsupported: None,
+    };
     let Some(sys_root) = env::var_os("SystemRoot") else {
-        return SystemProxyInfo {
-            url: None,
-            bypass: None,
-        };
+        return empty;
     };
     let reg = std::path::PathBuf::from(sys_root).join("System32/reg.exe");
-    // Single reg query fetches ProxyEnable, ProxyServer, and ProxyOverride together.
+    // Single reg query fetches ProxyEnable, ProxyServer, ProxyOverride, and AutoConfigURL together.
     let Ok(out) = crate::engine::probe(
         crate::engine::quiet(&reg).args([
             "query",
@@ -643,30 +768,43 @@ fn probe_system_proxy() -> SystemProxyInfo {
         ]),
         3,
     ) else {
-        return SystemProxyInfo {
-            url: None,
-            bypass: None,
-        };
+        return empty;
     };
     if !out.status.success() {
-        return SystemProxyInfo {
-            url: None,
-            bypass: None,
-        };
+        return empty;
     }
-    if parse_reg_value(&out.out, "ProxyEnable").as_deref() != Some("0x1") {
-        return SystemProxyInfo {
-            url: None,
-            bypass: None,
-        };
-    }
-    let url = parse_reg_value(&out.out, "ProxyServer").and_then(|v| parse_proxy_server(&v));
+    let enabled = parse_reg_value(&out.out, "ProxyEnable").as_deref() == Some("0x1");
+    let raw_server = parse_reg_value(&out.out, "ProxyServer");
+    let url = if enabled {
+        raw_server.as_deref().and_then(parse_proxy_server)
+    } else {
+        None
+    };
     let bypass = if url.is_some() {
         parse_reg_value(&out.out, "ProxyOverride")
     } else {
         None
     };
-    SystemProxyInfo { url, bypass }
+    let unsupported = if url.is_none() {
+        if enabled
+            && raw_server
+                .as_deref()
+                .is_some_and(|s| s.to_ascii_lowercase().contains("socks"))
+        {
+            Some("仅检测到纯 SOCKS 系统代理；建议在代理客户端开启混合 HTTP 端口、TUN 模式或手动填写 HTTP 端口".into())
+        } else if parse_reg_value(&out.out, "AutoConfigURL").is_some() {
+            Some("检测到系统 PAC 自动配置脚本；若连通受限，建议开启系统 HTTP 代理或手动填写本地端口".into())
+        } else {
+            None
+        }
+    } else {
+        None
+    };
+    SystemProxyInfo {
+        url,
+        bypass,
+        unsupported,
+    }
 }
 
 fn parse_proxy_server(raw: &str) -> Option<String> {
@@ -708,20 +846,19 @@ fn parse_proxy_server(raw: &str) -> Option<String> {
 
 #[cfg(target_os = "macos")]
 fn probe_system_proxy() -> SystemProxyInfo {
+    let empty = SystemProxyInfo {
+        url: None,
+        bypass: None,
+        unsupported: None,
+    };
     let Ok(out) = crate::engine::probe(
         crate::engine::quiet(std::path::Path::new("/usr/sbin/scutil")).arg("--proxy"),
         3,
     ) else {
-        return SystemProxyInfo {
-            url: None,
-            bypass: None,
-        };
+        return empty;
     };
     if !out.status.success() {
-        return SystemProxyInfo {
-            url: None,
-            bypass: None,
-        };
+        return empty;
     }
     parse_macos_scutil_proxy(&out.out)
 }
@@ -734,6 +871,8 @@ fn parse_macos_scutil_proxy(raw: &str) -> SystemProxyInfo {
     let mut https_en = false;
     let mut https_host = None;
     let mut https_port = None;
+    let mut socks_en = false;
+    let mut pac_en = false;
     let mut in_exceptions = false;
     let mut exceptions: Vec<String> = Vec::new();
     for line in raw.lines() {
@@ -763,6 +902,8 @@ fn parse_macos_scutil_proxy(raw: &str) -> SystemProxyInfo {
             "HTTPSEnable" => https_en = val == "1",
             "HTTPSProxy" if !val.is_empty() => https_host = Some(val),
             "HTTPSPort" if !val.is_empty() => https_port = Some(val),
+            "SOCKSEnable" => socks_en = val == "1",
+            "ProxyAutoConfigEnable" => pac_en = val == "1",
             "ExceptionsList" if val.contains('<') || val.contains('{') => in_exceptions = true,
             _ => {}
         }
@@ -789,7 +930,22 @@ fn parse_macos_scutil_proxy(raw: &str) -> SystemProxyInfo {
     } else {
         None
     };
-    SystemProxyInfo { url, bypass }
+    let unsupported = if url.is_none() {
+        if socks_en {
+            Some("仅检测到纯 SOCKS 系统代理；建议在代理客户端开启混合 HTTP 端口、TUN 模式或手动填写 HTTP 端口".into())
+        } else if pac_en {
+            Some("检测到系统 PAC 自动配置脚本；若连通受限，建议开启系统 HTTP 代理或手动填写本地端口".into())
+        } else {
+            None
+        }
+    } else {
+        None
+    };
+    SystemProxyInfo {
+        url,
+        bypass,
+        unsupported,
+    }
 }
 
 #[cfg(not(any(windows, target_os = "macos")))]
@@ -797,6 +953,7 @@ fn probe_system_proxy() -> SystemProxyInfo {
     SystemProxyInfo {
         url: None,
         bypass: None,
+        unsupported: None,
     }
 }
 
@@ -1077,9 +1234,32 @@ mod tests {
         .unwrap();
         assert!(sys_takeover.contains("接管系统代理"));
 
-        // Core ok, extra limited
-        let partial = diagnose_proxy_hint("direct", None, None, false, true, false).unwrap();
+        // Core ok, extra limited (even under system proxy, must not be shadowed)
+        let partial = diagnose_proxy_hint(
+            "auto",
+            None,
+            Some("http://127.0.0.1:7897"),
+            false,
+            true,
+            false,
+        )
+        .unwrap();
         assert!(partial.contains("回退原文"));
+
+        // Localhost manual proxy normalizes cleanly to 127.0.0.1
+        assert!(Network::new("http://localhost:7897").is_ok());
+
+        // Complex bypass rules (CIDR / port) skip loopback meter to avoid misrouting
+        let mut complex = Network::new("http://127.0.0.1:7897").unwrap();
+        complex.bypass = Some("10.0.0.0/8,corp.local".into());
+        assert!(complex.meter_upstream().is_none());
+
+        // macOS SOCKS-only and PAC system proxies surface clear unsupported hints
+        let socks_info = parse_macos_scutil_proxy("<dictionary> {\n  HTTPEnable : 0\n  SOCKSEnable : 1\n}\n");
+        assert!(socks_info.url.is_none());
+        assert!(socks_info.unsupported.as_deref().unwrap().contains("SOCKS"));
+        let pac_info = parse_macos_scutil_proxy("<dictionary> {\n  HTTPEnable : 0\n  ProxyAutoConfigEnable : 1\n}\n");
+        assert!(pac_info.unsupported.as_deref().unwrap().contains("PAC"));
 
         // Clean direct success needs no hint
         assert_eq!(

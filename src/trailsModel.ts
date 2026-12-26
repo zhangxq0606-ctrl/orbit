@@ -174,7 +174,8 @@ function diffDaysIso(a: string, b: string): number {
 }
 
 function enumerateDates(start: string, end: string): string[] {
-  const span = Math.max(0, Math.min(366, diffDaysIso(start, end)));
+  // Generous 10-year safety cap so multi-year "all" ledgers are never truncated at 366 days.
+  const span = Math.max(0, Math.min(3650, diffDaysIso(start, end)));
   const out: string[] = [];
   for (let i = 0; i <= span; i++) {
     out.push(addDaysIso(start, i));
@@ -221,7 +222,7 @@ export function buildTrailsView(
     );
     if (earliest && earliest <= endDate) {
       const span = diffDaysIso(earliest, endDate);
-      startDate = span > 365 ? addDaysIso(endDate, -365) : earliest;
+      startDate = span > 3650 ? addDaysIso(endDate, -3650) : earliest;
     } else {
       startDate = addDaysIso(endDate, -29);
     }
@@ -310,8 +311,7 @@ export function buildTrailsView(
           total,
         })),
     }))
-    .sort((a, b) => b.total - a.total || b.sessions - a.sessions)
-    .slice(0, 8);
+    .sort((a, b) => b.total - a.total || b.sessions - a.sessions);
 
   const projectFilteredRecords = focusProject
     ? allTokenRecords.filter((r) => (r.project || "") === focusProject)
@@ -455,18 +455,18 @@ export function buildTrailsView(
   }
 
   const activeDayFlags = dayColumns.map((d) => d.total > 0 || d.sessions > 0);
-  if (!focusTool && !focusProject) {
-    const activityOnlySet = new Set<string>(activityOnly.map((a) => a.id));
-    for (const r of inWindowRecords) {
-      const tok = r.input + r.output + r.cacheRead + r.cacheWrite;
-      if (tok === 0 && activityOnlySet.has(r.tool) && r.sessions > 0) {
-        totalSessions += r.sessions;
-        const idx = dateIdx.get(r.date);
-        if (idx !== undefined) {
-          dayColumns[idx].sessions += r.sessions;
-          activeDayFlags[idx] = true;
-        }
-      }
+  // Count zero-token activity sessions for ALL tools (including tools that also have token-bearing
+  // sessions) so mixed sessions are never dropped from totalSessions, activeDays, or streaks.
+  for (const r of inWindowRecords) {
+    const tok = r.input + r.output + r.cacheRead + r.cacheWrite;
+    if (tok !== 0 || r.sessions <= 0) continue;
+    if (focusTool && r.tool !== focusTool) continue;
+    if (focusProject && (r.project || "") !== focusProject) continue;
+    totalSessions += r.sessions;
+    const idx = dateIdx.get(r.date);
+    if (idx !== undefined) {
+      dayColumns[idx].sessions += r.sessions;
+      activeDayFlags[idx] = true;
     }
   }
 
@@ -521,24 +521,26 @@ export function buildTrailsView(
   }
 
   // 24-hour circadian totals & peak 3-hour window (respecting both focusTool and focusProject)
+  // Always rank peak window by real tokens when any token data exists; fall back to session count only when zero tokens exist.
   const hourlyTotals = new Array<number>(24).fill(0);
-  const hourScores = new Array<number>(24).fill(0);
+  const hourlySessions = new Array<number>(24).fill(0);
   for (const h of inWindowHourly) {
     if (focusTool && h.tool !== focusTool) continue;
     if (focusProject && (h.project || "") !== focusProject) continue;
     if (h.hour >= 0 && h.hour < 24) {
       hourlyTotals[h.hour] += h.total;
-      hourScores[h.hour] += h.total > 0 ? h.total : h.sessions * 1000;
+      hourlySessions[h.hour] += h.sessions;
     }
   }
   const maxHourTotal = hourlyTotals.reduce((m, v) => (v > m ? v : m), 0);
+  const scoreSource = maxHourTotal > 0 ? hourlyTotals : hourlySessions;
   let bestHour = -1;
   let bestScore = 0;
   for (let start = 0; start < 24; start++) {
     const sum =
-      hourScores[start] +
-      hourScores[(start + 1) % 24] +
-      hourScores[(start + 2) % 24];
+      scoreSource[start] +
+      scoreSource[(start + 1) % 24] +
+      scoreSource[(start + 2) % 24];
     if (sum > bestScore) {
       bestScore = sum;
       bestHour = start;

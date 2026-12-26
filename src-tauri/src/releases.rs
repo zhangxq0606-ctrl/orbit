@@ -3,8 +3,37 @@ use crate::{
     network::Network,
 };
 use serde::Serialize;
+use std::{
+    collections::HashMap,
+    sync::{Mutex, OnceLock},
+    time::{Duration, Instant},
+};
 
 const GITHUB_FEED_MAX_BYTES: u64 = 1_500_000;
+const ATOM_CACHE_TTL: Duration = Duration::from_secs(120);
+
+fn fetch_github_atom_cached(repo: &str, net: &Network) -> Result<String> {
+    static ATOM_CACHE: OnceLock<Mutex<HashMap<(String, &'static str), (Instant, String)>>> =
+        OnceLock::new();
+    let key = (repo.to_owned(), net.label);
+    let lock = ATOM_CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+    if let Ok(map) = lock.lock() {
+        if let Some((at, xml)) = map.get(&key) {
+            if at.elapsed() < ATOM_CACHE_TTL {
+                return Ok(xml.clone());
+            }
+        }
+    }
+    let atom_url = format!("https://github.com/{repo}/releases.atom");
+    let xml = response_text(net, &atom_url, GITHUB_FEED_MAX_BYTES)?;
+    if let Ok(mut map) = lock.lock() {
+        if map.len() >= 16 {
+            map.retain(|_, (at, _)| at.elapsed() < ATOM_CACHE_TTL);
+        }
+        map.insert(key, (Instant::now(), xml.clone()));
+    }
+    Ok(xml)
+}
 
 #[derive(Serialize, Debug, Clone)]
 pub struct Note {
@@ -360,9 +389,8 @@ pub fn one(t: Tool, s: &str, net: &Network) -> Result<Note> {
         return Ok(note);
     }
 
-    // 2. Fallback to github.com/<repo>/releases.atom (not subject to api.github.com 60 req/hr IP limit).
-    let atom_url = format!("https://github.com/{repo}/releases.atom");
-    if let Ok(xml) = response_text(net, &atom_url, GITHUB_FEED_MAX_BYTES) {
+    // 2. Fallback to github.com/<repo>/releases.atom (short repo-level cache, no api.github.com 60 req/hr limit).
+    if let Ok(xml) = fetch_github_atom_cached(repo, net) {
         if let Some(note) = parse_github_atom(&xml, p, &ver) {
             return Ok(note);
         }

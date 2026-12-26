@@ -13,13 +13,14 @@ use std::{
         Arc, Mutex,
     },
     thread::{self, JoinHandle},
-    time::{Duration, SystemTime, UNIX_EPOCH},
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
 const MAX_TUNNELS: usize = 32;
 const MAX_HEAD_BYTES: usize = 16 * 1024;
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 const IO_TIMEOUT: Duration = Duration::from_secs(60);
+const POLL_SLICE: Duration = Duration::from_secs(5);
 
 static NONCE_COUNTER: AtomicU64 = AtomicU64::new(1);
 
@@ -370,77 +371,103 @@ fn split_host_port(authority: &str, default_port: u16) -> Option<(String, u16)> 
     }
 }
 
+fn register_socket(
+    registry: &Arc<Mutex<SocketRegistry>>,
+    stream: &TcpStream,
+) -> Option<SocketEntryGuard> {
+    let mut reg = registry.lock().ok()?;
+    let id = reg.register(stream)?;
+    Some(SocketEntryGuard {
+        id,
+        registry: registry.clone(),
+    })
+}
+
+fn is_timeout_err(err: &io::Error) -> bool {
+    matches!(
+        err.kind(),
+        io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut
+    )
+}
+
 fn relay_counting(
     mut client: TcpStream,
     mut upstream: TcpStream,
     client_tail: &[u8],
     counter: &Arc<AtomicU64>,
-    registry: &Arc<Mutex<SocketRegistry>>,
+    _c_guard: SocketEntryGuard,
+    _u_guard: SocketEntryGuard,
     stop: &Arc<AtomicBool>,
 ) -> io::Result<()> {
-    let _ = client.set_read_timeout(Some(IO_TIMEOUT));
+    // Use short read slices + shared bidirectional last-activity timestamp so a long one-way
+    // download (>60s without upstream writes) is never killed prematurely, while genuine idle
+    // stalls (>60s with zero traffic in either direction) or cancellations still terminate cleanly.
+    let _ = client.set_read_timeout(Some(POLL_SLICE));
     let _ = client.set_write_timeout(Some(IO_TIMEOUT));
-    let _ = upstream.set_read_timeout(Some(IO_TIMEOUT));
+    let _ = upstream.set_read_timeout(Some(POLL_SLICE));
     let _ = upstream.set_write_timeout(Some(IO_TIMEOUT));
-
-    let (_c_guard, _u_guard) = match registry.lock() {
-        Ok(mut reg) => {
-            let Some(cid) = reg.register(&client) else {
-                return Ok(());
-            };
-            let Some(uid) = reg.register(&upstream) else {
-                reg.unregister(cid);
-                return Ok(());
-            };
-            (
-                SocketEntryGuard {
-                    id: cid,
-                    registry: registry.clone(),
-                },
-                SocketEntryGuard {
-                    id: uid,
-                    registry: registry.clone(),
-                },
-            )
-        }
-        Err(_) => return Ok(()),
-    };
 
     if !client_tail.is_empty() {
         upstream.write_all(client_tail)?;
     }
 
+    let start = Instant::now();
+    let last_activity = Arc::new(AtomicU64::new(0));
+    let idle_limit_ms = IO_TIMEOUT.as_millis() as u64;
+
     let mut c_read = client.try_clone()?;
     let mut u_write = upstream.try_clone()?;
     let stop_up = stop.clone();
+    let act_up = last_activity.clone();
     let up_thread = thread::spawn(move || {
         let mut buf = [0u8; 16 * 1024];
         while !stop_up.load(Ordering::Relaxed) {
             match c_read.read(&mut buf) {
-                Ok(0) | Err(_) => break,
+                Ok(0) => {
+                    // Propagate genuine client EOF half-close only.
+                    let _ = u_write.shutdown(Shutdown::Write);
+                    break;
+                }
                 Ok(n) => {
+                    act_up.store(start.elapsed().as_millis() as u64, Ordering::Relaxed);
                     if u_write.write_all(&buf[..n]).is_err() {
                         break;
                     }
                 }
+                Err(ref e) if is_timeout_err(e) => {
+                    let now_ms = start.elapsed().as_millis() as u64;
+                    let last = act_up.load(Ordering::Relaxed);
+                    if now_ms.saturating_sub(last) >= idle_limit_ms {
+                        break;
+                    }
+                }
+                Err(_) => break,
             }
         }
-        let _ = u_write.shutdown(Shutdown::Write);
     });
 
     let mut buf = [0u8; 16 * 1024];
     while !stop.load(Ordering::Relaxed) {
         match upstream.read(&mut buf) {
-            Ok(0) | Err(_) => break,
+            Ok(0) => break,
             Ok(n) => {
+                last_activity.store(start.elapsed().as_millis() as u64, Ordering::Relaxed);
                 counter.fetch_add(n as u64, Ordering::Relaxed);
                 if client.write_all(&buf[..n]).is_err() {
                     break;
                 }
             }
+            Err(ref e) if is_timeout_err(e) => {
+                let now_ms = start.elapsed().as_millis() as u64;
+                let last = last_activity.load(Ordering::Relaxed);
+                if now_ms.saturating_sub(last) >= idle_limit_ms {
+                    break;
+                }
+            }
+            Err(_) => break,
         }
     }
-    // Shut down both sides of client socket so up_thread exits immediately instead of waiting for IO_TIMEOUT.
+    // Shut down both sides so up_thread exits immediately instead of waiting for POLL_SLICE.
     let _ = client.shutdown(Shutdown::Both);
     let _ = upstream.shutdown(Shutdown::Both);
     let _ = up_thread.join();
@@ -459,11 +486,18 @@ fn handle_client(
     if stop.load(Ordering::Relaxed) {
         return Ok(());
     }
+    // Register client socket immediately so cancellation/drop interrupts header reads and handshakes too.
+    let Some(c_guard) = register_socket(registry, &client) else {
+        return Ok(());
+    };
     client.set_nonblocking(false)?;
     client.set_read_timeout(Some(Duration::from_secs(30)))?;
     client.set_write_timeout(Some(Duration::from_secs(30)))?;
 
     let (head, client_tail) = read_http_head(&mut client)?;
+    if stop.load(Ordering::Relaxed) {
+        return Ok(());
+    }
     let head_str = String::from_utf8_lossy(&head);
     let first_line = head_str.lines().next().unwrap_or("");
     let mut parts = first_line.split_whitespace();
@@ -494,6 +528,9 @@ fn handle_client(
                     return Ok(());
                 }
             };
+            let Some(u_guard) = register_socket(registry, &upstream) else {
+                return Ok(());
+            };
             upstream.set_read_timeout(Some(Duration::from_secs(30)))?;
             upstream.set_write_timeout(Some(Duration::from_secs(30)))?;
             let req = format!(
@@ -514,7 +551,7 @@ fn handle_client(
             if !status_ok {
                 return Ok(());
             }
-            return relay_counting(client, upstream, &client_tail, counter, registry, stop);
+            return relay_counting(client, upstream, &client_tail, counter, c_guard, u_guard, stop);
         }
 
         // Prevent local SSRF tunneling to arbitrary loopback services in production builds.
@@ -531,8 +568,11 @@ fn handle_client(
                 return Ok(());
             }
         };
+        let Some(u_guard) = register_socket(registry, &upstream) else {
+            return Ok(());
+        };
         client.write_all(b"HTTP/1.1 200 Connection Established\r\n\r\n")?;
-        return relay_counting(client, upstream, &client_tail, counter, registry, stop);
+        return relay_counting(client, upstream, &client_tail, counter, c_guard, u_guard, stop);
     }
 
     // Plain HTTP request (e.g. GET http://host/path HTTP/1.1)
@@ -555,10 +595,13 @@ fn handle_client(
                 return Ok(());
             }
         };
+        let Some(u_guard) = register_socket(registry, &upstream) else {
+            return Ok(());
+        };
         // Strip Proxy-Authorization & force Connection: close so chained proxies never hang Keep-Alive.
         let rewritten = rewrite_http_head(&head_str, first_line);
         upstream.write_all(rewritten.as_bytes())?;
-        return relay_counting(client, upstream, &client_tail, counter, registry, stop);
+        return relay_counting(client, upstream, &client_tail, counter, c_guard, u_guard, stop);
     }
 
     #[cfg(not(test))]
@@ -581,9 +624,12 @@ fn handle_client(
             return Ok(());
         }
     };
+    let Some(u_guard) = register_socket(registry, &upstream) else {
+        return Ok(());
+    };
     let rewritten = rewrite_http_head(&head_str, &format!("{method} {path} {version}"));
     upstream.write_all(rewritten.as_bytes())?;
-    relay_counting(client, upstream, &client_tail, counter, registry, stop)
+    relay_counting(client, upstream, &client_tail, counter, c_guard, u_guard, stop)
 }
 
 #[cfg(test)]

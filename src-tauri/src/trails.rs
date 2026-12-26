@@ -21,7 +21,7 @@ use std::{
     time::{Instant, SystemTime, UNIX_EPOCH},
 };
 
-const CACHE_SCHEMA: u32 = 4;
+const CACHE_SCHEMA: u32 = 5;
 const MAX_JSONL_LINE_BYTES: usize = 8 * 1024 * 1024;
 const MAX_JSON_FILE_BYTES: u64 = 16 * 1024 * 1024;
 const MAX_ZSTD_UNCOMPRESSED_BYTES: u64 = 256 * 1024 * 1024;
@@ -29,6 +29,11 @@ const MAX_AGY_GEN_BLOB_BYTES: i64 = 2 * 1024 * 1024;
 const MAX_AGY_STEP_META_BYTES: i64 = 256 * 1024;
 const MAX_AGY_TRAJ_META_BYTES: i64 = 512 * 1024;
 const MAX_FILES_PER_TOOL: usize = 6000;
+const MAX_SCAN_CANDIDATES: usize = 50_000;
+const MAX_CACHE_BYTES: u64 = 64 * 1024 * 1024;
+const MAX_PARSE_WORKERS: usize = 4;
+
+type ParseResult = std::result::Result<Vec<HourModelBucket>, ()>;
 
 static TRAILS_SCAN_LOCK: Mutex<()> = Mutex::new(());
 static CACHE_TMP_SEQ: AtomicU64 = AtomicU64::new(0);
@@ -51,11 +56,17 @@ pub(crate) struct HourModelBucket {
 struct CachedFileEntry {
     tool: String,
     mtime: u64,
+    #[serde(default)]
+    mtime_nanos: u32,
     size: u64,
     #[serde(default)]
     wal_mtime: u64,
     #[serde(default)]
+    wal_mtime_nanos: u32,
+    #[serde(default)]
     wal_size: u64,
+    #[serde(default)]
+    retry: bool,
     buckets: Vec<HourModelBucket>,
 }
 
@@ -261,23 +272,27 @@ fn clean_model_name(raw: &str) -> String {
     if trimmed.is_empty() {
         return "unknown".into();
     }
-    let short = trimmed.rsplit('/').next().unwrap_or(trimmed).trim();
+    let short = trimmed
+        .rsplit(['/', '\\'])
+        .next()
+        .unwrap_or(trimmed)
+        .trim();
     let base = if short.is_empty() { trimmed } else { short };
     base.chars().take(64).collect()
 }
 
-fn file_mtime_size(path: &Path) -> Option<(u64, u64)> {
+fn file_sig(path: &Path) -> Option<(u64, u32, u64)> {
     let meta = fs::metadata(path).ok()?;
     if !meta.is_file() {
         return None;
     }
-    let mtime = meta
+    let (mtime, mtime_nanos) = meta
         .modified()
         .ok()
         .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
-        .map(|d| d.as_secs())
-        .unwrap_or(0);
-    Some((mtime, meta.len()))
+        .map(|d| (d.as_secs(), d.subsec_nanos()))
+        .unwrap_or((0, 0));
+    Some((mtime, mtime_nanos, meta.len()))
 }
 
 fn collect_files(
@@ -309,6 +324,24 @@ fn collect_files(
             out.push(path);
         }
     }
+}
+
+/// Keep the newest `limit` files by modification time so active sessions are never evicted
+/// by older archives when a tool accumulates more than `MAX_FILES_PER_TOOL` files.
+fn cap_newest(files: Vec<PathBuf>, limit: usize) -> Vec<PathBuf> {
+    if files.len() <= limit {
+        return files;
+    }
+    let mut scored: Vec<((u64, u32), PathBuf)> = files
+        .into_iter()
+        .map(|p| {
+            let key = file_sig(&p).map(|(s, ns, _)| (s, ns)).unwrap_or((0, 0));
+            (key, p)
+        })
+        .collect();
+    scored.sort_by(|a, b| b.0.cmp(&a.0));
+    scored.truncate(limit);
+    scored.into_iter().map(|(_, p)| p).collect()
 }
 
 #[derive(Default)]
@@ -377,7 +410,7 @@ impl BucketBuilder {
     }
 }
 
-fn read_lines_bounded<R: BufRead>(mut reader: R, mut on_line: impl FnMut(&str)) {
+fn read_lines_bounded<R: BufRead>(mut reader: R, mut on_line: impl FnMut(&str)) -> bool {
     let mut buf = Vec::with_capacity(8192);
     loop {
         buf.clear();
@@ -387,7 +420,7 @@ fn read_lines_bounded<R: BufRead>(mut reader: R, mut on_line: impl FnMut(&str)) 
             let chunk = match reader.fill_buf() {
                 Ok([]) => break,
                 Ok(c) => c,
-                Err(_) => return,
+                Err(_) => return false,
             };
             saw_any = true;
             if let Some(nl) = chunk.iter().position(|&b| b == b'\n') {
@@ -427,6 +460,7 @@ fn read_lines_bounded<R: BufRead>(mut reader: R, mut on_line: impl FnMut(&str)) 
             }
         }
     }
+    true
 }
 
 fn u64_at(v: &Value, keys: &[&str]) -> u64 {
@@ -461,7 +495,7 @@ fn extract_usage_tuple(u: &Value) -> (u64, u64, u64, u64) {
             "candidatesTokenCount",
         ],
     )
-    .saturating_add(u64_at(u, &["thoughts"]));
+    .saturating_add(u64_at(u, &["thoughts", "thoughtsTokenCount"]));
     let mut cache_r = u64_at(
         u,
         &[
@@ -509,18 +543,19 @@ fn extract_usage_tuple(u: &Value) -> (u64, u64, u64, u64) {
 
 /* ==================== Codex (.jsonl & .jsonl.zst) ==================== */
 
-pub(crate) fn parse_codex_reader<R: BufRead>(
+fn parse_codex_reader_checked<R: BufRead>(
     reader: R,
     fallback_mtime: u64,
     home_dir: Option<&Path>,
-) -> Vec<HourModelBucket> {
+) -> ParseResult {
     let mut builder = BucketBuilder::default();
     let mut current_model = String::from("codex");
     let mut current_project = String::new();
     let mut prev_total: Option<(u64, u64, u64, u64)> = None;
     let mut first_ts: Option<i64> = None;
+    let mut saw_valid_record = false;
 
-    read_lines_bounded(reader, |line| {
+    let io_ok = read_lines_bounded(reader, |line| {
         if !line.contains("\"token_count\"")
             && !line.contains("\"turn_context\"")
             && !line.contains("\"session_meta\"")
@@ -530,6 +565,7 @@ pub(crate) fn parse_codex_reader<R: BufRead>(
         let Ok(obj) = serde_json::from_str::<Value>(line) else {
             return;
         };
+        saw_valid_record = true;
         let ts = obj.get("timestamp").and_then(parse_timestamp_secs);
         if first_ts.is_none() {
             first_ts = ts;
@@ -592,8 +628,24 @@ pub(crate) fn parse_codex_reader<R: BufRead>(
             builder.add_turn(ts_secs, &current_model, &current_project, di, do_, dcr, dcw);
         }
     });
+    if !io_ok {
+        return Err(());
+    }
+    let fallback = if saw_valid_record {
+        first_ts.or(Some(fallback_mtime as i64))
+    } else {
+        None
+    };
+    Ok(builder.finish_single_session(fallback, &current_project))
+}
 
-    builder.finish_single_session(first_ts.or(Some(fallback_mtime as i64)), &current_project)
+#[cfg(test)]
+pub(crate) fn parse_codex_reader<R: BufRead>(
+    reader: R,
+    fallback_mtime: u64,
+    home_dir: Option<&Path>,
+) -> Vec<HourModelBucket> {
+    parse_codex_reader_checked(reader, fallback_mtime, home_dir).unwrap_or_default()
 }
 
 fn extract_codex_last(info: &Value) -> Option<(u64, u64, u64, u64)> {
@@ -605,47 +657,45 @@ fn extract_codex_last(info: &Value) -> Option<(u64, u64, u64, u64)> {
     Some((raw_in.saturating_sub(cache_r), out, cache_r, cache_w))
 }
 
-fn parse_codex_file(path: &Path, mtime: u64, home_dir: Option<&Path>) -> Vec<HourModelBucket> {
-    let Ok(file) = File::open(path) else {
-        return Vec::new();
-    };
+fn parse_codex_file(path: &Path, mtime: u64, home_dir: Option<&Path>) -> ParseResult {
+    let file = File::open(path).map_err(|_| ())?;
     let is_zst = path
         .extension()
         .and_then(|e| e.to_str())
         .is_some_and(|e| e.eq_ignore_ascii_case("zst"));
     if is_zst {
-        let Ok(decoder) = ruzstd::StreamingDecoder::new(file) else {
-            return Vec::new();
-        };
-        parse_codex_reader(
+        let decoder = ruzstd::StreamingDecoder::new(file).map_err(|_| ())?;
+        parse_codex_reader_checked(
             BufReader::new(decoder.take(MAX_ZSTD_UNCOMPRESSED_BYTES)),
             mtime,
             home_dir,
         )
     } else {
-        parse_codex_reader(BufReader::new(file), mtime, home_dir)
+        parse_codex_reader_checked(BufReader::new(file), mtime, home_dir)
     }
 }
 
 /* ==================== Claude Code (.jsonl) ==================== */
 
-pub(crate) fn parse_claude_reader<R: BufRead>(
+fn parse_claude_reader_checked<R: BufRead>(
     reader: R,
     fallback_mtime: u64,
     home_dir: Option<&Path>,
-) -> Vec<HourModelBucket> {
+) -> ParseResult {
     let mut builder = BucketBuilder::default();
     let mut seen_ids: HashSet<String> = HashSet::new();
     let mut current_project = String::new();
     let mut first_ts: Option<i64> = None;
+    let mut saw_valid_record = false;
 
-    read_lines_bounded(reader, |line| {
+    let io_ok = read_lines_bounded(reader, |line| {
         if !line.contains("\"usage\"") && !line.contains("\"cwd\"") {
             return;
         }
         let Ok(obj) = serde_json::from_str::<Value>(line) else {
             return;
         };
+        saw_valid_record = true;
         if let Some(cwd) = obj.get("cwd").and_then(Value::as_str) {
             let p = project_name_from_cwd(cwd, home_dir);
             if !p.is_empty() {
@@ -694,8 +744,24 @@ pub(crate) fn parse_claude_reader<R: BufRead>(
             cache_w,
         );
     });
+    if !io_ok {
+        return Err(());
+    }
+    let fallback = if saw_valid_record {
+        first_ts.or(Some(fallback_mtime as i64))
+    } else {
+        None
+    };
+    Ok(builder.finish_single_session(fallback, &current_project))
+}
 
-    builder.finish_single_session(first_ts.or(Some(fallback_mtime as i64)), &current_project)
+#[cfg(test)]
+pub(crate) fn parse_claude_reader<R: BufRead>(
+    reader: R,
+    fallback_mtime: u64,
+    home_dir: Option<&Path>,
+) -> Vec<HourModelBucket> {
+    parse_claude_reader_checked(reader, fallback_mtime, home_dir).unwrap_or_default()
 }
 
 /* ==================== Gemini CLI (.json & .jsonl) ==================== */
@@ -749,43 +815,39 @@ pub(crate) fn parse_gemini_json_bytes(
     builder.finish_single_session(session_ts.or(Some(fallback_mtime as i64)), &project)
 }
 
-fn parse_gemini_file(path: &Path, mtime: u64, home_dir: Option<&Path>) -> Vec<HourModelBucket> {
+fn parse_gemini_file(path: &Path, mtime: u64, home_dir: Option<&Path>) -> ParseResult {
     if path
         .extension()
         .and_then(|e| e.to_str())
         .is_some_and(|e| e.eq_ignore_ascii_case("json"))
     {
-        let Ok(meta) = fs::metadata(path) else {
-            return Vec::new();
-        };
+        let meta = fs::metadata(path).map_err(|_| ())?;
         if meta.len() > MAX_JSON_FILE_BYTES {
-            return Vec::new();
+            return Ok(Vec::new());
         }
-        let Ok(bytes) = fs::read(path) else {
-            return Vec::new();
-        };
-        parse_gemini_json_bytes(&bytes, mtime, home_dir)
+        let bytes = fs::read(path).map_err(|_| ())?;
+        Ok(parse_gemini_json_bytes(&bytes, mtime, home_dir))
     } else {
-        File::open(path)
-            .map(|f| parse_generic_jsonl_reader(BufReader::new(f), "gemini", mtime, home_dir))
-            .unwrap_or_default()
+        let f = File::open(path).map_err(|_| ())?;
+        parse_generic_jsonl_reader_checked(BufReader::new(f), "gemini", mtime, home_dir)
     }
 }
 
 /* ==================== Generic JSONL (Kimi / Pi / Copilot / Qwen / MiniMax / Qoder / OpenClaw) ==================== */
 
-pub(crate) fn parse_generic_jsonl_reader<R: BufRead>(
+fn parse_generic_jsonl_reader_checked<R: BufRead>(
     reader: R,
     default_model: &str,
     fallback_mtime: u64,
     home_dir: Option<&Path>,
-) -> Vec<HourModelBucket> {
+) -> ParseResult {
     let mut builder = BucketBuilder::default();
     let mut current_model = default_model.to_owned();
     let mut current_project = String::new();
     let mut first_ts: Option<i64> = None;
+    let mut saw_valid_json = false;
 
-    read_lines_bounded(reader, |line| {
+    let io_ok = read_lines_bounded(reader, |line| {
         if !line.contains("usage")
             && !line.contains("Usage")
             && !line.contains("token")
@@ -797,6 +859,7 @@ pub(crate) fn parse_generic_jsonl_reader<R: BufRead>(
         let Ok(obj) = serde_json::from_str::<Value>(line) else {
             return;
         };
+        saw_valid_json = true;
         let ts = obj
             .get("timestamp")
             .or_else(|| obj.get("created_at"))
@@ -862,59 +925,79 @@ pub(crate) fn parse_generic_jsonl_reader<R: BufRead>(
             cache_w,
         );
     });
+    if !io_ok {
+        return Err(());
+    }
+    // Only emit a zero-token fallback session when valid session JSON was actually parsed.
+    let fallback = if saw_valid_json {
+        first_ts.or(Some(fallback_mtime as i64))
+    } else {
+        None
+    };
+    Ok(builder.finish_single_session(fallback, &current_project))
+}
 
-    builder.finish_single_session(first_ts.or(Some(fallback_mtime as i64)), &current_project)
+fn is_sqlite_failure(err: &rusqlite::Error) -> bool {
+    matches!(err, rusqlite::Error::SqliteFailure(_, _))
 }
 
 /* ==================== OpenCode (SQLite read-only) ==================== */
 
-pub(crate) fn parse_opencode_sqlite(path: &Path, home_dir: Option<&Path>) -> Vec<HourModelBucket> {
+pub(crate) fn parse_opencode_sqlite(path: &Path, home_dir: Option<&Path>) -> ParseResult {
     let flags = OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX;
-    let Ok(conn) = Connection::open_with_flags(path, flags) else {
-        return Vec::new();
-    };
+    let conn = Connection::open_with_flags(path, flags).map_err(|_| ())?;
     let _ = conn.busy_timeout(std::time::Duration::from_millis(1500));
     let _ = conn.execute_batch("PRAGMA query_only = ON;");
 
     // Read session -> workspace leaf mapping (strictly sanitized, never full paths)
     let mut session_projects: HashMap<String, String> = HashMap::new();
-    if let Ok(mut s_stmt) = conn.prepare("SELECT id, directory FROM session") {
-        if let Ok(s_rows) = s_stmt.query_map([], |row| {
-            Ok((
-                row.get::<_, String>(0)?,
-                row.get::<_, Option<String>>(1)?.unwrap_or_default(),
-            ))
-        }) {
-            for (sid, dir) in s_rows.flatten() {
-                let p = project_name_from_cwd(&dir, home_dir);
-                if !p.is_empty() {
-                    session_projects.insert(sid, p);
-                }
+    if let Ok(mut s_stmt) = conn.prepare("SELECT id, directory FROM session WHERE id IS NOT NULL") {
+        let s_rows = s_stmt
+            .query_map([], |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, Option<String>>(1)?.unwrap_or_default(),
+                ))
+            })
+            .map_err(|_| ())?;
+        for row in s_rows {
+            let (sid, dir) = match row {
+                Ok(v) => v,
+                Err(ref e) if is_sqlite_failure(e) => return Err(()),
+                Err(_) => continue,
+            };
+            let p = project_name_from_cwd(&dir, home_dir);
+            if !p.is_empty() {
+                session_projects.insert(sid, p);
             }
         }
     }
 
-    let Ok(mut stmt) = conn.prepare(
-        "SELECT session_id, time_created, data FROM message WHERE data LIKE '%\"tokens\"%'",
-    ) else {
-        return Vec::new();
-    };
+    let mut stmt = conn
+        .prepare(
+            "SELECT session_id, time_created, data FROM message WHERE session_id IS NOT NULL AND time_created IS NOT NULL AND data IS NOT NULL AND data LIKE '%\"tokens\"%' ORDER BY time_created ASC",
+        )
+        .map_err(|_| ())?;
 
     let mut map: HashMap<(i64, String, String), HourModelBucket> = HashMap::new();
     let mut seen_sessions: HashSet<String> = HashSet::new();
 
-    let Ok(rows) = stmt.query_map([], |row| {
-        Ok((
-            row.get::<_, String>(0)?,
-            row.get::<_, i64>(1)?,
-            row.get::<_, String>(2)?,
-        ))
-    }) else {
-        return Vec::new();
-    };
+    let rows = stmt
+        .query_map([], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, i64>(1)?,
+                row.get::<_, String>(2)?,
+            ))
+        })
+        .map_err(|_| ())?;
 
-    for row in rows.flatten() {
-        let (session_id, time_created, data) = row;
+    for row in rows {
+        let (session_id, time_created, data) = match row {
+            Ok(v) => v,
+            Err(ref e) if is_sqlite_failure(e) => return Err(()),
+            Err(_) => continue,
+        };
         let Some(ts_secs) = normalize_epoch(time_created) else {
             continue;
         };
@@ -975,29 +1058,27 @@ pub(crate) fn parse_opencode_sqlite(path: &Path, home_dir: Option<&Path>) -> Vec
         }
     }
 
-    map.into_values().collect()
+    Ok(map.into_values().collect())
 }
 
 /* ==================== Hermes Agent (SQLite read-only with dynamic column discovery) ==================== */
 
-pub(crate) fn parse_hermes_sqlite(path: &Path, home_dir: Option<&Path>) -> Vec<HourModelBucket> {
+pub(crate) fn parse_hermes_sqlite(path: &Path, home_dir: Option<&Path>) -> ParseResult {
     let flags = OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX;
-    let Ok(conn) = Connection::open_with_flags(path, flags) else {
-        return Vec::new();
-    };
+    let conn = Connection::open_with_flags(path, flags).map_err(|_| ())?;
     let _ = conn.busy_timeout(std::time::Duration::from_millis(1500));
     let _ = conn.execute_batch("PRAGMA query_only = ON;");
 
     let mut cols: HashSet<String> = HashSet::new();
-    if let Ok(mut info) = conn.prepare("PRAGMA table_info(sessions)") {
-        if let Ok(rows) = info.query_map([], |r| r.get::<_, String>(1)) {
-            for name in rows.flatten() {
-                cols.insert(name.to_ascii_lowercase());
-            }
-        }
+    let mut info = conn.prepare("PRAGMA table_info(sessions)").map_err(|_| ())?;
+    let col_rows = info
+        .query_map([], |r| r.get::<_, String>(1))
+        .map_err(|_| ())?;
+    for row in col_rows {
+        cols.insert(row.map_err(|_| ())?.to_ascii_lowercase());
     }
     if cols.is_empty() {
-        return Vec::new();
+        return Ok(Vec::new());
     }
 
     let pick = |candidates: &[&str], fallback: &str| -> String {
@@ -1020,25 +1101,28 @@ pub(crate) fn parse_hermes_sqlite(path: &Path, home_dir: Option<&Path>) -> Vec<H
         cw = pick(&["cache_write_tokens", "cache_creation_input_tokens"], "0"),
     );
 
-    let Ok(mut stmt) = conn.prepare(&sql) else {
-        return Vec::new();
-    };
+    let mut stmt = conn.prepare(&sql).map_err(|_| ())?;
 
     let mut map: HashMap<(i64, String, String), HourModelBucket> = HashMap::new();
-    let Ok(rows) = stmt.query_map([], |row| {
-        let ts_val: rusqlite::types::Value = row.get(0)?;
-        let model: String = row.get::<_, String>(1).unwrap_or_else(|_| "hermes".into());
-        let cwd: String = row.get::<_, String>(2).unwrap_or_default();
-        let inp: i64 = row.get::<_, i64>(3).unwrap_or(0);
-        let out: i64 = row.get::<_, i64>(4).unwrap_or(0);
-        let cr: i64 = row.get::<_, i64>(5).unwrap_or(0);
-        let cw: i64 = row.get::<_, i64>(6).unwrap_or(0);
-        Ok((ts_val, model, cwd, inp, out, cr, cw))
-    }) else {
-        return Vec::new();
-    };
+    let rows = stmt
+        .query_map([], |row| {
+            let ts_val: rusqlite::types::Value = row.get(0)?;
+            let model: String = row.get::<_, String>(1).unwrap_or_else(|_| "hermes".into());
+            let cwd: String = row.get::<_, String>(2).unwrap_or_default();
+            let inp: i64 = row.get::<_, i64>(3).unwrap_or(0);
+            let out: i64 = row.get::<_, i64>(4).unwrap_or(0);
+            let cr: i64 = row.get::<_, i64>(5).unwrap_or(0);
+            let cw: i64 = row.get::<_, i64>(6).unwrap_or(0);
+            Ok((ts_val, model, cwd, inp, out, cr, cw))
+        })
+        .map_err(|_| ())?;
 
-    for (ts_val, model, cwd, inp, out, cr, cw) in rows.flatten() {
+    for row in rows {
+        let (ts_val, model, cwd, inp, out, cr, cw) = match row {
+            Ok(v) => v,
+            Err(ref e) if is_sqlite_failure(e) => return Err(()),
+            Err(_) => continue,
+        };
         let ts_secs = match ts_val {
             rusqlite::types::Value::Integer(n) => normalize_epoch(n),
             rusqlite::types::Value::Real(f) => normalize_epoch(f as i64),
@@ -1071,7 +1155,7 @@ pub(crate) fn parse_hermes_sqlite(path: &Path, home_dir: Option<&Path>) -> Vec<H
         entry.sessions = entry.sessions.saturating_add(1);
     }
 
-    map.into_values().collect()
+    Ok(map.into_values().collect())
 }
 
 /* ==================== Antigravity (SQLite + Protobuf exact usage) ==================== */
@@ -1365,70 +1449,93 @@ pub(crate) fn parse_agy_sqlite(
     path: &Path,
     mtime: u64,
     home_dir: Option<&Path>,
-) -> Vec<HourModelBucket> {
-    let fallback_activity = || -> Vec<HourModelBucket> {
+) -> ParseResult {
+    let fallback_activity = |project: &str| -> Vec<HourModelBucket> {
         let Some(ts_secs) = normalize_epoch(mtime as i64) else {
             return Vec::new();
         };
         vec![HourModelBucket {
             hour_utc: ts_secs.div_euclid(3_600),
             model: String::new(),
-            project: String::new(),
+            project: project.to_owned(),
             sessions: 1,
             ..Default::default()
         }]
     };
 
-    let Ok(conn) = Connection::open_with_flags(
+    let conn = Connection::open_with_flags(
         path,
         OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
-    ) else {
-        return fallback_activity();
-    };
-    let _ = conn.busy_timeout(std::time::Duration::from_millis(200));
+    )
+    .map_err(|_| ())?;
+    let _ = conn.busy_timeout(std::time::Duration::from_millis(400));
+    let _ = conn.execute_batch("PRAGMA query_only = ON;");
 
     let mut project = String::new();
     let mut created_ts = None;
     if let Ok(mut stmt) = conn.prepare(
-        "SELECT data FROM trajectory_metadata_blob WHERE length(data) <= ?1 LIMIT 1",
+        "SELECT data FROM trajectory_metadata_blob WHERE data IS NOT NULL AND length(data) <= ?1 LIMIT 1",
     ) {
-        if let Ok(blob) = stmt.query_row([MAX_AGY_TRAJ_META_BYTES], |r| r.get::<_, Vec<u8>>(0)) {
-            let (p, ts) = parse_agy_trajectory_meta(&blob, home_dir);
-            project = p;
-            created_ts = ts;
+        match stmt.query_row([MAX_AGY_TRAJ_META_BYTES], |r| r.get::<_, Vec<u8>>(0)) {
+            Ok(blob) => {
+                let (p, ts) = parse_agy_trajectory_meta(&blob, home_dir);
+                project = p;
+                created_ts = ts;
+            }
+            Err(rusqlite::Error::QueryReturnedNoRows) => {}
+            Err(ref e) if is_sqlite_failure(e) => return Err(()),
+            Err(_) => {}
         }
     }
 
     // Collect step timestamps in one pass to avoid per-generation SQL queries
     let mut step_ts: HashMap<i64, i64> = HashMap::new();
     if let Ok(mut stmt) = conn.prepare(
-        "SELECT idx, metadata FROM steps WHERE metadata IS NOT NULL AND length(metadata) <= ?1",
+        "SELECT idx, metadata FROM steps WHERE idx IS NOT NULL AND metadata IS NOT NULL AND length(metadata) <= ?1",
     ) {
-        if let Ok(rows) = stmt.query_map([MAX_AGY_STEP_META_BYTES], |r| {
-            Ok((r.get::<_, i64>(0)?, r.get::<_, Vec<u8>>(1)?))
-        }) {
-            for row in rows.flatten() {
-                if let Some(ts) = extract_pb_timestamp(&row.1) {
-                    step_ts.insert(row.0, ts);
-                }
+        let rows = stmt
+            .query_map([MAX_AGY_STEP_META_BYTES], |r| {
+                Ok((r.get::<_, i64>(0)?, r.get::<_, Vec<u8>>(1)?))
+            })
+            .map_err(|_| ())?;
+        for row in rows {
+            let (idx, blob) = match row {
+                Ok(v) => v,
+                Err(ref e) if is_sqlite_failure(e) => return Err(()),
+                Err(_) => continue,
+            };
+            if let Some(ts) = extract_pb_timestamp(&blob) {
+                step_ts.insert(idx, ts);
             }
         }
     }
 
-    let Ok(mut stmt) =
-        conn.prepare("SELECT data FROM gen_metadata WHERE length(data) <= ?1 ORDER BY idx")
-    else {
-        return fallback_activity();
+    let mut stmt = match conn.prepare(
+        "SELECT data FROM gen_metadata WHERE data IS NOT NULL AND length(data) <= ?1 ORDER BY idx",
+    ) {
+        Ok(s) => s,
+        Err(rusqlite::Error::SqliteFailure(err, _))
+            if err.code == rusqlite::ErrorCode::DatabaseBusy
+                || err.code == rusqlite::ErrorCode::DatabaseLocked =>
+        {
+            return Err(());
+        }
+        Err(_) => return Ok(fallback_activity(&project)),
     };
-    let Ok(rows) = stmt.query_map([MAX_AGY_GEN_BLOB_BYTES], |r| r.get::<_, Vec<u8>>(0)) else {
-        return fallback_activity();
-    };
+    let rows = stmt
+        .query_map([MAX_AGY_GEN_BLOB_BYTES], |r| r.get::<_, Vec<u8>>(0))
+        .map_err(|_| ())?;
 
     let mut map: HashMap<(i64, String, String), HourModelBucket> = HashMap::new();
     let mut first_key: Option<(i64, String, String)> = None;
     let mut last_ts = created_ts.or_else(|| normalize_epoch(mtime as i64));
 
-    for blob in rows.flatten() {
+    for row in rows {
+        let blob = match row {
+            Ok(v) => v,
+            Err(ref e) if is_sqlite_failure(e) => return Err(()),
+            Err(_) => continue,
+        };
         let Some(entry) = parse_agy_gen_blob(&blob) else {
             continue;
         };
@@ -1463,9 +1570,9 @@ pub(crate) fn parse_agy_sqlite(
         if let Some(b) = map.get_mut(&fk) {
             b.sessions = b.sessions.saturating_add(1);
         }
-        map.into_values().collect()
+        Ok(map.into_values().collect())
     } else {
-        fallback_activity()
+        Ok(fallback_activity(&project))
     }
 }
 
@@ -1515,14 +1622,14 @@ fn discover_sources(home: &Path) -> Vec<SourceItem> {
         let name = p.file_name().and_then(|n| n.to_str()).unwrap_or("");
         name.ends_with(".jsonl") || name.ends_with(".jsonl.zst")
     };
-    collect_files(&codex_home.join("sessions"), &is_codex, &mut codex_files, MAX_FILES_PER_TOOL);
+    collect_files(&codex_home.join("sessions"), &is_codex, &mut codex_files, MAX_SCAN_CANDIDATES);
     collect_files(
         &codex_home.join("archived_sessions"),
         &is_codex,
         &mut codex_files,
-        MAX_FILES_PER_TOOL,
+        MAX_SCAN_CANDIDATES,
     );
-    for f in codex_files {
+    for f in cap_newest(codex_files, MAX_FILES_PER_TOOL) {
         push_unique("codex", f, SourceKind::Codex);
     }
 
@@ -1532,8 +1639,8 @@ fn discover_sources(home: &Path) -> Vec<SourceItem> {
         .filter(|p| p.is_absolute())
         .unwrap_or_else(|| home.join(".claude"));
     let mut claude_files = Vec::new();
-    collect_files(&claude_home.join("projects"), &is_jsonl, &mut claude_files, MAX_FILES_PER_TOOL);
-    for f in claude_files {
+    collect_files(&claude_home.join("projects"), &is_jsonl, &mut claude_files, MAX_SCAN_CANDIDATES);
+    for f in cap_newest(claude_files, MAX_FILES_PER_TOOL) {
         push_unique("claude", f, SourceKind::Claude);
     }
 
@@ -1564,8 +1671,8 @@ fn discover_sources(home: &Path) -> Vec<SourceItem> {
         .filter(|p| p.is_absolute())
         .unwrap_or_else(|| home.join(".kimi-code"));
     let mut kimi_files = Vec::new();
-    collect_files(&kimi_home.join("sessions"), &is_jsonl, &mut kimi_files, MAX_FILES_PER_TOOL);
-    for f in kimi_files {
+    collect_files(&kimi_home.join("sessions"), &is_jsonl, &mut kimi_files, MAX_SCAN_CANDIDATES);
+    for f in cap_newest(kimi_files, MAX_FILES_PER_TOOL) {
         push_unique("kimi", f, SourceKind::GenericJsonl("kimi"));
     }
 
@@ -1575,8 +1682,8 @@ fn discover_sources(home: &Path) -> Vec<SourceItem> {
         .filter(|p| p.is_absolute())
         .unwrap_or_else(|| home.join(".pi/agent"));
     let mut pi_files = Vec::new();
-    collect_files(&pi_home.join("sessions"), &is_jsonl, &mut pi_files, MAX_FILES_PER_TOOL);
-    for f in pi_files {
+    collect_files(&pi_home.join("sessions"), &is_jsonl, &mut pi_files, MAX_SCAN_CANDIDATES);
+    for f in cap_newest(pi_files, MAX_FILES_PER_TOOL) {
         push_unique("pi", f, SourceKind::GenericJsonl("pi"));
     }
 
@@ -1590,9 +1697,9 @@ fn discover_sources(home: &Path) -> Vec<SourceItem> {
         &copilot_home.join("session-state"),
         &is_jsonl,
         &mut copilot_files,
-        MAX_FILES_PER_TOOL,
+        MAX_SCAN_CANDIDATES,
     );
-    for f in copilot_files {
+    for f in cap_newest(copilot_files, MAX_FILES_PER_TOOL) {
         push_unique("copilot", f, SourceKind::GenericJsonl("copilot"));
     }
 
@@ -1612,17 +1719,17 @@ fn discover_sources(home: &Path) -> Vec<SourceItem> {
             .and_then(|e| e.to_str())
             .is_some_and(|e| e.eq_ignore_ascii_case("json") || e.eq_ignore_ascii_case("jsonl"))
     };
-    collect_files(&gemini_tmp, &is_gemini_chat, &mut gemini_files, MAX_FILES_PER_TOOL);
-    for f in gemini_files {
+    collect_files(&gemini_tmp, &is_gemini_chat, &mut gemini_files, MAX_SCAN_CANDIDATES);
+    for f in cap_newest(gemini_files, MAX_FILES_PER_TOOL) {
         push_unique("gemini", f, SourceKind::GeminiFile);
     }
 
     // 8. Qwen Code
     let qwen_home = home.join(".qwen");
     let mut qwen_files = Vec::new();
-    collect_files(&qwen_home.join("projects"), &is_jsonl, &mut qwen_files, MAX_FILES_PER_TOOL);
-    collect_files(&qwen_home.join("sessions"), &is_jsonl, &mut qwen_files, MAX_FILES_PER_TOOL);
-    for f in qwen_files {
+    collect_files(&qwen_home.join("projects"), &is_jsonl, &mut qwen_files, MAX_SCAN_CANDIDATES);
+    collect_files(&qwen_home.join("sessions"), &is_jsonl, &mut qwen_files, MAX_SCAN_CANDIDATES);
+    for f in cap_newest(qwen_files, MAX_FILES_PER_TOOL) {
         push_unique("qwen", f, SourceKind::GenericJsonl("qwen"));
     }
 
@@ -1636,21 +1743,21 @@ fn discover_sources(home: &Path) -> Vec<SourceItem> {
         &minimax_home.join("v2/sessions"),
         &is_jsonl,
         &mut minimax_files,
-        MAX_FILES_PER_TOOL,
+        MAX_SCAN_CANDIDATES,
     );
     collect_files(
         &minimax_home.join("sessions"),
         &is_jsonl,
         &mut minimax_files,
-        MAX_FILES_PER_TOOL,
+        MAX_SCAN_CANDIDATES,
     );
     collect_files(
         &home.join(".minimax-code/sessions"),
         &is_jsonl,
         &mut minimax_files,
-        MAX_FILES_PER_TOOL,
+        MAX_SCAN_CANDIDATES,
     );
-    for f in minimax_files {
+    for f in cap_newest(minimax_files, MAX_FILES_PER_TOOL) {
         push_unique("minimax", f, SourceKind::GenericJsonl("minimax"));
     }
 
@@ -1666,15 +1773,15 @@ fn discover_sources(home: &Path) -> Vec<SourceItem> {
     }
     let mut qoder_files = Vec::new();
     for root in qoder_roots {
-        collect_files(&root.join("projects"), &is_jsonl, &mut qoder_files, MAX_FILES_PER_TOOL);
+        collect_files(&root.join("projects"), &is_jsonl, &mut qoder_files, MAX_SCAN_CANDIDATES);
         collect_files(
             &root.join("logs/sessions"),
             &is_jsonl,
             &mut qoder_files,
-            MAX_FILES_PER_TOOL,
+            MAX_SCAN_CANDIDATES,
         );
     }
-    for f in qoder_files {
+    for f in cap_newest(qoder_files, MAX_FILES_PER_TOOL) {
         push_unique("qoder", f, SourceKind::GenericJsonl("qoder"));
     }
 
@@ -1688,15 +1795,15 @@ fn discover_sources(home: &Path) -> Vec<SourceItem> {
         &openclaw_home.join("agents"),
         &is_jsonl,
         &mut openclaw_files,
-        MAX_FILES_PER_TOOL,
+        MAX_SCAN_CANDIDATES,
     );
     collect_files(
         &openclaw_home.join("sessions"),
         &is_jsonl,
         &mut openclaw_files,
-        MAX_FILES_PER_TOOL,
+        MAX_SCAN_CANDIDATES,
     );
-    for f in openclaw_files {
+    for f in cap_newest(openclaw_files, MAX_FILES_PER_TOOL) {
         push_unique("openclaw", f, SourceKind::GenericJsonl("openclaw"));
     }
 
@@ -1746,17 +1853,18 @@ fn discover_sources(home: &Path) -> Vec<SourceItem> {
     }
     let mut agy_files = Vec::new();
     for root in agy_roots {
-        collect_files(&root, &is_db, &mut agy_files, MAX_FILES_PER_TOOL);
+        collect_files(&root, &is_db, &mut agy_files, MAX_SCAN_CANDIDATES);
     }
-    // Deduplicate same-UUID conversation DBs across standalone and T3 directories by keeping
-    // the copy with the newest effective timestamp (main db or WAL) and largest total footprint.
-    let mut best_agy_by_name: HashMap<String, (u64, u64, PathBuf)> = HashMap::new();
+    // Deduplicate same-UUID conversation DBs across standalone and T3 directories BEFORE applying
+    // the newest-N cap so duplicate copies never evict unique sessions.
+    let mut best_agy_by_name: HashMap<String, ((u64, u32), u64, PathBuf)> = HashMap::new();
+    let mut unnamed_agy: Vec<((u64, u32), PathBuf)> = Vec::new();
     for f in agy_files {
-        let Some((mtime, size)) = file_mtime_size(&f) else {
+        let Some((mtime, mtime_ns, size)) = file_sig(&f) else {
             continue;
         };
-        let (wal_m, wal_s) = wal_signature(&f);
-        let eff_mtime = mtime.max(wal_m);
+        let (wal_m, wal_ns, wal_s) = wal_sig(&f);
+        let eff_time = (mtime, mtime_ns).max((wal_m, wal_ns));
         let eff_size = size.saturating_add(wal_s);
         let dedupe_key = f
             .file_name()
@@ -1764,17 +1872,24 @@ fn discover_sources(home: &Path) -> Vec<SourceItem> {
             .unwrap_or("")
             .to_ascii_lowercase();
         if dedupe_key.is_empty() {
-            push_unique("agy", f, SourceKind::AgyDb);
+            unnamed_agy.push((eff_time, f));
             continue;
         }
         match best_agy_by_name.get(&dedupe_key) {
-            Some((prev_m, prev_s, _)) if (*prev_m, *prev_s) >= (eff_mtime, eff_size) => {}
+            Some((prev_t, prev_s, _)) if (*prev_t, *prev_s) >= (eff_time, eff_size) => {}
             _ => {
-                best_agy_by_name.insert(dedupe_key, (eff_mtime, eff_size, f));
+                best_agy_by_name.insert(dedupe_key, (eff_time, eff_size, f));
             }
         }
     }
-    for (_, (_, _, f)) in best_agy_by_name {
+    let mut agy_ranked: Vec<((u64, u32), PathBuf)> = best_agy_by_name
+        .into_values()
+        .map(|(t, _, p)| (t, p))
+        .chain(unnamed_agy)
+        .collect();
+    agy_ranked.sort_by(|a, b| b.0.cmp(&a.0));
+    agy_ranked.truncate(MAX_FILES_PER_TOOL);
+    for (_, f) in agy_ranked {
         push_unique("agy", f, SourceKind::AgyDb);
     }
 
@@ -1793,13 +1908,19 @@ fn cache_key_for_path(path: &Path) -> String {
     out
 }
 
-fn wal_signature(db_path: &Path) -> (u64, u64) {
+fn wal_sig(db_path: &Path) -> (u64, u32, u64) {
     let mut raw = db_path.as_os_str().to_os_string();
     raw.push("-wal");
-    file_mtime_size(Path::new(&raw)).unwrap_or((0, 0))
+    file_sig(Path::new(&raw)).unwrap_or((0, 0, 0))
 }
 
 fn load_cache(cache_path: &Path) -> TrailsCacheFile {
+    let Ok(meta) = fs::metadata(cache_path) else {
+        return TrailsCacheFile::default();
+    };
+    if !meta.is_file() || meta.len() > MAX_CACHE_BYTES {
+        return TrailsCacheFile::default();
+    }
     fs::read(cache_path)
         .ok()
         .and_then(|bytes| serde_json::from_slice::<TrailsCacheFile>(&bytes).ok())
@@ -1817,7 +1938,9 @@ fn save_cache(cache_path: &Path, cache: &TrailsCacheFile) {
     let seq = CACHE_TMP_SEQ.fetch_add(1, Ordering::Relaxed);
     let tmp = cache_path.with_extension(format!("tmp-{}-{seq}", std::process::id()));
     if fs::write(&tmp, &bytes).is_ok() {
-        let _ = fs::rename(&tmp, cache_path);
+        if fs::rename(&tmp, cache_path).is_err() {
+            let _ = fs::remove_file(&tmp);
+        }
     } else {
         let _ = fs::remove_file(&tmp);
     }
@@ -1833,85 +1956,191 @@ pub fn scan_trails(
         .unwrap_or_else(|poisoned| poisoned.into_inner());
     let started = Instant::now();
     let tz = tz_offset_minutes.clamp(-720, 840);
-    let cache_path = cache_dir.join("trails-v4.json");
-    // Remove legacy caches that stored plaintext local file paths as map keys.
-    for legacy in ["trails-v2.json", "trails-v3.json"] {
+    let cache_path = cache_dir.join("trails-v5.json");
+    // Remove legacy caches (v2/v3 stored plaintext paths; v4 used second-precision signatures).
+    for legacy in ["trails-v2.json", "trails-v3.json", "trails-v4.json"] {
         let _ = fs::remove_file(cache_dir.join(legacy));
     }
-    let prev_cache = if force_refresh {
-        TrailsCacheFile::default()
-    } else {
-        load_cache(&cache_path)
-    };
+    // Always load previous cache as a fallback so transient SQLite locks never wipe known-good history,
+    // even during force_refresh (which merely skips cache-hit shortcuts).
+    let mut prev_cache = load_cache(&cache_path);
+    let prev_count = prev_cache.files.len();
 
     let home = user_home().ok();
     let sources = home.as_deref().map(discover_sources).unwrap_or_default();
     let mut next_files: HashMap<String, CachedFileEntry> = HashMap::with_capacity(sources.len());
     let mut cache_hits = 0u32;
-    let mut parsed_files = 0u32;
-    let mut dirty = force_refresh;
+    let mut dirty = false;
 
-    for src in sources {
-        let Some((mtime, size)) = file_mtime_size(&src.path) else {
-            continue;
-        };
-        let (wal_mtime, wal_size) = if matches!(
-            src.kind,
-            SourceKind::OpenCodeDb | SourceKind::HermesDb | SourceKind::AgyDb
-        ) {
-            wal_signature(&src.path)
-        } else {
-            (0, 0)
-        };
-        let key = cache_key_for_path(&src.path);
-        if let Some(cached) = prev_cache.files.get(&key) {
-            if cached.tool == src.tool
-                && cached.mtime == mtime
-                && cached.size == size
-                && cached.wal_mtime == wal_mtime
-                && cached.wal_size == wal_size
-            {
-                cache_hits = cache_hits.saturating_add(1);
-                next_files.insert(key, cached.clone());
-                continue;
-            }
-        }
-        dirty = true;
-        parsed_files = parsed_files.saturating_add(1);
-        let buckets = match src.kind {
-            SourceKind::Codex => parse_codex_file(&src.path, mtime, home.as_deref()),
-            SourceKind::Claude => File::open(&src.path)
-                .map(|f| parse_claude_reader(BufReader::new(f), mtime, home.as_deref()))
-                .unwrap_or_default(),
-            SourceKind::OpenCodeDb => parse_opencode_sqlite(&src.path, home.as_deref()),
-            SourceKind::GeminiFile => parse_gemini_file(&src.path, mtime, home.as_deref()),
-            SourceKind::HermesDb => parse_hermes_sqlite(&src.path, home.as_deref()),
-            SourceKind::GenericJsonl(default_model) => File::open(&src.path)
-                .map(|f| {
-                    parse_generic_jsonl_reader(
-                        BufReader::new(f),
-                        default_model,
-                        mtime,
-                        home.as_deref(),
-                    )
-                })
-                .unwrap_or_default(),
-            SourceKind::AgyDb => parse_agy_sqlite(&src.path, mtime, home.as_deref()),
-        };
-        next_files.insert(
-            key,
-            CachedFileEntry {
-                tool: src.tool.to_owned(),
-                mtime,
-                size,
-                wal_mtime,
-                wal_size,
-                buckets,
-            },
-        );
+    struct PendingParse {
+        key: String,
+        src: SourceItem,
+        is_sqlite: bool,
+        mtime: u64,
+        mtime_nanos: u32,
+        size: u64,
+        wal_mtime: u64,
+        wal_mtime_nanos: u32,
+        wal_size: u64,
+        prev_entry: Option<CachedFileEntry>,
     }
 
-    if next_files.len() != prev_cache.files.len() {
+    let mut pending: Vec<PendingParse> = Vec::new();
+
+    for src in sources {
+        let Some((mtime, mtime_nanos, size)) = file_sig(&src.path) else {
+            continue;
+        };
+        let is_sqlite = matches!(
+            src.kind,
+            SourceKind::OpenCodeDb | SourceKind::HermesDb | SourceKind::AgyDb
+        );
+        let (wal_mtime, wal_mtime_nanos, wal_size) = if is_sqlite {
+            wal_sig(&src.path)
+        } else {
+            (0, 0, 0)
+        };
+        let key = cache_key_for_path(&src.path);
+        let prev_entry = prev_cache.files.remove(&key);
+        if !force_refresh {
+            if let Some(cached) = prev_entry.as_ref() {
+                if !cached.retry
+                    && cached.tool == src.tool
+                    && cached.mtime == mtime
+                    && cached.mtime_nanos == mtime_nanos
+                    && cached.size == size
+                    && cached.wal_mtime == wal_mtime
+                    && cached.wal_mtime_nanos == wal_mtime_nanos
+                    && cached.wal_size == wal_size
+                {
+                    cache_hits = cache_hits.saturating_add(1);
+                    // Move ownership out of prev_cache without cloning bucket vectors.
+                    next_files.insert(key, prev_entry.unwrap());
+                    continue;
+                }
+            }
+        }
+        pending.push(PendingParse {
+            key,
+            src,
+            is_sqlite,
+            mtime,
+            mtime_nanos,
+            size,
+            wal_mtime,
+            wal_mtime_nanos,
+            wal_size,
+            prev_entry,
+        });
+    }
+
+    let parse_one = |job: PendingParse, home_dir: Option<&Path>| -> (String, Option<CachedFileEntry>, bool) {
+        let parsed = match job.src.kind {
+            SourceKind::Codex => parse_codex_file(&job.src.path, job.mtime, home_dir),
+            SourceKind::Claude => File::open(&job.src.path)
+                .map_err(|_| ())
+                .and_then(|f| parse_claude_reader_checked(BufReader::new(f), job.mtime, home_dir)),
+            SourceKind::OpenCodeDb => parse_opencode_sqlite(&job.src.path, home_dir),
+            SourceKind::GeminiFile => parse_gemini_file(&job.src.path, job.mtime, home_dir),
+            SourceKind::HermesDb => parse_hermes_sqlite(&job.src.path, home_dir),
+            SourceKind::GenericJsonl(default_model) => File::open(&job.src.path)
+                .map_err(|_| ())
+                .and_then(|f| {
+                    parse_generic_jsonl_reader_checked(
+                        BufReader::new(f),
+                        default_model,
+                        job.mtime,
+                        home_dir,
+                    )
+                }),
+            SourceKind::AgyDb => parse_agy_sqlite(&job.src.path, job.mtime, home_dir),
+        };
+
+        match parsed {
+            Ok(buckets) => {
+                // Re-check high-precision signature after reading: if the CLI mutated the file
+                // mid-parse, keep the parsed buckets for this view but mark `retry = true` so
+                // the next scan re-parses the quiescent state.
+                let sig_after = file_sig(&job.src.path);
+                let wal_after = if job.is_sqlite {
+                    wal_sig(&job.src.path)
+                } else {
+                    (0, 0, 0)
+                };
+                let mutated_mid_read = sig_after != Some((job.mtime, job.mtime_nanos, job.size))
+                    || wal_after != (job.wal_mtime, job.wal_mtime_nanos, job.wal_size);
+                (
+                    job.key,
+                    Some(CachedFileEntry {
+                        tool: job.src.tool.to_owned(),
+                        mtime: job.mtime,
+                        mtime_nanos: job.mtime_nanos,
+                        size: job.size,
+                        wal_mtime: job.wal_mtime,
+                        wal_mtime_nanos: job.wal_mtime_nanos,
+                        wal_size: job.wal_size,
+                        retry: mutated_mid_read,
+                        buckets,
+                    }),
+                    true,
+                )
+            }
+            Err(()) => {
+                // Transient failure (e.g. SQLite locked by active CLI): preserve previous
+                // known-good buckets and flag `retry = true` so we never overwrite history with 0.
+                if let Some(mut old) = job.prev_entry {
+                    let changed = !old.retry;
+                    old.retry = true;
+                    (job.key, Some(old), changed)
+                } else {
+                    (job.key, None, false)
+                }
+            }
+        }
+    };
+
+    let parsed_files = pending.len() as u32;
+    let home_ref = home.as_deref();
+    let results: Vec<(String, Option<CachedFileEntry>, bool)> = if pending.len() <= 1 {
+        pending
+            .into_iter()
+            .map(|job| parse_one(job, home_ref))
+            .collect()
+    } else {
+        let worker_count = std::thread::available_parallelism()
+            .map(|n| n.get().clamp(2, MAX_PARSE_WORKERS))
+            .unwrap_or(2)
+            .min(pending.len());
+        let queue = Mutex::new(std::collections::VecDeque::from(pending));
+        let out = Mutex::new(Vec::with_capacity(parsed_files as usize));
+        std::thread::scope(|s| {
+            for _ in 0..worker_count {
+                s.spawn(|| loop {
+                    let job = {
+                        let Ok(mut q) = queue.lock() else { break };
+                        q.pop_front()
+                    };
+                    let Some(job) = job else { break };
+                    let res = parse_one(job, home_ref);
+                    if let Ok(mut acc) = out.lock() {
+                        acc.push(res);
+                    }
+                });
+            }
+        });
+        out.into_inner().unwrap_or_default()
+    };
+
+    for (key, entry, changed) in results {
+        if changed {
+            dirty = true;
+        }
+        if let Some(e) = entry {
+            next_files.insert(key, e);
+        }
+    }
+
+    if next_files.len() != prev_count {
         dirty = true;
     }
 
@@ -2104,7 +2333,7 @@ mod tests {
             )
             .unwrap();
         }
-        let oc_buckets = parse_opencode_sqlite(&oc_path, None);
+        let oc_buckets = parse_opencode_sqlite(&oc_path, None).unwrap();
         assert_eq!(oc_buckets.len(), 1);
         assert_eq!(oc_buckets[0].project, "orbit");
         assert_eq!(oc_buckets[0].input, 2500);
@@ -2123,7 +2352,7 @@ mod tests {
             )
             .unwrap();
         }
-        let h_buckets = parse_hermes_sqlite(&hermes_path, None);
+        let h_buckets = parse_hermes_sqlite(&hermes_path, None).unwrap();
         assert_eq!(h_buckets.len(), 1);
         assert_eq!(h_buckets[0].model, "hermes-4");
         assert_eq!(h_buckets[0].project, "agent-lab");
@@ -2227,7 +2456,7 @@ mod tests {
                 .unwrap();
         }
 
-        let buckets = parse_agy_sqlite(&agy_path, 0, None);
+        let buckets = parse_agy_sqlite(&agy_path, 0, None).unwrap();
         assert_eq!(buckets.len(), 1);
         let b = &buckets[0];
         assert_eq!(b.project, "cli-update");
@@ -2259,6 +2488,21 @@ mod tests {
         assert_eq!(key.len(), 64);
         assert!(!key.contains("alice_secret"));
         assert!(!key.contains("codex"));
+
+        // Windows backslash model paths must be stripped to leaf model name
+        assert_eq!(clean_model_name(r"C:\Users\alice\models\gpt-6.3"), "gpt-6.3");
+
+        // Empty or invalid generic JSONL must not fabricate a phantom zero-token session
+        let empty_buckets = parse_generic_jsonl_reader_checked(Cursor::new(""), "kimi", 1_798_200_000, None).unwrap();
+        assert!(empty_buckets.is_empty());
+        let garbage_buckets = parse_generic_jsonl_reader_checked(Cursor::new("not json\n"), "kimi", 1_798_200_000, None).unwrap();
+        assert!(garbage_buckets.is_empty());
+
+        // Missing or unreadable SQLite file must return Err(()) so caller preserves previous cache
+        let missing_db = env::temp_dir().join("orbit-trails-nonexistent-999999.db");
+        assert!(parse_opencode_sqlite(&missing_db, None).is_err());
+        assert!(parse_hermes_sqlite(&missing_db, None).is_err());
+        assert!(parse_agy_sqlite(&missing_db, 1_798_200_000, None).is_err());
     }
 
     #[test]

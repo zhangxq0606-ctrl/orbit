@@ -10,7 +10,13 @@ use crate::{
     process::{emit_diag, probe, quiet, run_process, Task, PROBE_OUTPUT_LIMIT, UPDATE_LIMIT},
 };
 use serde::Serialize;
-use std::{fs, path::PathBuf};
+use std::{
+    collections::HashMap,
+    fs,
+    path::PathBuf,
+    sync::{Mutex, OnceLock},
+    time::UNIX_EPOCH,
+};
 #[cfg(target_os = "macos")]
 use std::path::Path;
 
@@ -21,13 +27,54 @@ pub(crate) fn parse_node_major(raw: &str) -> Option<(u32, String)> {
     Some((major, first.to_owned()))
 }
 
-fn check_node_version(node_exe: &std::path::Path, min_major: u32) -> std::result::Result<(), String> {
-    let mut cmd = quiet(node_exe);
-    cmd.arg("--version");
-    let detected = probe(&mut cmd, 4)
+fn node_file_sig(node_exe: &std::path::Path) -> Option<(PathBuf, u128, u64)> {
+    let canon = node_exe.canonicalize().ok()?;
+    let meta = fs::metadata(&canon).ok()?;
+    let mtime_ns = meta
+        .modified()
         .ok()
-        .filter(|r| r.status.success())
-        .and_then(|r| parse_node_major(&r.out));
+        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    Some((canon, mtime_ns, meta.len()))
+}
+
+fn check_node_version(node_exe: &std::path::Path, min_major: u32) -> std::result::Result<(), String> {
+    static NODE_VER_CACHE: OnceLock<Mutex<HashMap<PathBuf, (u128, u64, u32, String)>>> =
+        OnceLock::new();
+    let sig = node_file_sig(node_exe);
+    let cached = sig.as_ref().and_then(|(canon, mtime_ns, size)| {
+        NODE_VER_CACHE
+            .get_or_init(|| Mutex::new(HashMap::new()))
+            .lock()
+            .ok()
+            .and_then(|m| {
+                m.get(canon)
+                    .filter(|(cm, cs, _, _)| *cm == *mtime_ns && *cs == *size)
+                    .map(|(_, _, maj, full)| (*maj, full.clone()))
+            })
+    });
+
+    let detected = if let Some(hit) = cached {
+        Some(hit)
+    } else {
+        let mut cmd = quiet(node_exe);
+        cmd.arg("--version");
+        let probed = probe(&mut cmd, 4)
+            .ok()
+            .filter(|r| r.status.success())
+            .and_then(|r| parse_node_major(&r.out));
+        if let (Some((canon, mtime_ns, size)), Some((maj, ref full))) = (sig, &probed) {
+            if let Ok(mut m) = NODE_VER_CACHE
+                .get_or_init(|| Mutex::new(HashMap::new()))
+                .lock()
+            {
+                m.insert(canon, (mtime_ns, size, *maj, full.clone()));
+            }
+        }
+        probed
+    };
+
     let Some((major, full)) = detected else {
         return Err(format!(
             "无法确认本机 Node.js 版本（该工具要求 Node.js {min_major}+），请检查 Node.js 环境后再安装"
@@ -320,10 +367,11 @@ fn verify_installed_target(tool: Tool, plan: &InstallPlan) -> Result<Local> {
         return Ok(local);
     }
     // On Windows, a first-time npm/WinGet install may update registry PATH after Orbit launched.
-    // Directly inspect the known drop directory so first-time installs don't falsely fail.
+    // Directly inspect the known drop directory and remember it for this session so refreshes keep finding it.
     if plan.channel == "npm" && !plan.target_dir.is_empty() {
         let root = PathBuf::from(&plan.target_dir);
         if let Ok(local) = inspect(tool, &root) {
+            engine::remember_installed_root(&root);
             return Ok(local);
         }
     }
@@ -331,6 +379,7 @@ fn verify_installed_target(tool: Tool, plan: &InstallPlan) -> Result<Local> {
     if plan.channel == "winget" && tool.spec().winget_id.is_some() {
         if let Some(root) = engine::windows_find_winget_root(tool) {
             if let Ok(local) = inspect(tool, &root) {
+                engine::remember_installed_root(&root);
                 return Ok(local);
             }
         }
@@ -339,6 +388,7 @@ fn verify_installed_target(tool: Tool, plan: &InstallPlan) -> Result<Local> {
     if plan.channel == "homebrew" && !plan.target_dir.is_empty() {
         let bin_dir = PathBuf::from(&plan.target_dir).join("bin");
         if let Ok(local) = inspect(tool, &bin_dir) {
+            engine::remember_installed_root(&bin_dir);
             return Ok(local);
         }
     }
@@ -432,6 +482,7 @@ pub fn install(
             };
             let brew = find_macos_brew().ok_or("未找到 Homebrew")?;
             let mut cmd = quiet(&brew);
+            cmd.env("PATH", engine::macos_path_env());
             if is_cask {
                 cmd.args(["install", "--cask", token]);
             } else {
@@ -503,13 +554,26 @@ pub fn install(
 }
 
 /// Cleanly uninstall a package-manager-controlled CLI binary without ever touching user configs or keys.
-pub fn uninstall(task: &Task, tool: Tool, stage: impl Fn(&str)) -> Result<()> {
+pub fn uninstall(
+    task: &Task,
+    tool: Tool,
+    expected_path: Option<&str>,
+    expected_channel: Option<&str>,
+    expected_version: Option<&str>,
+    stage: impl Fn(&str),
+) -> Result<()> {
     if task.requested() {
         return Err("已中止，未执行卸载".into());
     }
     let root = prefix(tool)?;
     // Re-verify live installation identity & channel before invoking any package manager.
     let current = inspect(tool, &root)?;
+    engine::verify_expected_identity(
+        &current,
+        expected_path,
+        expected_channel,
+        expected_version,
+    )?;
     let expected_channel = current.channel;
     if expected_channel == "native" {
         return Err("原生独立安装请按官方说明卸载，Orbit 不执行盲目删除。".into());
@@ -525,6 +589,8 @@ pub fn uninstall(task: &Task, tool: Tool, stage: impl Fn(&str)) -> Result<()> {
             };
             let (node, js) = resolve_node_and_npm(&root)?;
             let mut c = quiet(&node);
+            #[cfg(target_os = "macos")]
+            c.env("PATH", engine::macos_path_env());
             c.current_dir(&root)
                 .arg(js)
                 .args(["uninstall", "--global", "--prefix"])
@@ -570,6 +636,7 @@ pub fn uninstall(task: &Task, tool: Tool, stage: impl Fn(&str)) -> Result<()> {
                 }
                 let brew = engine::macos_brew(&real);
                 let mut c = quiet(&brew);
+                c.env("PATH", engine::macos_path_env());
                 if let Some(cask) = engine::macos_homebrew_cask(tool, &real) {
                     c.args(["uninstall", "--cask", cask]);
                 } else if let Some(formula) = engine::macos_homebrew_formula(tool, &real) {
@@ -661,9 +728,8 @@ pub fn check_app_update(net: &Network) -> Result<Option<AppUpdate>> {
     let current = env!("CARGO_PKG_VERSION").to_owned();
     let current_ver = stable(&current)?;
     let xml = response_text(net, ORBIT_RELEASES_ATOM, ORBIT_ATOM_MAX_BYTES)?;
-    let Some(latest_ver) = parse_orbit_atom_latest(&xml) else {
-        return Ok(None);
-    };
+    let latest_ver = parse_orbit_atom_latest(&xml)
+        .ok_or_else(|| "无法解析 Orbit 发布版本信息，请稍后重试".to_string())?;
     if latest_ver > current_ver {
         let latest = latest_ver.to_string();
         Ok(Some(AppUpdate {

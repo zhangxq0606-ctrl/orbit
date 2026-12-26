@@ -19,7 +19,8 @@ use std::{
     io::Read,
     path::{Path, PathBuf},
     process::Command,
-    time::Duration,
+    sync::{Mutex, OnceLock},
+    time::{Duration, Instant as StdInstant},
 };
 
 pub type Result<T> = std::result::Result<T, String>;
@@ -491,6 +492,97 @@ struct DiscoveredEntries {
     conflicts: Vec<PathBuf>,
 }
 
+pub(crate) fn verify_expected_identity(
+    current: &Local,
+    expected_path: Option<&str>,
+    expected_channel: Option<&str>,
+    expected_version: Option<&str>,
+) -> Result<()> {
+    if let Some(ver) = expected_version.filter(|s| !s.trim().is_empty()) {
+        if current.version != ver {
+            return Err("安装版本已变化，请重新检查后再操作".into());
+        }
+    }
+    if let Some(ch) = expected_channel.filter(|s| !s.trim().is_empty()) {
+        if current.channel != ch {
+            return Err("安装渠道已变化，请重新检查后再操作".into());
+        }
+    }
+    if let Some(exp) = expected_path.filter(|s| !s.trim().is_empty()) {
+        let cur_path = Path::new(&current.path);
+        let exp_path = Path::new(exp);
+        #[cfg(windows)]
+        let same = {
+            let c_norm = normalize_win_path(cur_path);
+            let e_norm = normalize_win_path(exp_path);
+            c_norm == e_norm
+                || cur_path
+                    .canonicalize()
+                    .ok()
+                    .zip(exp_path.canonicalize().ok())
+                    .is_some_and(|(a, b)| normalize_win_path(&a) == normalize_win_path(&b))
+        };
+        #[cfg(not(windows))]
+        let same = {
+            cur_path == exp_path
+                || cur_path
+                    .canonicalize()
+                    .ok()
+                    .zip(exp_path.canonicalize().ok())
+                    .is_some_and(|(a, b)| a == b)
+        };
+        if !same {
+            return Err("安装位置已变化，请重新检查后再操作".into());
+        }
+    }
+    Ok(())
+}
+
+static SESSION_INSTALLED_ROOTS: OnceLock<Mutex<Vec<PathBuf>>> = OnceLock::new();
+
+pub(crate) fn remember_installed_root(root: &Path) {
+    if !root.is_absolute() {
+        return;
+    }
+    let lock = SESSION_INSTALLED_ROOTS.get_or_init(|| Mutex::new(Vec::new()));
+    if let Ok(mut list) = lock.lock() {
+        if !list.iter().any(|p| p == root) {
+            list.push(root.to_path_buf());
+        }
+    }
+}
+
+#[cfg(windows)]
+fn windows_path_entries_cached() -> Vec<(PathBuf, Option<PathBuf>, String)> {
+    struct PathCache {
+        raw: std::ffi::OsString,
+        at: StdInstant,
+        entries: Vec<(PathBuf, Option<PathBuf>, String)>,
+    }
+    static CACHE: OnceLock<Mutex<Option<PathCache>>> = OnceLock::new();
+    let raw = env::var_os("PATH").unwrap_or_default();
+    let lock = CACHE.get_or_init(|| Mutex::new(None));
+    let mut guard = lock.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(cached) = guard.as_ref() {
+        if cached.raw == raw && cached.at.elapsed() < Duration::from_secs(2) {
+            return cached.entries.clone();
+        }
+    }
+    let entries: Vec<(PathBuf, Option<PathBuf>, String)> = env::split_paths(&raw)
+        .map(|d| {
+            let canon = d.canonicalize().ok();
+            let key = normalize_win_path(canon.as_deref().unwrap_or(&d));
+            (d, canon, key)
+        })
+        .collect();
+    *guard = Some(PathCache {
+        raw,
+        at: StdInstant::now(),
+        entries: entries.clone(),
+    });
+    entries
+}
+
 #[cfg(windows)]
 fn discover_entries(t: Tool) -> Result<DiscoveredEntries> {
     if !cfg!(all(windows, target_arch = "x86_64")) {
@@ -511,7 +603,7 @@ fn discover_entries(t: Tool) -> Result<DiscoveredEntries> {
         None
     };
     let local_app = home("LOCALAPPDATA")?;
-    let local_canon = local_app.canonicalize().unwrap_or(local_app);
+    let local_canon = local_app.canonicalize().unwrap_or_else(|_| local_app.clone());
     let native_canon = native_root.as_ref().and_then(|p| p.canonicalize().ok());
     let npm_canon = npm_root.as_ref().and_then(|p| p.canonicalize().ok());
     let mut chosen_root: Option<PathBuf> = None;
@@ -523,15 +615,53 @@ fn discover_entries(t: Tool) -> Result<DiscoveredEntries> {
     let windows_apps = env::var_os("ProgramFiles")
         .map(|p| normalize_win_path(&PathBuf::from(p).join("WindowsApps")))
         .unwrap_or_else(|| r"c:\program files\windowsapps".to_owned());
-    for d in env::split_paths(&env::var_os("PATH").unwrap_or_default()) {
+
+    // Start with the current process PATH snapshot (shared across concurrent scans),
+    // then append known official drop directories scoped strictly to the current process env
+    // so first-time installs (npm / WinGet / native) are never lost on refresh before restart.
+    let mut search_dirs = windows_path_entries_cached();
+    let mut seen_search: Vec<String> = search_dirs.iter().map(|(_, _, k)| k.clone()).collect();
+    let mut append_dir = |dir: PathBuf| {
+        if !dir.is_absolute() || !dir.is_dir() {
+            return;
+        }
+        let canon = dir.canonicalize().ok();
+        let key = normalize_win_path(canon.as_deref().unwrap_or(&dir));
+        if !seen_search.contains(&key) {
+            seen_search.push(key.clone());
+            search_dirs.push((dir, canon, key));
+        }
+    };
+    if let Some(ref p) = npm_root {
+        append_dir(p.clone());
+    }
+    if let Some(raw_prefix) = env::var_os("npm_config_prefix").filter(|v| !v.is_empty()) {
+        append_dir(PathBuf::from(raw_prefix));
+    }
+    if let Some(ref p) = native_root {
+        append_dir(p.clone());
+    }
+    if t.spec().winget_id.is_some() {
+        append_dir(local_app.join("Microsoft/WinGet/Links"));
+        if let Some(wg) = windows_find_winget_root(t) {
+            append_dir(wg);
+        }
+    }
+    if let Some(lock) = SESSION_INSTALLED_ROOTS.get() {
+        if let Ok(list) = lock.lock() {
+            for r in list.iter() {
+                append_dir(r.clone());
+            }
+        }
+    }
+
+    for (d, d_canon, d_key) in search_dirs {
         if t == Codex
             && normalize_win_path(&d).starts_with(&windows_apps)
             && d.to_string_lossy().contains("OpenAI.Codex_")
         {
             continue;
         }
-        let d_canon = d.canonicalize().ok();
-        let d_key = normalize_win_path(d_canon.as_deref().unwrap_or(&d));
         for n in names {
             for ext in ["exe", "cmd", "ps1", "bat", "com"] {
                 let candidate = d.join(format!("{n}.{ext}"));
@@ -664,16 +794,34 @@ pub(crate) fn scan_entries(t: Tool) -> Result<(PathBuf, Vec<PathBuf>)> {
 
 #[cfg(target_os = "macos")]
 fn macos_search_dirs() -> Vec<PathBuf> {
+    struct MacSearchCache {
+        path_env: std::ffi::OsString,
+        home_env: std::ffi::OsString,
+        at: StdInstant,
+        dirs: Vec<PathBuf>,
+    }
+    static CACHE: OnceLock<Mutex<Option<MacSearchCache>>> = OnceLock::new();
+    let path_env = env::var_os("PATH").unwrap_or_default();
+    let home_env = env::var_os("HOME").unwrap_or_default();
+    let lock = CACHE.get_or_init(|| Mutex::new(None));
+    let mut guard = lock.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(cached) = guard.as_ref() {
+        if cached.path_env == path_env
+            && cached.home_env == home_env
+            && cached.at.elapsed() < Duration::from_secs(2)
+        {
+            return cached.dirs.clone();
+        }
+    }
+
     let mut dirs = Vec::new();
     let mut push_unique = |p: PathBuf| {
         if p.is_absolute() && !dirs.iter().any(|existing: &PathBuf| existing == &p) {
             dirs.push(p);
         }
     };
-    if let Some(raw) = env::var_os("PATH") {
-        for d in env::split_paths(&raw) {
-            push_unique(d);
-        }
+    for d in env::split_paths(&path_env) {
+        push_unique(d);
     }
     if let Ok(h) = user_home() {
         push_unique(h.join(".local/bin"));
@@ -699,15 +847,30 @@ fn macos_search_dirs() -> Vec<PathBuf> {
             }
         }
     }
+    if let Some(lock) = SESSION_INSTALLED_ROOTS.get() {
+        if let Ok(list) = lock.lock() {
+            for r in list.iter() {
+                push_unique(r.clone());
+                push_unique(r.join("bin"));
+            }
+        }
+    }
     push_unique(PathBuf::from("/opt/homebrew/bin"));
     push_unique(PathBuf::from("/usr/local/bin"));
     push_unique(PathBuf::from("/usr/bin"));
     push_unique(PathBuf::from("/bin"));
+
+    *guard = Some(MacSearchCache {
+        path_env,
+        home_env,
+        at: StdInstant::now(),
+        dirs: dirs.clone(),
+    });
     dirs
 }
 
 #[cfg(target_os = "macos")]
-fn macos_path_env() -> std::ffi::OsString {
+pub(crate) fn macos_path_env() -> std::ffi::OsString {
     env::join_paths(macos_search_dirs()).unwrap_or_else(|_| env::var_os("PATH").unwrap_or_default())
 }
 
@@ -844,22 +1007,29 @@ fn discover_entries(t: Tool) -> Result<DiscoveredEntries> {
                 }
             }
             // 不匹配 npm 前缀布局时按原生入口判断（脚本安装、Homebrew、独立二进制）。
+            // 使用真实目标文件（canonicalize）判重，避免多个符号链接指向同一安装时被误判为冲突；
+            // 同时先检查真实目标是否归属非标包管理器（uv / pipx / pnpm / bun / volta），避免误认成原生直装。
             let d_canon = d.canonicalize().ok().unwrap_or_else(|| d.clone());
-            let is_supported = supported_native.iter().any(|s| s == &d_canon);
             let real = candidate.canonicalize().ok();
+            let target_key = real.clone().unwrap_or_else(|| candidate.clone());
+            let (unmanaged_src, unmanaged_label) =
+                classify_unmanaged_source(&candidate, real.as_deref());
+            let real_is_unmanaged_pm = !matches!(unmanaged_src, "other" | "homebrew" | "winget");
+            let is_supported =
+                supported_native.iter().any(|s| s == &d_canon) && !real_is_unmanaged_pm;
             let (source, source_label) = if is_supported {
                 match real.as_deref() {
                     Some(p) if macos_homebrew_managed(p) => ("homebrew", "Homebrew"),
                     _ => ("native", "原生目录"),
                 }
             } else {
-                classify_unmanaged_source(&candidate, real.as_deref())
+                (unmanaged_src, unmanaged_label)
             };
             let is_active = if is_supported && chosen_root.is_none() {
                 chosen_root = Some(d.clone());
-                chosen_canon = Some(d_canon.clone());
+                chosen_canon = Some(target_key.clone());
                 true
-            } else if chosen_canon.as_ref() != Some(&d_canon) {
+            } else if chosen_canon.as_ref() != Some(&target_key) {
                 if !conflicts.contains(&candidate) {
                     conflicts.push(candidate.clone());
                 }
@@ -867,8 +1037,8 @@ fn discover_entries(t: Tool) -> Result<DiscoveredEntries> {
             } else {
                 continue;
             };
-            if !seen_entry_dirs.contains(&d_canon) {
-                seen_entry_dirs.push(d_canon);
+            if !seen_entry_dirs.contains(&target_key) {
+                seen_entry_dirs.push(target_key);
                 let version = d
                     .parent()
                     .and_then(|parent| read_npm_pkg_version(parent, t, true));
@@ -1553,25 +1723,41 @@ pub(crate) fn resolve_node_and_npm(root: &Path) -> Result<(PathBuf, PathBuf)> {
     }
 }
 
-pub(crate) fn npm_install_pkg(
+fn cached_npm_registry_policy(
     task: &Task,
-    pkg: &str,
+    node: &Path,
+    js: &Path,
     root: &Path,
-    target: &str,
-    net: &Network,
+    scope: Option<&str>,
     stage: &impl Fn(&str),
-) -> std::result::Result<(String, bool), (String, String, bool)> {
-    stable(target).map_err(|e| (e, String::new(), false))?;
-    let scope = pkg
-        .starts_with('@')
-        .then(|| format!("{}:registry", pkg.split('/').next().unwrap()));
-    let (node, js) = resolve_node_and_npm(root).map_err(|e| (e, String::new(), false))?;
+) -> std::result::Result<RegistryPolicy, (String, String, bool)> {
+    type RegCacheKey = (PathBuf, PathBuf, Option<String>);
+    static REG_CACHE: OnceLock<Mutex<std::collections::HashMap<RegCacheKey, (StdInstant, RegistryPolicy)>>> =
+        OnceLock::new();
+    const REG_CACHE_TTL: Duration = Duration::from_secs(20);
+
+    let key: RegCacheKey = (
+        node.canonicalize().unwrap_or_else(|_| node.to_path_buf()),
+        root.canonicalize().unwrap_or_else(|_| root.to_path_buf()),
+        scope.map(str::to_owned),
+    );
+    if let Ok(map) = REG_CACHE
+        .get_or_init(|| Mutex::new(std::collections::HashMap::new()))
+        .lock()
+    {
+        if let Some((at, policy)) = map.get(&key) {
+            if at.elapsed() < REG_CACHE_TTL {
+                return Ok(*policy);
+            }
+        }
+    }
+
     stage("info:正在核对 npm 软件源");
-    let mut cfg_cmd = quiet(&node);
+    let mut cfg_cmd = quiet(node);
     #[cfg(target_os = "macos")]
     cfg_cmd.env("PATH", macos_path_env());
-    cfg_cmd.arg(&js).current_dir(root).args(["config", "get", "registry"]);
-    if let Some(sc) = scope.as_deref() {
+    cfg_cmd.arg(js).current_dir(root).args(["config", "get", "registry"]);
+    if let Some(sc) = scope {
         cfg_cmd.arg(sc);
     }
     cfg_cmd.arg("--global");
@@ -1591,7 +1777,32 @@ pub(crate) fn npm_install_pkg(
     if !config.status.success() {
         return Err(("无法核对 npm 源".into(), String::new(), false));
     }
-    let reg_policy = classify_registry(&config.out, scope.as_deref());
+    let reg_policy = classify_registry(&config.out, scope);
+    if reg_policy != RegistryPolicy::Blocked {
+        if let Ok(mut map) = REG_CACHE
+            .get_or_init(|| Mutex::new(std::collections::HashMap::new()))
+            .lock()
+        {
+            map.insert(key, (StdInstant::now(), reg_policy));
+        }
+    }
+    Ok(reg_policy)
+}
+
+pub(crate) fn npm_install_pkg(
+    task: &Task,
+    pkg: &str,
+    root: &Path,
+    target: &str,
+    net: &Network,
+    stage: &impl Fn(&str),
+) -> std::result::Result<(String, bool), (String, String, bool)> {
+    stable(target).map_err(|e| (e, String::new(), false))?;
+    let scope = pkg
+        .starts_with('@')
+        .then(|| format!("{}:registry", pkg.split('/').next().unwrap()));
+    let (node, js) = resolve_node_and_npm(root).map_err(|e| (e, String::new(), false))?;
+    let reg_policy = cached_npm_registry_policy(task, &node, &js, root, scope.as_deref(), stage)?;
     if reg_policy == RegistryPolicy::Blocked {
         return Err((
             "当前 npm 源与官方查询来源不一致，未切换源，请沿原渠道操作".into(),
@@ -1665,6 +1876,10 @@ pub(crate) fn npm_install_pkg(
     .any(|code| raw.contains(code))
     {
         "下载连接失败，请检查网络与代理"
+    } else if raw.contains("ENOSPC") {
+        "磁盘空间不足，请清理磁盘后重试"
+    } else if raw.contains("EACCES") || raw.contains("Permission denied") {
+        "目录权限不足，请检查用户级 npm 目录权限"
     } else if raw.contains("EPERM") || raw.contains("EBUSY") {
         "文件可能正被占用或缺少权限"
     } else {
@@ -1685,6 +1900,61 @@ fn npm(
         .ok_or_else(|| ("渠道不匹配".to_string(), String::new(), false))?;
     npm_install_pkg(task, pkg, root, target, net, stage)
 }
+
+fn classify_upgrade_error(raw: &str) -> &'static str {
+    let lower = raw.to_ascii_lowercase();
+    if [
+        "etimedout",
+        "econnreset",
+        "enotfound",
+        "econnrefused",
+        "eai_again",
+        "could not resolve host",
+        "failed to connect",
+        "connection timed out",
+        "connection reset",
+        "tls",
+        "network is unreachable",
+    ]
+    .iter()
+    .any(|k| lower.contains(k))
+    {
+        "下载连接失败，请检查网络与代理"
+    } else if lower.contains("enospc") || lower.contains("no space left") {
+        "磁盘空间不足，请清理空间后重试"
+    } else if lower.contains("already locked") || lower.contains("another active homebrew") {
+        "检测到另一个 Homebrew 进程正在运行，请稍后重试"
+    } else if lower.contains("ebusy")
+        || lower.contains("eperm")
+        || lower.contains("being used by another process")
+    {
+        "文件可能正被占用，请退出对应 CLI 后重试"
+    } else if lower.contains("eacces")
+        || lower.contains("permission denied")
+        || lower.contains("access is denied")
+    {
+        "目录权限不足，请检查当前用户对安装目录的写权限"
+    } else {
+        "官方更新命令未完成，请检查网络、权限与运行中任务"
+    }
+}
+
+fn is_repo_lag_output(channel: &str, raw: &str, exit_code: Option<i32>) -> bool {
+    let lower = raw.to_ascii_lowercase();
+    match channel {
+        "winget" => {
+            exit_code == Some(-1978335189)
+                || lower.contains("no applicable update found")
+                || lower.contains("no available upgrade found")
+                || lower.contains("no newer package versions are available")
+        }
+        "homebrew" => {
+            lower.contains("already installed") || lower.contains("already up-to-date")
+        }
+        _ => false,
+    }
+}
+
 pub fn upgrade(
     task: &Task,
     tool: Tool,
@@ -1692,6 +1962,8 @@ pub fn upgrade(
     root: &Path,
     from: &str,
     target: &str,
+    expected_path: Option<&str>,
+    expected_channel: Option<&str>,
     stage: impl Fn(&str),
 ) -> Result<Local> {
     let check_cancel = || {
@@ -1702,18 +1974,32 @@ pub fn upgrade(
         }
     };
     check_cancel()?;
-    if stable(target)? <= stable(from)? || latest(tool, net)?.version != target {
+    if stable(target)? <= stable(from)? {
         return Err("安装状态或发布版本已变，请重新检查".into());
     }
+    // Run remote latest check and local installation inspection in parallel before acquiring process check.
+    let (remote_res, local_res) = std::thread::scope(|s| {
+        let r = s.spawn(|| latest(tool, net));
+        let l = s.spawn(|| inspect(tool, root));
+        let remote = r.join().unwrap_or_else(|_| Err("远程版本复核异常".into()));
+        let local = l.join().unwrap_or_else(|_| Err("本机版本复核异常".into()));
+        (remote, local)
+    });
     check_cancel()?;
-    if inspect(tool, root)?.version != from {
+    if remote_res?.version != target {
         return Err("安装状态或发布版本已变，请重新检查".into());
     }
+    let current = local_res?;
+    if current.version != from {
+        return Err("安装状态或发布版本已变，请重新检查".into());
+    }
+    verify_expected_identity(&current, expected_path, expected_channel, Some(from))?;
     check_cancel()?;
     if crate::safety::in_use(tool, root)? {
         return Err("检测到此安装正在运行。请保存工作并退出对应 CLI 后重试。".into());
     }
     check_cancel()?;
+    let mut exit_code: Option<i32> = None;
     let (result, raw_output, cancelled) = if package_for(tool, root).is_some() {
         match npm(task, tool, root, target, net, &stage) {
             Ok((raw, c)) => (Ok(()), raw, c),
@@ -1823,21 +2109,20 @@ pub fn upgrade(
             meter.as_ref(),
         ) {
             Ok(res) => {
+                exit_code = res.status.code();
                 let raw = if res.err.trim().is_empty() {
                     res.out
-                } else {
+                } else if res.out.trim().is_empty() {
                     res.err
+                } else {
+                    format!("{}\n{}", res.out.trim_end(), res.err.trim_start())
                 };
                 if res.cancelled {
                     (Err("已中止本次更新".into()), raw, true)
                 } else if res.status.success() {
                     (Ok(()), raw, false)
                 } else {
-                    (
-                        Err("官方更新命令未完成，请检查网络、权限与运行中任务".into()),
-                        raw,
-                        false,
-                    )
+                    (Err(classify_upgrade_error(&raw).into()), raw, false)
                 }
             }
             Err(e) => (Err(e), String::new(), false),
@@ -1860,29 +2145,44 @@ pub fn upgrade(
         emit_diag(&raw_output, &stage);
         return Err(format!("已中止本次更新。当前本机版本为 {}", now.version));
     }
-    let checked = verify(result, now, from, target);
+    let checked = verify_with_context(result, now, from, target, &raw_output, exit_code);
     if checked.is_err() {
         emit_diag(&raw_output, &stage);
     }
     checked
 }
-fn verify(result: Result<()>, now: Local, from: &str, target: &str) -> Result<Local> {
+fn verify_with_context(
+    result: Result<()>,
+    now: Local,
+    from: &str,
+    target: &str,
+    raw_output: &str,
+    exit_code: Option<i32>,
+) -> Result<Local> {
+    if matches!(now.channel, "winget" | "homebrew")
+        && now.version == from
+        && now.version != target
+        && (result.is_ok() || is_repo_lag_output(now.channel, raw_output, exit_code))
+    {
+        let repo_label = if now.channel == "winget" {
+            "WinGet"
+        } else {
+            "Homebrew"
+        };
+        return Err(format!(
+            "官方已发布 v{target}，但当前 {repo_label} 仓库尚未收录此版本（仍为 v{}），请稍后重试",
+            now.version
+        ));
+    }
     result.map_err(|m| format!("{m}。实际版本 {}", now.version))?;
     if now.version != target {
-        if matches!(now.channel, "winget" | "homebrew") && now.version == from {
-            let repo_label = if now.channel == "winget" {
-                "WinGet"
-            } else {
-                "Homebrew"
-            };
-            return Err(format!(
-                "官方已发布 v{target}，但当前 {repo_label} 仓库尚未收录此版本（仍为 v{}），请稍后重试",
-                now.version
-            ));
-        }
         return Err(format!("未升至目标版本，实际版本为 {}", now.version));
     }
     Ok(now)
+}
+#[cfg(test)]
+fn verify(result: Result<()>, now: Local, from: &str, target: &str) -> Result<Local> {
+    verify_with_context(result, now, from, target, "", None)
 }
 #[cfg(test)]
 mod tests {
@@ -2195,8 +2495,32 @@ mod tests {
         assert!(verify(Err("failed".into()), local("native"), "2.6.5", "2.6.5").is_err());
         let lag = verify(Ok(()), local("winget"), "2.6.5", "2.6.6").unwrap_err();
         assert!(lag.contains("WinGet 仓库尚未收录"));
+        let lag_nonzero = verify_with_context(
+            Err("官方更新命令未完成".into()),
+            local("winget"),
+            "2.6.5",
+            "2.6.6",
+            "No applicable update found.",
+            Some(-1978335189),
+        )
+        .unwrap_err();
+        assert!(lag_nonzero.contains("WinGet 仓库尚未收录"));
         let brew_lag = verify(Ok(()), local("homebrew"), "2.6.5", "2.6.6").unwrap_err();
         assert!(brew_lag.contains("Homebrew 仓库尚未收录"));
+    }
+
+    #[test]
+    fn verify_expected_identity_blocks_channel_version_and_path_drift() {
+        let cur = Local {
+            version: "2.1.0".into(),
+            path: r"C:\Users\dev\AppData\Roaming\npm\node_modules\@opencode\cli\bin\opencode.exe".into(),
+            channel: "npm",
+            conflict: None,
+        };
+        assert!(verify_expected_identity(&cur, Some(&cur.path), Some("npm"), Some("2.1.0")).is_ok());
+        assert!(verify_expected_identity(&cur, Some(&cur.path), Some("winget"), Some("2.1.0")).is_err());
+        assert!(verify_expected_identity(&cur, Some(&cur.path), Some("npm"), Some("2.0.0")).is_err());
+        assert!(verify_expected_identity(&cur, Some(r"C:\other\opencode.exe"), Some("npm"), Some("2.1.0")).is_err());
     }
     #[test]
     fn sanitizes_diagnostic_output() {
@@ -2491,8 +2815,8 @@ mod tests {
             .unwrap();
         let old = inspect(Opencode, &root).unwrap();
         assert_eq!(old.version, "2.6.5");
-        assert!(upgrade(&task, Opencode, &net, &root, "2.6.4", &target, |_| panic!()).is_err());
-        let new = upgrade(&task, Opencode, &net, &root, &old.version, &target, |s| {
+        assert!(upgrade(&task, Opencode, &net, &root, "2.6.4", &target, None, None, |_| panic!()).is_err());
+        let new = upgrade(&task, Opencode, &net, &root, &old.version, &target, Some(&old.path), Some(old.channel), |s| {
             println!("{s}")
         })
         .unwrap();

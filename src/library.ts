@@ -106,6 +106,7 @@ export type Item = {
   cancelError?: string;
   op?: "update" | "install" | "uninstall";
   lastOp?: "update" | "install";
+  failedOp?: "update" | "install" | "uninstall";
   id: Id;
   local?: Local;
   remote?: Release;
@@ -211,9 +212,11 @@ export function status(r: Item) {
             ? "正在运行 Homebrew 更新"
             : r.local?.channel === "winget"
               ? "正在运行 WinGet 更新"
-              : catalog[r.id][1].startsWith("npm")
-                ? "正在运行 npm 更新"
-                : "正在执行官方更新",
+              : r.local?.channel === "native"
+                ? "正在执行官方更新"
+                : catalog[r.id][1].startsWith("npm")
+                  ? "正在运行 npm 更新"
+                  : "正在执行官方更新",
       verifying: "正在复核版本",
     }[r.phase];
   }
@@ -316,6 +319,7 @@ export function createLibrary() {
       issue: "",
       network: "",
       failure: "",
+      failedOp: undefined,
       fresh: false,
       done: false,
       log: [],
@@ -381,19 +385,50 @@ export function createLibrary() {
   }
 
   async function start() {
+    const startGenByTool = Object.fromEntries(
+      ids.map((tool) => [tool, scanGen[tool]]),
+    ) as Record<Id, number>;
+    // Load all local version caches in a single IPC call; fall back gracefully in mocked tests.
+    let batchCached: Partial<Record<Id, Release>> | null = null;
+    try {
+      const map = await invoke<Record<string, Release>>("cached_releases");
+      if (map && typeof map === "object") {
+        batchCached = map as Partial<Record<Id, Release>>;
+      }
+    } catch {
+      batchCached = null;
+    }
+    if (batchCached) {
+      for (const tool of ids) {
+        const cached = batchCached[tool];
+        if (
+          cached &&
+          scanGen[tool] <= startGenByTool[tool] + 1 &&
+          !rows[tool].remote &&
+          !rows[tool].fresh
+        ) {
+          patch(tool, { remote: cached });
+        }
+      }
+    }
     await Promise.all(
       ids.map(async (tool) => {
-        const startGen = scanGen[tool];
-        const reqProxy = proxy;
-        invoke<Release>("release", { tool, proxy: reqProxy, cached: true })
-          .then((remote) => {
-            if (scanGen[tool] <= startGen + 1 && !rows[tool].remote && !rows[tool].fresh) {
-              patch(tool, { remote });
-            }
-          })
-          .catch(() => {
-            /* 缓存缺失时由实时查询接管 */
-          });
+        if (!batchCached) {
+          const reqProxy = proxy;
+          invoke<Release>("release", { tool, proxy: reqProxy, cached: true })
+            .then((remote) => {
+              if (
+                scanGen[tool] <= startGenByTool[tool] + 1 &&
+                !rows[tool].remote &&
+                !rows[tool].fresh
+              ) {
+                patch(tool, { remote });
+              }
+            })
+            .catch(() => {
+              /* 缓存缺失时由实时查询接管 */
+            });
+        }
         await scan(tool, { remoteOnlyInstalled: true });
       }),
     );
@@ -424,6 +459,78 @@ export function createLibrary() {
     }
   }
 
+  function attachProgress(
+    id: Id,
+    taskId: string,
+    op: "update" | "install" | "uninstall",
+    progress: Channel<string>,
+  ) {
+    const label = op === "install" ? "安装" : op === "uninstall" ? "卸载" : "更新";
+    progress.onmessage = (event) => {
+      if (rows[id].taskId !== taskId) return;
+      if (
+        event === "cancel_failed" ||
+        event === "verifying" ||
+        event === "stopped"
+      )
+        clearTimeout(cancelWatch);
+      if (event === "cancel_failed") {
+        const message = `未能停止${label}进程，可重试中止或等待命令结束。`;
+        patch(id, { cancelling: false, cancelError: message });
+        appendLog(id, message);
+        return;
+      }
+      if (event === "stopped") {
+        appendLog(id, `${label}进程已退出`);
+        return;
+      }
+      if (event === "ping") {
+        patch(id, { feedback: Date.now() });
+        return;
+      }
+      if (event.startsWith("net:")) {
+        const [, rawBytes, rawBps] = event.split(":");
+        const bytes = Number(rawBytes);
+        const bps = Number(rawBps);
+        if (!Number.isFinite(bytes) || !Number.isFinite(bps) || bytes <= 0)
+          return;
+        const prev = rows[id].net;
+        const history = [...(prev?.history || []), bps].slice(-32);
+        const idleSince = bps > 0 ? undefined : prev?.idleSince ?? Date.now();
+        patch(id, {
+          ...(bytes > (prev?.bytes ?? 0) ? { feedback: Date.now() } : {}),
+          net: { bytes, bps, history, idleSince },
+        });
+        return;
+      }
+      if (event.startsWith("live:")) {
+        const line = safeLog(event.slice(5));
+        patch(id, { feedback: Date.now(), live: line });
+        return;
+      }
+      if (event.startsWith("info:")) {
+        appendLog(id, event.slice(5));
+        return;
+      }
+      if (event.startsWith("diag:")) {
+        appendLog(id, event.slice(5), "raw");
+        return;
+      }
+      if (event === "updating" || event === "verifying") {
+        patch(id, {
+          phase: event,
+          live: undefined,
+          ...(event === "verifying" && {
+            net: undefined,
+            cancelling: false,
+            cancelError: undefined,
+          }),
+        });
+        appendLog(id, status(rows[id]));
+      }
+    };
+  }
+
   async function drain() {
     if (running) return;
     running = true;
@@ -435,11 +542,14 @@ export function createLibrary() {
         const [tool] = queue.splice(index, 1);
         const r = rows[tool];
         const from = r.local!.version,
+          expectedPath = r.local!.path,
+          expectedChannel = r.local!.channel,
           target = r.remote!.version;
         const taskId = crypto.getRandomValues(new Uint32Array(4)).join("-");
         const progress = new Channel<string>();
         patch(tool, {
           op: "update",
+          failedOp: undefined,
           phase: "preparing",
           taskId,
           cancelError: undefined,
@@ -455,70 +565,7 @@ export function createLibrary() {
         storageSet(pending(tool), from + ">" + target);
         patch(tool, { interrupted: undefined });
         appendLog(tool, "核对 " + from + " → " + target);
-        progress.onmessage = (event) => {
-          if (rows[tool].taskId !== taskId) return;
-          if (
-            event === "cancel_failed" ||
-            event === "verifying" ||
-            event === "stopped"
-          )
-            clearTimeout(cancelWatch);
-          if (event === "cancel_failed") {
-            const message = "未能停止更新进程，可重试中止或等待命令结束。";
-            patch(tool, { cancelling: false, cancelError: message });
-            appendLog(tool, message);
-            return;
-          }
-          if (event === "stopped") {
-            appendLog(tool, "更新进程已退出");
-            return;
-          }
-          if (event === "ping") {
-            patch(tool, { feedback: Date.now() });
-            return;
-          }
-          if (event.startsWith("net:")) {
-            const [, rawBytes, rawBps] = event.split(":");
-            const bytes = Number(rawBytes);
-            const bps = Number(rawBps);
-            if (!Number.isFinite(bytes) || !Number.isFinite(bps) || bytes <= 0)
-              return;
-            const prev = rows[tool].net;
-            const history = [...(prev?.history || []), bps].slice(-32);
-            const idleSince =
-              bps > 0 ? undefined : prev?.idleSince ?? Date.now();
-            patch(tool, {
-              ...(bytes > (prev?.bytes ?? 0) ? { feedback: Date.now() } : {}),
-              net: { bytes, bps, history, idleSince },
-            });
-            return;
-          }
-          if (event.startsWith("live:")) {
-            const line = safeLog(event.slice(5));
-            patch(tool, { feedback: Date.now(), live: line });
-            return;
-          }
-          if (event.startsWith("info:")) {
-            appendLog(tool, event.slice(5));
-            return;
-          }
-          if (event.startsWith("diag:")) {
-            appendLog(tool, event.slice(5), "raw");
-            return;
-          }
-          if (event === "updating" || event === "verifying") {
-            patch(tool, {
-              phase: event,
-              live: undefined,
-              ...(event === "verifying" && {
-                net: undefined,
-                cancelling: false,
-                cancelError: undefined,
-              }),
-            });
-            appendLog(tool, status(rows[tool]));
-          }
-        };
+        attachProgress(tool, taskId, "update", progress);
 
         let shouldCheckRoutes = false;
         try {
@@ -527,6 +574,8 @@ export function createLibrary() {
             tool,
             from,
             target,
+            expectedPath,
+            expectedChannel,
             progress,
             proxy,
           });
@@ -534,6 +583,7 @@ export function createLibrary() {
             local,
             done: true,
             lastOp: "update",
+            failedOp: undefined,
             op: undefined,
             phase: "",
             taskId: undefined,
@@ -564,7 +614,14 @@ export function createLibrary() {
           } catch (error) {
             issue = String(error);
           }
-          patch(tool, { local, issue, failure, phase: "", started: undefined });
+          patch(tool, {
+            local,
+            issue,
+            failure,
+            failedOp: "update",
+            phase: "",
+            started: undefined,
+          });
           if (local && !local.conflict) {
             appendLog(tool, "已复核本机版本 " + local.version);
             record(tool, from, target, failure, false);
@@ -630,6 +687,11 @@ export function createLibrary() {
         if (!rows[id].phase) void scan(id);
       });
     },
+    refreshOrbit() {
+      ids.forEach((id) => {
+        if (!rows[id].phase) void scan(id, { remoteOnlyInstalled: true });
+      });
+    },
     ensureRemote(list: Id[]) {
       list.forEach((id) => {
         if (!rows[id].phase && !rows[id].fresh) void probeRemoteOnly(id);
@@ -647,6 +709,8 @@ export function createLibrary() {
       if (
         old.phase ||
         !old.failure ||
+        old.failedOp === "uninstall" ||
+        old.failedOp === "install" ||
         !old.local ||
         !old.remote ||
         caution(old)
@@ -719,6 +783,7 @@ export function createLibrary() {
         const progress = new Channel<string>();
         patch(id, {
           op: "install",
+          failedOp: undefined,
           phase: "preparing",
           taskId,
           cancelError: undefined,
@@ -733,63 +798,7 @@ export function createLibrary() {
           done: false,
         });
         appendLog(id, "准备安装 v" + target);
-      progress.onmessage = (event) => {
-        if (rows[id].taskId !== taskId) return;
-        if (event === "cancel_failed" || event === "verifying" || event === "stopped")
-          clearTimeout(cancelWatch);
-        if (event === "cancel_failed") {
-          const message = "未能停止安装进程，可重试中止或等待命令结束。";
-          patch(id, { cancelling: false, cancelError: message });
-          appendLog(id, message);
-          return;
-        }
-        if (event === "stopped") {
-          appendLog(id, "安装进程已退出");
-          return;
-        }
-        if (event === "ping") {
-          patch(id, { feedback: Date.now() });
-          return;
-        }
-        if (event.startsWith("net:")) {
-          const [, rawBytes, rawBps] = event.split(":");
-          const bytes = Number(rawBytes);
-          const bps = Number(rawBps);
-          if (!Number.isFinite(bytes) || !Number.isFinite(bps) || bytes <= 0) return;
-          const prev = rows[id].net;
-          const history = [...(prev?.history || []), bps].slice(-32);
-          const idleSince = bps > 0 ? undefined : prev?.idleSince ?? Date.now();
-          patch(id, {
-            ...(bytes > (prev?.bytes ?? 0) ? { feedback: Date.now() } : {}),
-            net: { bytes, bps, history, idleSince },
-          });
-          return;
-        }
-        if (event.startsWith("live:")) {
-          patch(id, { feedback: Date.now(), live: safeLog(event.slice(5)) });
-          return;
-        }
-        if (event.startsWith("info:")) {
-          appendLog(id, event.slice(5));
-          return;
-        }
-        if (event.startsWith("diag:")) {
-          appendLog(id, event.slice(5), "raw");
-          return;
-        }
-        if (event === "updating" || event === "verifying") {
-          patch(id, {
-            phase: event,
-            live: undefined,
-            ...(event === "verifying" && {
-              net: undefined,
-              cancelling: false,
-              cancelError: undefined,
-            }),
-          });
-          appendLog(id, status(rows[id]));
-        }
-      };
+        attachProgress(id, taskId, "install", progress);
       try {
         const local = await invoke<Local>("install_tool", {
           taskId,
@@ -802,6 +811,7 @@ export function createLibrary() {
           local,
           issue: "",
           failure: "",
+          failedOp: undefined,
           done: true,
           lastOp: "install",
           op: undefined,
@@ -834,7 +844,15 @@ export function createLibrary() {
         } catch (err) {
           issue = String(err);
         }
-        patch(id, { local, issue, failure, op: undefined, phase: "", started: undefined });
+        patch(id, {
+          local,
+          issue,
+          failure,
+          failedOp: "install",
+          op: undefined,
+          phase: "",
+          started: undefined,
+        });
       } finally {
         clearTimeout(cancelWatch);
         progress.onmessage = () => {};
@@ -865,12 +883,15 @@ export function createLibrary() {
     async uninstall(id: Id) {
       if (running || rows[id].phase || !rows[id].local) return;
       const from = rows[id].local!.version;
+      const expectedPath = rows[id].local!.path;
+      const expectedChannel = rows[id].local!.channel;
       running = true;
       syncQueueBusy();
       const taskId = crypto.getRandomValues(new Uint32Array(4)).join("-");
       const progress = new Channel<string>();
       patch(id, {
         op: "uninstall",
+        failedOp: undefined,
         phase: "preparing",
         taskId,
         cancelError: undefined,
@@ -885,35 +906,21 @@ export function createLibrary() {
         done: false,
       });
       appendLog(id, "准备卸载 v" + from + "（不触碰个人配置）");
-      progress.onmessage = (event) => {
-        if (rows[id].taskId !== taskId) return;
-        if (event === "ping") {
-          patch(id, { feedback: Date.now() });
-          return;
-        }
-        if (event.startsWith("info:")) {
-          appendLog(id, event.slice(5));
-          return;
-        }
-        if (event.startsWith("diag:")) {
-          appendLog(id, event.slice(5), "raw");
-          return;
-        }
-        if (event === "updating" || event === "verifying") {
-          patch(id, { phase: event });
-          appendLog(id, status(rows[id]));
-        }
-      };
+      attachProgress(id, taskId, "uninstall", progress);
       try {
         await invoke("uninstall_tool", {
           taskId,
           tool: id,
+          expectedPath,
+          expectedChannel,
+          expectedVersion: from,
           progress,
         });
         patch(id, {
           local: undefined,
           issue: "未检测到支持的安装",
           failure: "",
+          failedOp: undefined,
           done: false,
           lastOp: undefined,
           op: undefined,
@@ -941,7 +948,15 @@ export function createLibrary() {
         } catch (err) {
           issue = String(err);
         }
-        patch(id, { local, issue, failure, op: undefined, phase: "", started: undefined });
+        patch(id, {
+          local,
+          issue,
+          failure,
+          failedOp: "uninstall",
+          op: undefined,
+          phase: "",
+          started: undefined,
+        });
       } finally {
         clearTimeout(cancelWatch);
         progress.onmessage = () => {};

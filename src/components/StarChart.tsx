@@ -21,24 +21,24 @@ type SummaryPreview = {
 const planCache = new Map<Id, InstallPlan>();
 const summaryPreviewCache = new Map<string, SummaryPreview | null>();
 
-// 13 款 CLI 在三大星团中的错落永久坐标（组内紧聚、组间留宽阔深空河道，纵向收束于底部融底地平线安全区上方）
+// 13 款 CLI 在三大星团中的错落永久坐标（上排微下沉留出天顶呼吸，组内紧聚、组间留深空河道）
 const STAR_COORDS: Record<Id, { x: number; y: number }> = {
   // 西星团 · 海外大厂
-  codex: { x: 12, y: 27 },
-  agy: { x: 25, y: 24 },
-  copilot: { x: 20, y: 47 },
-  claude: { x: 12, y: 61 },
-  gemini: { x: 27, y: 62 },
+  codex: { x: 12, y: 31 },
+  agy: { x: 25, y: 28 },
+  copilot: { x: 20, y: 50 },
+  claude: { x: 12, y: 63 },
+  gemini: { x: 27, y: 64 },
   // 中星团 · 国产主力
-  qwen: { x: 42, y: 34 },
-  kimi: { x: 54, y: 23 },
-  qoder: { x: 58, y: 46 },
-  minimax: { x: 47, y: 60 },
+  qwen: { x: 42, y: 37 },
+  kimi: { x: 54, y: 28 },
+  qoder: { x: 58, y: 49 },
+  minimax: { x: 47, y: 62 },
   // 东星团 · 开源与智能体
-  opencode: { x: 72, y: 26 },
-  pi: { x: 83, y: 33 },
-  openclaw: { x: 88, y: 54 },
-  hermes: { x: 75, y: 60 },
+  opencode: { x: 72, y: 30 },
+  pi: { x: 83, y: 36 },
+  openclaw: { x: 88, y: 56 },
+  hermes: { x: 75, y: 62 },
 };
 
 const SECTORS: readonly {
@@ -88,6 +88,8 @@ export function StarChart({
   const [group, setGroup] = useState<"all" | ToolGroup>("all");
   const [showAllStars, setShowAllStars] = useState(false);
   const [query, setQuery] = useState("");
+  const [copiedCmd, setCopiedCmd] = useState(false);
+  const copyTimerRef = useRef<number | undefined>(undefined);
   const [plans, setPlans] = useState<Partial<Record<Id, InstallPlan>>>(() =>
     Object.fromEntries(planCache.entries()),
   );
@@ -192,7 +194,21 @@ export function StarChart({
 
   const pickStar = (id: Id) => {
     userPickedRef.current = true;
+    setCopiedCmd(false);
     setFocusId(id);
+  };
+
+  useEffect(() => () => window.clearTimeout(copyTimerRef.current), []);
+
+  const copyCommand = (cmd: string) => {
+    navigator.clipboard
+      ?.writeText(cmd)
+      .then(() => {
+        setCopiedCmd(true);
+        window.clearTimeout(copyTimerRef.current);
+        copyTimerRef.current = window.setTimeout(() => setCopiedCmd(false), 1400);
+      })
+      .catch(() => {});
   };
 
   useEffect(() => {
@@ -605,8 +621,6 @@ export function StarChart({
             const isMatched = matchIds.has(meta.id);
             const isWorking = Boolean(r.phase && r.phase !== "checking");
             const ver = r.remote?.version || r.local?.version;
-            const plan = plans[meta.id];
-            const isManualOnly = !onOrbit && Boolean(plan && !plan.supported);
             const depthCls = !isMatched
               ? " is-dim"
               : isActive
@@ -671,17 +685,7 @@ export function StarChart({
                     ) : r.phase === "checking" && !ver ? (
                       "查版中…"
                     ) : ver ? (
-                      <>
-                        <code>v{ver}</code>
-                        {isManualOnly && (
-                          <span
-                            className="star-manual-mark"
-                            title="需按官方原生指引安装"
-                          >
-                            ↗
-                          </span>
-                        )}
-                      </>
+                      <code>v{ver}</code>
                     ) : (
                       meta.command
                     )}
@@ -720,7 +724,17 @@ export function StarChart({
             <div className="fd-text">
               <div className="fd-top">
                 <h2>{activeMeta.name}</h2>
-                <code className="fd-cmd">{activeMeta.command}</code>
+                <button
+                  type="button"
+                  className={"fd-cmd-btn" + (copiedCmd ? " is-copied" : "")}
+                  title={`点击复制终端命令 ${activeMeta.command}`}
+                  onClick={() => copyCommand(activeMeta.command)}
+                >
+                  <code>{activeMeta.command}</code>
+                  <span className="fd-cmd-tip" aria-live="polite">
+                    {copiedCmd ? "已复制 ✓" : "复制"}
+                  </span>
+                </button>
                 {activeOnOrbit && (
                   <span
                     className={
@@ -748,48 +762,43 @@ export function StarChart({
           </div>
 
           <div className="fd-meta">
-            <div className="fd-ver-row">
-              {activeOnOrbit &&
-              activeHot &&
-              activeRow.local?.version &&
-              activeRow.remote?.version ? (
-                <code className="fd-ver is-upgrade">
-                  <span className="fd-ver-old">v{activeRow.local.version}</span>
-                  <span className="fd-ver-arrow">→</span>
-                  <span>v{activeRow.remote.version}</span>
-                </code>
-              ) : (
-                <code className="fd-ver">
-                  {activeRow.phase === "checking" && !activeVersion
-                    ? "…"
-                    : activeVersion
-                      ? `v${activeVersion}`
-                      : "—"}
-                </code>
-              )}
-              <span className="fd-ch">{channelLabel}</span>
-            </div>
-
-            <button
-              type="button"
-              className="fd-more"
-              title={
-                activeSummary
-                  ? `v${activeSummary.version} 亮点：${activeSummary.tldr}`
-                  : undefined
-              }
-              onClick={() =>
-                activeOnOrbit ? onOpenOrbit(activeId) : onPreview(activeId)
-              }
-            >
-              {activeSummary && !activeOnOrbit && (
-                <i className="fd-more-dot" aria-hidden="true" />
-              )}
-              <span>{activeOnOrbit ? "单星详情 →" : "详情与日志 →"}</span>
-            </button>
+            {activeOnOrbit &&
+            activeHot &&
+            activeRow.local?.version &&
+            activeRow.remote?.version ? (
+              <code className="fd-ver is-upgrade">
+                <span className="fd-ver-old">v{activeRow.local.version}</span>
+                <span className="fd-ver-arrow">→</span>
+                <span>v{activeRow.remote.version}</span>
+              </code>
+            ) : (
+              <code className="fd-ver">
+                {activeRow.phase === "checking" && !activeVersion
+                  ? "…"
+                  : activeVersion
+                    ? `v${activeVersion}`
+                    : "—"}
+              </code>
+            )}
+            <span className="fd-ch">{channelLabel}</span>
           </div>
 
           <div className="fd-actions">
+            {!activeOnOrbit && !activeWorking && (
+              <button
+                type="button"
+                className="fd-more"
+                title={
+                  activeSummary
+                    ? `v${activeSummary.version} 亮点：${activeSummary.tldr}`
+                    : undefined
+                }
+                onClick={() => onPreview(activeId)}
+              >
+                <span>详情与日志</span>
+                <span className="fd-more-arr" aria-hidden="true">→</span>
+              </button>
+            )}
             {activeWorking ? (
               <button
                 type="button"

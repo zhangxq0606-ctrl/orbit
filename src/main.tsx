@@ -1,6 +1,7 @@
 import React, {
   useCallback,
   useEffect,
+  useLayoutEffect,
   useRef,
   useState,
   useSyncExternalStore,
@@ -400,11 +401,19 @@ const Page = React.memo(function Page({
               </button>
             </p>
           )}
-          {[r.failure, conflictOnly ? "" : r.issue, r.network].filter(Boolean).map((m) => (
-            <p className="status-line err" key={m}>
-              {m}
-            </p>
-          ))}
+          {[
+            r.failure,
+            conflictOnly || (missing && r.issue === "未检测到支持的安装")
+              ? ""
+              : r.issue,
+            r.network,
+          ]
+            .filter(Boolean)
+            .map((m) => (
+              <p className="status-line err" key={m}>
+                {m}
+              </p>
+            ))}
           {showDiagDrawer && (
             <DiagDrawer
               entries={diagEntries}
@@ -539,6 +548,8 @@ function App() {
   const { still, paused: spacePaused, hidden: docHidden } =
     useSpaceMotion();
   const railRef = useRailIndicator(active, settingsOpen, still);
+  const viewSwitchRef = useRef<HTMLElement>(null);
+  const viewPillRef = useRef<HTMLSpanElement>(null);
   const [scan, setScan] = useState(0);
 
   const applyScrollFade = useCallback((top: number) => {
@@ -581,6 +592,13 @@ function App() {
     (id) => rows[id].phase === "queued" && !rows[id].paused,
   );
   const failed = ids.filter((id) => rows[id].failure);
+  const retryableFailed = failed.filter(
+    (id) =>
+      rows[id].failedOp !== "uninstall" &&
+      rows[id].failedOp !== "install" &&
+      !caution(rows[id]) &&
+      rows[id].local,
+  );
   const completed = onOrbitOrder.filter((id) => rows[id].done);
 
   const openNetwork = useCallback(() => setSettingsOpen(true), []);
@@ -624,7 +642,7 @@ function App() {
 
   const refreshAll = useCallback(() => {
     if (view === "trails") {
-      if (!trailsLoadingRef.current) loadTrails(true);
+      if (!trailsLoadingRef.current) loadTrails(false);
       return;
     }
     setCacheGen(0);
@@ -637,8 +655,8 @@ function App() {
       }
       return;
     }
-    library.check(onOrbitOrder.length ? onOrbitOrder : ids);
-  }, [still, settingsOpen, view, previewTool, onOrbitOrder, loadTrails]);
+    library.refreshOrbit();
+  }, [still, settingsOpen, view, previewTool, loadTrails]);
 
   const select = useCallback(
     (id: Id) => {
@@ -703,6 +721,30 @@ function App() {
       return next;
     });
   }, []);
+
+  useLayoutEffect(() => {
+    const nav = viewSwitchRef.current;
+    const pill = viewPillRef.current;
+    if (!nav || !pill) return;
+    const syncPill = () => {
+      if (settingsOpen) {
+        pill.style.opacity = "0";
+        return;
+      }
+      const tab = nav.querySelector<HTMLButtonElement>(".view-tab.active");
+      if (!tab) {
+        pill.style.opacity = "0";
+        return;
+      }
+      pill.style.width = `${tab.offsetWidth}px`;
+      pill.style.transform = `translate3d(${tab.offsetLeft}px, 0, 0)`;
+      pill.style.opacity = "1";
+    };
+    syncPill();
+    const ro = new ResizeObserver(syncPill);
+    ro.observe(nav);
+    return () => ro.disconnect();
+  }, [view, settingsOpen, onOrbitOrder.length, hot.length]);
 
   const headline = pending.length
     ? "正在检查 · " + pending.length
@@ -920,7 +962,12 @@ function App() {
           )}
         </div>
 
-        <nav className="view-switch" aria-label="主视图切换">
+        <nav className="view-switch" ref={viewSwitchRef} aria-label="主视图切换">
+          <span
+            className="view-switch-pill"
+            ref={viewPillRef}
+            aria-hidden="true"
+          />
           <button
             type="button"
             aria-current={view === "orbit" && !settingsOpen ? "page" : undefined}
@@ -963,74 +1010,85 @@ function App() {
         </nav>
 
         <div className="hdr-right">
-          {(view === "orbit" ||
-            jobs.length > 0 ||
-            paused.length > 0 ||
-            failed.length > 0) && (
+          {(!settingsOpen &&
+            (view === "orbit" ||
+              jobs.length > 0 ||
+              paused.length > 0 ||
+              failed.length > 0)) && (
             <span className="hdr-status" aria-live="polite">
               {headline}
             </span>
           )}
-          {paused.length && !busy ? (
-            <button
-              className="btn-primary"
-              onClick={() => library.resume().catch((e) => notify(String(e)))}
-            >
-              恢复队列 · {paused.length}
-            </button>
-          ) : jobs.length > 0 ? (
-            <button
-              className="btn-ghost"
-              onClick={() => {
-                const jobId = jobs.find((id) => rows[id].started) || jobs[0];
-                if (isOnOrbit(rows[jobId])) select(jobId);
-                else openPreview(jobId);
-              }}
-            >
-              查看任务
-            </button>
-          ) : !busy &&
-            failed.length > 1 &&
-            failed.some((id) => !caution(rows[id]) && rows[id].local) ? (
-            <button
-              className="btn-ghost"
-              onClick={() => {
-                void Promise.all(failed.map((id) => library.retry(id)));
-              }}
-            >
-              仅重试失败项
-            </button>
-          ) : failed.length > 0 ? (
-            <button className="btn-ghost" onClick={() => select(failed[0])}>
-              定位未完成项
-            </button>
-          ) : (
-            !busy &&
-            list.length > 1 && (
+          {!settingsOpen && (
+            <>
+              {paused.length && !busy ? (
+                <button
+                  className="btn-primary"
+                  onClick={() => library.resume().catch((e) => notify(String(e)))}
+                >
+                  恢复队列 · {paused.length}
+                </button>
+              ) : jobs.length > 0 ? (
+                <button
+                  className="btn-ghost"
+                  onClick={() => {
+                    const jobId = jobs.find((id) => rows[id].started) || jobs[0];
+                    if (isOnOrbit(rows[jobId])) select(jobId);
+                    else openPreview(jobId);
+                  }}
+                >
+                  查看任务
+                </button>
+              ) : !busy && failed.length > 1 && retryableFailed.length > 0 ? (
+                <button
+                  className="btn-ghost"
+                  onClick={() => {
+                    void Promise.all(retryableFailed.map((id) => library.retry(id)));
+                  }}
+                >
+                  仅重试失败项
+                </button>
+              ) : failed.length > 0 ? (
+                <button className="btn-ghost" onClick={() => select(failed[0])}>
+                  定位未完成项
+                </button>
+              ) : (
+                !busy &&
+                list.length > 1 && (
+                  <button
+                    className="btn-primary"
+                    onClick={() => library.enqueue(list)}
+                  >
+                    全部更新 · {list.length}
+                  </button>
+                )
+              )}
               <button
-                className="btn-primary"
-                onClick={() => library.enqueue(list)}
+                className="btn-icon-round"
+                disabled={busy || (view === "trails" && trailsLoading)}
+                aria-label="检查更新"
+                title={
+                  view === "trails"
+                    ? trailsReport
+                      ? `刷新本地星轨（上次 ${trailsReport.scanMs} ms，缓存命中 ${trailsReport.cacheHits}；Shift+点击强制重建）`
+                      : "刷新本地星轨（Shift+点击强制重建缓存）"
+                    : view === "chart"
+                      ? "刷新星座版本"
+                      : "检查恒星更新"
+                }
+                ref={refreshRef}
+                onClick={(e) => {
+                  if (view === "trails") {
+                    if (!trailsLoadingRef.current) loadTrails(e.shiftKey);
+                    return;
+                  }
+                  refreshAll();
+                }}
               >
-                全部更新 · {list.length}
+                <RefreshIcon />
               </button>
-            )
+            </>
           )}
-          <button
-            className="btn-icon-round"
-            disabled={busy || (view === "trails" && trailsLoading)}
-            aria-label="检查更新"
-            title={
-              view === "trails"
-                ? "重新扫描本地星轨"
-                : view === "chart"
-                  ? "刷新星座版本"
-                  : "检查恒星更新"
-            }
-            ref={refreshRef}
-            onClick={refreshAll}
-          >
-            <RefreshIcon />
-          </button>
           {!showRail && (
             <button
               type="button"
@@ -1312,7 +1370,6 @@ function App() {
               report={trailsReport}
               loading={trailsLoading}
               error={trailsError}
-              onRefresh={loadTrails}
               onOpenChart={openChart}
             />
           )}
@@ -1323,6 +1380,7 @@ function App() {
               busy={busy}
               appUpdate={appUpdate}
               onOpenUpdate={() => setAppUpdateOpen(true)}
+              onFoundUpdate={(u) => setAppUpdate(u)}
               onApplyProxy={(val) => {
                 setCacheGen(0);
                 library.setProxy(val);

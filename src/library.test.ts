@@ -551,3 +551,89 @@ test("hasConflictIssue detects both managed conflicts and unmanaged-only entries
   expect(isOnOrbit(unmanagedOnly)).toBe(true);
   expect(hasConflictIssue({ ...base, issue: "未检测到支持的安装" })).toBe(false);
 });
+
+test("uninstall binds expected identity, handles cancel events, and is never retried as an update", async () => {
+  let capturedArgs: Record<string, unknown> | undefined;
+  let emit!: (ev: string) => void;
+  let rejectUninstall!: (err: Error) => void;
+  const updateCalls: string[] = [];
+
+  vi.mocked(invoke).mockImplementation(async (cmd, args) => {
+    if (cmd === "set_queue_busy") return undefined;
+    const payload = (args || {}) as Record<string, unknown>;
+    const tool = payload.tool as string;
+    if (cmd === "local")
+      return { version: "2.0.0", path: `C:\\npm\\${tool}.exe`, channel: "npm" };
+    if (cmd === "release") return { version: "2.1.0", checked: 123 };
+    if (cmd === "cancel_update") return true;
+    if (cmd === "update") {
+      updateCalls.push(tool);
+      return { version: "2.1.0", path: `C:\\npm\\${tool}.exe`, channel: "npm" };
+    }
+    if (cmd === "uninstall_tool") {
+      capturedArgs = payload;
+      emit = (payload.progress as { onmessage: (ev: string) => void }).onmessage;
+      return await new Promise((_, reject) => {
+        rejectUninstall = reject;
+      });
+    }
+    return false;
+  });
+
+  const lib = createLibrary();
+  await lib.start();
+  const job = lib.uninstall("opencode");
+  await vi.waitFor(() => expect(capturedArgs).toBeDefined());
+  expect(capturedArgs?.expectedPath).toBe("C:\\npm\\opencode.exe");
+  expect(capturedArgs?.expectedChannel).toBe("npm");
+  expect(capturedArgs?.expectedVersion).toBe("2.0.0");
+
+  await lib.abort("opencode");
+  expect(lib.snapshot().opencode.cancelling).toBe(true);
+  emit("cancel_failed");
+  expect(lib.snapshot().opencode.cancelling).toBe(false);
+  expect(lib.snapshot().opencode.cancelError).toContain("卸载");
+
+  rejectUninstall(Error("uninstall failed"));
+  await job;
+  expect(lib.snapshot().opencode.failedOp).toBe("uninstall");
+  await lib.retry("opencode");
+  expect(updateCalls).toEqual([]);
+});
+
+test("status shows native update label for native installs of npm-default tools and refreshOrbit discovers newly installed CLIs", async () => {
+  let installed = new Set<string>(["opencode"]);
+  const remoteChecked: string[] = [];
+  vi.mocked(invoke).mockImplementation(async (cmd, args) => {
+    if (cmd === "set_queue_busy") return undefined;
+    const { tool, cached } = (args || {}) as { tool: string; cached?: boolean };
+    if (cmd === "local") {
+      if (installed.has(tool))
+        return { version: "2.0.0", path: `/usr/local/bin/${tool}`, channel: "native" };
+      throw Error("未检测到支持的安装");
+    }
+    if (cmd === "release") {
+      if (cached) throw Error("尚无缓存");
+      remoteChecked.push(tool);
+      return { version: "2.1.0", checked: 123 };
+    }
+    return false;
+  });
+
+  const lib = createLibrary();
+  await lib.start();
+  expect(
+    status({
+      ...lib.snapshot().opencode,
+      op: "update",
+      phase: "updating",
+    }),
+  ).toBe("正在执行官方更新");
+
+  installed.add("pi");
+  remoteChecked.length = 0;
+  lib.refreshOrbit();
+  await vi.waitFor(() => expect(lib.snapshot().pi.local?.version).toBe("2.0.0"));
+  expect(remoteChecked).toContain("pi");
+  expect(remoteChecked).not.toContain("qwen");
+});

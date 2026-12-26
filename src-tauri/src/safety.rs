@@ -38,24 +38,172 @@ fn windows_entry_candidates(raw_entry: &Path) -> Vec<String> {
     out
 }
 
+// Native Windows process inspection via kernel32 Toolhelp + QueryFullProcessImageNameW
+// (zero extra crate dependencies, millisecond latency, no PowerShell cold start for native CLIs).
+#[cfg(windows)]
+mod win_proc {
+    use std::ffi::c_void;
+    use std::path::Path;
+
+    const TH32CS_SNAPPROCESS: u32 = 0x0000_0002;
+    const PROCESS_QUERY_LIMITED_INFORMATION: u32 = 0x1000;
+    const ERROR_ACCESS_DENIED: u32 = 5;
+    const INVALID_HANDLE_VALUE: *mut c_void = -1isize as *mut c_void;
+
+    #[repr(C)]
+    struct ProcessEntry32W {
+        dw_size: u32,
+        cnt_usage: u32,
+        th32_process_id: u32,
+        th32_default_heap_id: usize,
+        th32_module_id: u32,
+        cnt_threads: u32,
+        th32_parent_process_id: u32,
+        pc_pri_class_base: i32,
+        dw_flags: u32,
+        sz_exe_file: [u16; 260],
+    }
+
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn CreateToolhelp32Snapshot(dwFlags: u32, th32ProcessID: u32) -> *mut c_void;
+        fn Process32FirstW(hSnapshot: *mut c_void, lppe: *mut ProcessEntry32W) -> i32;
+        fn Process32NextW(hSnapshot: *mut c_void, lppe: *mut ProcessEntry32W) -> i32;
+        fn OpenProcess(dwDesiredAccess: u32, bInheritHandle: i32, dwProcessId: u32) -> *mut c_void;
+        fn QueryFullProcessImageNameW(
+            hProcess: *mut c_void,
+            dwFlags: u32,
+            lpExeName: *mut u16,
+            lpdwSize: *mut u32,
+        ) -> i32;
+        fn CloseHandle(hObject: *mut c_void) -> i32;
+        fn GetLastError() -> u32;
+    }
+
+    struct HandleGuard(*mut c_void);
+    impl Drop for HandleGuard {
+        fn drop(&mut self) {
+            if !self.0.is_null() && self.0 != INVALID_HANDLE_VALUE {
+                unsafe {
+                    CloseHandle(self.0);
+                }
+            }
+        }
+    }
+
+    fn utf16_z_to_string(buf: &[u16]) -> String {
+        let len = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
+        String::from_utf16_lossy(&buf[..len])
+    }
+
+    /// Return PIDs of all running processes whose executable file name matches `exe_name` (case-insensitive).
+    pub fn find_pids_by_name(exe_name: &str) -> Result<Vec<u32>, String> {
+        let snap = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) };
+        if snap.is_null() || snap == INVALID_HANDLE_VALUE {
+            return Err("无法枚举系统进程".into());
+        }
+        let _guard = HandleGuard(snap);
+        let mut entry = ProcessEntry32W {
+            dw_size: std::mem::size_of::<ProcessEntry32W>() as u32,
+            cnt_usage: 0,
+            th32_process_id: 0,
+            th32_default_heap_id: 0,
+            th32_module_id: 0,
+            cnt_threads: 0,
+            th32_parent_process_id: 0,
+            pc_pri_class_base: 0,
+            dw_flags: 0,
+            sz_exe_file: [0u16; 260],
+        };
+        let mut pids = Vec::new();
+        let self_pid = std::process::id();
+        let mut ok = unsafe { Process32FirstW(snap, &mut entry) };
+        while ok != 0 {
+            if entry.th32_process_id != 0 && entry.th32_process_id != self_pid {
+                let name = utf16_z_to_string(&entry.sz_exe_file);
+                if name.eq_ignore_ascii_case(exe_name) {
+                    pids.push(entry.th32_process_id);
+                }
+            }
+            entry.sz_exe_file[0] = 0;
+            ok = unsafe { Process32NextW(snap, &mut entry) };
+        }
+        Ok(pids)
+    }
+
+    /// Check whether any process matching `exe_name` points to one of `candidates`,
+    /// conservatively treating access-denied same-named processes (e.g. elevated terminals) as in-use.
+    pub fn native_in_use(exe_name: &str, candidates: &[String]) -> Result<bool, String> {
+        let pids = find_pids_by_name(exe_name)?;
+        let mut path_buf = vec![0u16; 4096];
+        for pid in pids {
+            let handle = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
+            if handle.is_null() {
+                let err = unsafe { GetLastError() };
+                if err == ERROR_ACCESS_DENIED {
+                    return Ok(true);
+                }
+                continue;
+            }
+            let _h = HandleGuard(handle);
+            let mut len = path_buf.len() as u32;
+            let ok = unsafe {
+                QueryFullProcessImageNameW(handle, 0, path_buf.as_mut_ptr(), &mut len)
+            };
+            if ok == 0 {
+                let err = unsafe { GetLastError() };
+                if err == ERROR_ACCESS_DENIED {
+                    return Ok(true);
+                }
+                continue;
+            }
+            let raw = String::from_utf16_lossy(&path_buf[..len as usize]);
+            let norm = raw.replace('/', "\\");
+            let norm = norm.strip_prefix(r"\\?\").unwrap_or(&norm);
+            let matches_raw = candidates.iter().any(|c| c.eq_ignore_ascii_case(norm));
+            if matches_raw {
+                return Ok(true);
+            }
+            if let Ok(canon) = Path::new(norm).canonicalize() {
+                let cs = canon.to_string_lossy().replace('/', "\\");
+                let cs = cs.strip_prefix(r"\\?\").unwrap_or(&cs);
+                if candidates.iter().any(|c| c.eq_ignore_ascii_case(cs)) {
+                    return Ok(true);
+                }
+            }
+        }
+        Ok(false)
+    }
+}
+
 // Only a boolean leaves the process probe. Never log process arguments.
 #[cfg(windows)]
 pub fn in_use(tool: Tool, root: &Path) -> Result<bool> {
     let package = crate::catalog::package_for(tool, root);
     let node_script = package.is_some_and(|(_, bin)| crate::catalog::is_js_entry(bin));
-    // For native executables: if a same-named process exists but its Path is null (e.g. elevated
-    // admin terminal running this CLI), conservatively treat it as in-use rather than clobbering it.
-    let script = if node_script {
-        r#"$ErrorActionPreference='Stop'; $entries=@($env:LIBRARY_ENTRIES -split "`n" | Where-Object { $_ }); $m=Get-CimInstance Win32_Process -Filter "Name='node.exe'" | Where-Object { $cl=$_.CommandLine; if (-not $cl) { $false } else { $cl=$cl.Replace('/','\'); @($entries | Where-Object { $cl.IndexOf($_,[StringComparison]::OrdinalIgnoreCase) -ge 0 }).Count -gt 0 } }; if($m){exit 17};exit 0"#
-    } else {
-        r#"$ErrorActionPreference='Stop'; $entries=@($env:LIBRARY_ENTRIES -split "`n" | Where-Object { $_ }); $procs=Get-Process -Name $env:LIBRARY_PROCESS -ErrorAction SilentlyContinue; $m=$procs | Where-Object { $p=$_.Path; if (-not $p) { $true } else { @($entries | Where-Object { $p.Equals($_,[StringComparison]::OrdinalIgnoreCase) }).Count -gt 0 } }; if($m){exit 17};exit 0"#
-    };
     let bin_name = tool.primary_bin();
     let raw_entry = match package {
         Some((pkg, bin)) => root.join("node_modules").join(pkg).join(bin),
         None => root.join(format!("{bin_name}.exe")),
     };
-    let entries = windows_entry_candidates(&raw_entry).join("\n");
+    let candidates = windows_entry_candidates(&raw_entry);
+
+    if !node_script {
+        let exe_name = raw_entry
+            .file_name()
+            .and_then(|s| s.to_str())
+            .map(str::to_owned)
+            .unwrap_or_else(|| format!("{bin_name}.exe"));
+        return win_proc::native_in_use(&exe_name, &candidates);
+    }
+
+    // Fast path for JS CLIs: skip PowerShell/CIM entirely when no `node.exe` is running.
+    if win_proc::find_pids_by_name("node.exe")?.is_empty() {
+        return Ok(false);
+    }
+
+    let script = r#"$ErrorActionPreference='Stop'; $entries=@($env:LIBRARY_ENTRIES -split "`n" | Where-Object { $_ }); $m=Get-CimInstance Win32_Process -Filter "Name='node.exe'" | Where-Object { $cl=$_.CommandLine; if (-not $cl) { $false } else { $cl=$cl.Replace('/','\'); @($entries | Where-Object { $cl.IndexOf($_,[StringComparison]::OrdinalIgnoreCase) -ge 0 }).Count -gt 0 } }; if($m){exit 17};exit 0"#;
+    let entries = candidates.join("\n");
     let system = std::env::var_os("SystemRoot").ok_or("无法定位系统目录")?;
     let mut proc = quiet(&Path::new(&system).join("System32/WindowsPowerShell/v1.0/powershell.exe"));
     proc.args([

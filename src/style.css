@@ -40,8 +40,8 @@ body,
     0 24px 64px rgba(0, 0, 0, 0.56),
     12px 0 80px rgba(var(--tool-rgb), .044);
   --text-1: #f3f6fc;
-  --text-2: #9aa5ba;
-  --text-3: #5e687d;
+  --text-2: #a7b4cc;
+  --text-3: #74829c;
   --accent: var(--tool-hex);
   --ok: #4ade9b;
   --warn: #f5b547;
@@ -268,8 +268,9 @@ input:focus-visible {
   transition: filter 320ms ease;
 }
 
-/* 顶栏三视图融底光学切换胶囊（恒星 / 星座 / 星轨） */
+/* 顶栏三视图融底光学切换胶囊（恒星 / 星座 / 星轨 + 150ms 滑动底托） */
 .view-switch {
+  position: relative;
   display: inline-flex;
   align-items: center;
   gap: 2px;
@@ -279,8 +280,26 @@ input:focus-visible {
   border: 1px solid rgba(255, 255, 255, 0.075);
   box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.05);
 }
+.view-switch-pill {
+  position: absolute;
+  top: 3px;
+  left: 0;
+  height: 28px;
+  border-radius: 999px;
+  background: rgba(var(--tool-rgb), 0.16);
+  box-shadow:
+    inset 0 0 0 1px rgba(var(--tool-rgb), 0.32),
+    0 0 16px rgba(var(--tool-rgb), 0.14);
+  pointer-events: none;
+  opacity: 0;
+  transition:
+    transform 150ms cubic-bezier(0.22, 1, 0.36, 1),
+    width 150ms cubic-bezier(0.22, 1, 0.36, 1),
+    opacity 120ms ease;
+}
 .view-tab {
   position: relative;
+  z-index: 1;
   display: inline-flex;
   align-items: center;
   gap: 6px;
@@ -294,20 +313,13 @@ input:focus-visible {
   font-size: 13px;
   font-weight: 500;
   letter-spacing: -0.01em;
-  transition:
-    color 120ms ease,
-    background-color 140ms ease,
-    box-shadow 180ms ease;
+  transition: color 120ms ease;
 }
 .view-tab:hover {
   color: var(--text-1);
 }
 .view-tab.active {
   color: var(--text-1);
-  background: rgba(var(--tool-rgb), 0.14);
-  box-shadow:
-    inset 0 0 0 1px rgba(var(--tool-rgb), 0.3),
-    0 0 16px rgba(var(--tool-rgb), 0.14);
 }
 .view-tab-n {
   font-family: var(--font-mono);
@@ -3007,9 +3019,56 @@ input:focus-visible {
     0 12px 26px rgba(0, 0, 0, 0.72);
   transition: scale 220ms cubic-bezier(0.22, 1, 0.36, 1), filter 220ms ease, box-shadow 220ms ease;
 }
-.satellite[data-body="repo"] i { width: 52px; }
-.satellite[data-body="website"] i { width: 46px; }
-.satellite[data-body="log"] i { width: 42px; }
+.satellite[data-body="network"] i {
+  width: 56px;
+  box-shadow:
+    inset -1.8px 0 4px rgba(242, 252, 255, 0.94),
+    inset 2px 0 6px color-mix(in srgb, var(--tint) 52%, transparent),
+    0 0 0 1px color-mix(in srgb, var(--tint) 36%, transparent),
+    6px 0 38px color-mix(in srgb, var(--tint) 50%, transparent),
+    0 14px 30px rgba(0, 0, 0, 0.78);
+}
+.satellite[data-body="log"] i { width: 46px; }
+.satellite[data-body="repo"] i { width: 42px; }
+.satellite[data-body="website"] i { width: 40px; }
+.orbit-core-wrap {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  transform: translate(-50%, -50%);
+  z-index: 3;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+}
+.orbit-core-wrap .orbit-core {
+  position: relative;
+  left: auto;
+  top: auto;
+  transform: none;
+}
+.core-check-btn {
+  margin-top: 6px;
+  padding: 2px 9px;
+  border: 0;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.04);
+  color: var(--text-2);
+  font: inherit;
+  font-size: 11px;
+  cursor: pointer;
+  opacity: 0.78;
+  transition: opacity 150ms ease, color 150ms ease, background-color 150ms ease;
+}
+.core-check-btn:hover:not(:disabled) {
+  opacity: 1;
+  color: var(--text-1);
+  background: rgba(255, 255, 255, 0.09);
+}
+.core-check-btn:disabled {
+  cursor: default;
+  opacity: 0.55;
+}
 .satellite:is(:hover, :focus-visible, [aria-expanded="true"]) i {
   scale: 1.13;
   filter: brightness(1.18);
@@ -3042,9 +3101,9 @@ input:focus-visible {
 }
 .sat-sub {
   font-family: var(--font-mono);
-  font-size: 10.5px;
-  color: color-mix(in srgb, var(--tint) 68%, #9cb0d4);
-  opacity: 0.85;
+  font-size: 11px;
+  color: color-mix(in srgb, var(--tint) 76%, #b6c8e8);
+  opacity: 0.94;
   text-shadow: 0 1px 6px #030815;
 }
 .satellite:disabled { cursor: default; }
@@ -3790,6 +3849,10 @@ input:focus-visible {
 
 .spread.is-full {
   grid-template-columns: 1fr;
+  border-color: rgba(255, 255, 255, 0.045);
+}
+.spread.is-full::before {
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.035);
 }
 
 /* 星座预览单星顶部返回条 */
@@ -4342,9 +4405,10 @@ input:focus-visible {
 }
 .const-star.is-active .orb-sphere {
   box-shadow:
-    0 0 0 1px rgba(var(--c-rgb), 0.48),
-    -7px -7px 42px rgba(var(--c-rgb), 0.58),
-    0 0 70px rgba(var(--c-rgb), 0.3),
+    inset -2px -2px 10px rgba(var(--c-rgb), 0.34),
+    inset 2px 2px 12px rgba(255, 255, 255, 0.22),
+    -6px -6px 40px rgba(var(--c-rgb), 0.56),
+    0 0 76px rgba(var(--c-rgb), 0.32),
     0 22px 48px rgba(0, 0, 0, 0.94);
 }
 .const-star.is-working .orb-sphere {
@@ -4636,7 +4700,7 @@ input:focus-visible {
   font-size: 12.5px;
   padding: 1px 6px;
   border-radius: 99px;
-  color: rgba(212, 224, 246, 0.62);
+  color: rgba(218, 229, 250, 0.74);
   transition: color 150ms ease, background-color 150ms ease;
 }
 .const-bg-star:hover .bg-star-name,
@@ -4759,11 +4823,45 @@ input:focus-visible {
   color: #f8fbff;
   line-height: 1.2;
 }
-.fd-cmd {
+.fd-cmd-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 2px 8px;
+  border: 0;
+  border-radius: 6px;
+  background: rgba(var(--star-rgb, 138, 180, 255), 0.08);
+  color: var(--star-hex, var(--accent));
+  font: inherit;
+  cursor: pointer;
+  transition: background-color 140ms ease, color 140ms ease;
+}
+.fd-cmd-btn code {
   font-family: var(--font-mono);
   font-size: 12.5px;
-  color: var(--star-hex, var(--accent));
-  opacity: 0.94;
+  color: inherit;
+}
+.fd-cmd-tip {
+  font-size: 11px;
+  color: var(--text-2);
+  opacity: 0;
+  max-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  transition: opacity 140ms ease, max-width 160ms ease;
+}
+.fd-cmd-btn:hover,
+.fd-cmd-btn:focus-visible {
+  background: rgba(var(--star-rgb, 138, 180, 255), 0.16);
+}
+.fd-cmd-btn:hover .fd-cmd-tip,
+.fd-cmd-btn:focus-visible .fd-cmd-tip,
+.fd-cmd-btn.is-copied .fd-cmd-tip {
+  opacity: 0.95;
+  max-width: 56px;
+}
+.fd-cmd-btn.is-copied .fd-cmd-tip {
+  color: var(--ok);
 }
 .fd-badge {
   font-family: var(--font-mono);
@@ -4794,22 +4892,20 @@ input:focus-visible {
   display: flex;
   flex-direction: column;
   align-items: flex-end;
-  gap: 3px;
+  justify-content: center;
+  gap: 4px;
+  padding-right: 6px;
   flex-shrink: 0;
-}
-.fd-ver-row {
-  display: inline-flex;
-  align-items: baseline;
-  gap: 9px;
 }
 .fd-ver {
   font-family: var(--font-mono);
-  font-size: 23px;
+  font-size: 21px;
   font-weight: 540;
+  letter-spacing: -0.02em;
   color: var(--star-hex, var(--accent));
   font-variant-numeric: tabular-nums;
-  line-height: 1.15;
-  text-shadow: 0 0 22px rgba(var(--star-rgb, 138, 180, 255), 0.38);
+  line-height: 1.1;
+  text-shadow: 0 0 22px rgba(var(--star-rgb, 138, 180, 255), 0.34);
 }
 .fd-ver.is-upgrade {
   display: inline-flex;
@@ -4827,14 +4923,17 @@ input:focus-visible {
   color: var(--text-3);
 }
 .fd-ch {
-  font-size: 12px;
+  font-size: 11.5px;
   color: var(--text-3);
+  line-height: 1.25;
   white-space: nowrap;
 }
 .fd-more {
-  border: 0;
-  background: none;
-  padding: 0;
+  height: 38px;
+  padding: 0 14px;
+  border: 1px solid rgba(255, 255, 255, 0.09);
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.028);
   font: inherit;
   font-size: 12.5px;
   color: var(--text-2);
@@ -4842,17 +4941,23 @@ input:focus-visible {
   align-items: center;
   gap: 5px;
   cursor: pointer;
-  transition: color 130ms ease;
+  white-space: nowrap;
+  transition:
+    color 140ms ease,
+    background-color 140ms ease,
+    border-color 140ms ease;
 }
 .fd-more:hover {
-  color: #fff;
+  color: #ffffff;
+  background: rgba(255, 255, 255, 0.075);
+  border-color: rgba(255, 255, 255, 0.18);
 }
-.fd-more-dot {
-  width: 5px;
-  height: 5px;
-  border-radius: 50%;
-  background: var(--star-hex, var(--accent));
-  box-shadow: 0 0 6px var(--star-hex, var(--accent));
+.fd-more-arr {
+  display: inline-block;
+  transition: transform 140ms ease;
+}
+.fd-more:hover .fd-more-arr {
+  transform: translateX(2px);
 }
 
 .fd-actions {
@@ -4993,7 +5098,7 @@ input:focus-visible {
   color: #fff;
 }
 
-/* ==================== 星轨：深空光变曲线 × 光谱分光观测台 ==================== */
+/* ==================== 星轨：克制深空光变曲线 × 天文观测台 ==================== */
 .star-trails {
   position: relative;
   z-index: 3;
@@ -5003,16 +5108,39 @@ input:focus-visible {
   overscroll-behavior: contain;
   padding: clamp(24px, 3.2vh, 36px) 38px clamp(26px, 3.4vh, 42px);
   background:
-    radial-gradient(640px 300px at 22% 8%, rgba(var(--trails-accent-rgb, 138, 180, 255), 0.11), transparent 72%),
-    radial-gradient(560px 280px at 84% 24%, rgba(167, 139, 250, 0.055), transparent 70%);
+    radial-gradient(ellipse 68% 42% at 50% -4%, rgba(var(--trails-accent-rgb, 138, 180, 255), 0.11), transparent 68%),
+    radial-gradient(ellipse 46% 32% at 84% 18%, rgba(var(--trails-accent-rgb, 138, 180, 255), 0.045), transparent 72%);
+  transition: background 360ms ease;
+}
+/* 顶缘星光反射线（防色带微颗粒复用外层 .spread::after，不重复叠加） */
+.star-trails::before {
+  content: "";
+  position: absolute;
+  left: 8%;
+  right: 8%;
+  top: 0;
+  height: 1px;
+  z-index: 2;
+  pointer-events: none;
+  background: linear-gradient(
+    90deg,
+    transparent 0%,
+    rgba(var(--trails-accent-rgb, 138, 180, 255), 0.18) 24%,
+    rgba(232, 244, 255, 0.52) 50%,
+    rgba(var(--trails-accent-rgb, 138, 180, 255), 0.18) 76%,
+    transparent 100%
+  );
+  box-shadow: 0 1px 16px rgba(var(--trails-accent-rgb, 138, 180, 255), 0.28);
 }
 .trails-inner {
+  position: relative;
+  z-index: 1;
   max-width: 1080px;
   min-height: 100%;
   margin: 0 auto;
   display: flex;
   flex-direction: column;
-  gap: clamp(22px, 3vh, 36px);
+  gap: clamp(20px, 2.6vh, 30px);
 }
 .trails-inner.is-empty {
   justify-content: flex-start;
@@ -5038,16 +5166,17 @@ input:focus-visible {
   gap: 10px;
   flex-wrap: wrap;
   font-size: 12.5px;
-  color: var(--text-2);
+  color: var(--text-3);
+  letter-spacing: 0.02em;
 }
 .trails-kicker {
-  color: #cbd7ec;
+  color: var(--text-2);
   font-weight: 500;
 }
 .trails-date-span {
   font-family: var(--font-mono);
-  font-size: 12px;
-  color: #7c8aa6;
+  font-size: 11.5px;
+  color: var(--text-3);
   font-variant-numeric: tabular-nums;
 }
 .trails-lock-chip {
@@ -5087,26 +5216,30 @@ input:focus-visible {
 }
 .trails-hero-unit {
   font-size: 14px;
-  color: #7c8aa6;
+  color: var(--text-3);
   letter-spacing: 0.02em;
 }
 .trails-hero-sub {
   display: flex;
   align-items: center;
-  gap: 15px;
   flex-wrap: wrap;
   min-height: 20px;
-  font-size: 13px;
+  font-size: 12.5px;
   color: var(--text-2);
   font-variant-numeric: tabular-nums;
 }
 .trails-hero-sub b {
   font-family: var(--font-mono);
-  font-weight: 520;
+  font-weight: 540;
   color: #e4ecfa;
 }
 .trails-hero-sub .is-ok {
   color: var(--ok);
+}
+.trails-sub-dot {
+  margin: 0 11px;
+  color: rgba(255, 255, 255, 0.22);
+  user-select: none;
 }
 
 .trails-controls {
@@ -5143,10 +5276,6 @@ input:focus-visible {
   background: rgba(255, 255, 255, 0.12);
   color: #ffffff;
   font-weight: 540;
-}
-.trails-refresh-btn {
-  width: 32px;
-  height: 32px;
 }
 .trails-share-cta {
   border: 0;
@@ -5191,10 +5320,13 @@ input:focus-visible {
   max-width: 50ch;
 }
 
-/* 全宽深空光变山脊（60fps GPU 游标，随大窗弹性舒展，彻底消除底部空洞） */
+/* 全宽深空光变山脊（双层星晕 + 峰顶星芒 + 无框峰标） */
 .trails-curve-wrap {
   position: relative;
-  margin-top: -8px;
+  margin-top: -4px;
+}
+.trails-curve-canvas {
+  position: relative;
 }
 .trails-curve-svg {
   width: 100%;
@@ -5203,13 +5335,84 @@ input:focus-visible {
   overflow: visible;
   cursor: crosshair;
 }
-.trails-crest-line {
-  filter: drop-shadow(0 0 8px rgba(var(--trails-accent-rgb, 138, 180, 255), 0.72));
+.trails-peak-star {
+  position: absolute;
+  width: 24px;
+  height: 24px;
+  margin: -12px 0 0 -12px;
+  pointer-events: none;
+  transition: opacity 180ms ease, transform 180ms ease;
+}
+.trails-peak-star .halo {
+  position: absolute;
+  inset: 1px;
+  border-radius: 50%;
+  background: radial-gradient(
+    circle,
+    rgba(var(--trails-accent-rgb, 138, 180, 255), 0.42) 0%,
+    rgba(var(--trails-accent-rgb, 138, 180, 255), 0.08) 46%,
+    transparent 72%
+  );
+}
+.trails-peak-star .ray-h,
+.trails-peak-star .ray-v {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  transform: translate(-50%, -50%);
+  opacity: 0.68;
+}
+.trails-peak-star .ray-h {
+  width: 22px;
+  height: 1px;
+  background: linear-gradient(90deg, transparent, rgba(235, 245, 255, 0.92), transparent);
+}
+.trails-peak-star .ray-v {
+  width: 1px;
+  height: 22px;
+  background: linear-gradient(180deg, transparent, rgba(235, 245, 255, 0.92), transparent);
+}
+.trails-peak-star .core {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: 5px;
+  height: 5px;
+  margin: -2.5px 0 0 -2.5px;
+  border-radius: 50%;
+  background: #ffffff;
+  box-shadow:
+    0 0 8px rgba(255, 255, 255, 0.95),
+    0 0 16px rgba(var(--trails-accent-rgb, 138, 180, 255), 0.72);
+}
+.trails-peak-callout {
+  position: absolute;
+  transform: translate(-50%, -100%);
+  margin-top: -12px;
+  font-size: 11.5px;
+  color: var(--text-3);
+  white-space: nowrap;
+  pointer-events: none;
+  text-shadow: 0 1px 10px rgba(4, 5, 8, 0.92);
+  transition: opacity 160ms ease, transform 160ms ease;
+}
+.trails-peak-callout b {
+  font-family: var(--font-mono);
+  color: var(--text-1);
+  font-weight: 600;
+}
+.trails-curve-wrap.is-hovering .trails-peak-star {
+  opacity: 0.16;
+  transform: scale(0.72);
+}
+.trails-curve-wrap.is-hovering .trails-peak-callout {
+  opacity: 0;
+  transform: translate(-50%, -88%);
 }
 .trails-curve-cursor {
   position: absolute;
   top: 0;
-  bottom: 24px;
+  bottom: 0;
   left: 0;
   width: 1px;
   pointer-events: none;
@@ -5230,16 +5433,16 @@ input:focus-visible {
   position: absolute;
   left: 0;
   top: 0;
-  width: 10px;
-  height: 10px;
-  margin: -5px 0 0 -5px;
+  width: 9px;
+  height: 9px;
+  margin: -4.5px 0 0 -4.5px;
   border-radius: 50%;
   background: #ffffff;
   pointer-events: none;
   opacity: 0;
   box-shadow:
-    0 0 0 4px rgba(var(--trails-accent-rgb, 138, 180, 255), 0.3),
-    0 0 18px #ffffff;
+    0 0 0 3px rgba(var(--trails-accent-rgb, 138, 180, 255), 0.32),
+    0 0 16px #ffffff;
   will-change: transform, opacity;
   transition: opacity 110ms ease;
 }
@@ -5249,39 +5452,20 @@ input:focus-visible {
 .trails-curve-axis {
   display: flex;
   justify-content: space-between;
-  margin-top: 6px;
+  margin-top: 8px;
   font-family: var(--font-mono);
   font-size: 11px;
-  color: #6d7b96;
+  color: var(--text-3);
   user-select: none;
 }
 .trails-curve-axis.is-single {
   justify-content: center;
 }
 
-/* 第二拍：连续星色分光带 */
+/* 第二拍：一键锁单轨星色胶囊 + 静默伴星微注 */
 .trails-spectrum {
   display: flex;
   flex-direction: column;
-  gap: 13px;
-}
-.trails-spec-bar {
-  display: flex;
-  gap: 3px;
-  height: 7px;
-  border-radius: 999px;
-  overflow: hidden;
-}
-.trails-spec-seg {
-  border: 0;
-  padding: 0;
-  height: 100%;
-  border-radius: 999px;
-  cursor: pointer;
-  transition: opacity 160ms ease, filter 140ms ease;
-}
-.trails-spec-seg:hover {
-  filter: brightness(1.18);
 }
 .trails-spec-legend {
   display: flex;
@@ -5293,49 +5477,50 @@ input:focus-visible {
 .trails-spec-tools {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 10px;
   flex-wrap: wrap;
 }
 .trails-tool-chip {
-  border: 0;
-  padding: 6px 12px;
+  position: relative;
+  border: 1px solid rgba(255, 255, 255, 0.065);
+  height: 29px;
+  padding: 0 11px;
   border-radius: 999px;
-  background: rgba(255, 255, 255, 0.036);
+  background: rgba(255, 255, 255, 0.024);
   color: var(--text-1);
   font: inherit;
   font-size: 12.5px;
   display: inline-flex;
   align-items: center;
-  gap: 8px;
+  gap: 7px;
   cursor: pointer;
-  transition: background-color 130ms ease, opacity 150ms ease, box-shadow 140ms ease;
+  transition:
+    background-color 130ms ease,
+    border-color 130ms ease,
+    opacity 150ms ease,
+    box-shadow 140ms ease;
 }
 .trails-tool-chip:hover {
-  background: rgba(255, 255, 255, 0.08);
+  background: rgba(var(--c-rgb), 0.12);
+  border-color: rgba(var(--c-rgb), 0.34);
 }
 .trails-tool-chip.is-locked {
-  background: rgba(var(--c-rgb), 0.18);
-  box-shadow: inset 0 0 0 1px rgba(var(--c-rgb), 0.46);
+  background: rgba(var(--c-rgb), 0.16);
+  border-color: rgba(var(--c-rgb), 0.5);
+  box-shadow: 0 0 16px rgba(var(--c-rgb), 0.16);
 }
 .trails-tool-chip.is-dim {
   opacity: 0.34;
 }
-.trails-tool-chip .t-dot {
-  width: 6.5px;
-  height: 6.5px;
-  border-radius: 50%;
-  background: var(--c);
-  box-shadow: 0 0 8px var(--c);
-}
 .trails-tool-chip .t-ico {
-  width: 15px;
-  height: 15px;
+  width: 14px;
+  height: 14px;
   display: grid;
   place-items: center;
 }
 .trails-tool-chip .t-ico .logo {
-  width: 14px;
-  height: 14px;
+  width: 13.5px;
+  height: 13.5px;
 }
 .trails-tool-chip code {
   font-family: var(--font-mono);
@@ -5347,50 +5532,57 @@ input:focus-visible {
   font-style: normal;
   font-family: var(--font-mono);
   font-size: 11px;
-  color: #7c8aa6;
+  color: var(--text-3);
+}
+.trails-tool-chip .t-chip-bar {
+  position: absolute;
+  left: 11px;
+  right: 11px;
+  bottom: 0;
+  height: 1.5px;
+  border-radius: 2px;
+  background: var(--c);
+  opacity: 0.72;
 }
 
 .trails-companions {
   display: inline-flex;
   align-items: center;
-  gap: 8px;
+  gap: 5px;
   flex-wrap: wrap;
+  font-size: 11.5px;
+  color: rgba(116, 130, 156, 0.76);
+  user-select: none;
 }
-.trails-companion-pill {
+.trails-companion-item {
   display: inline-flex;
   align-items: center;
-  gap: 7px;
-  padding: 5px 11px;
-  border-radius: 999px;
-  background: rgba(96, 197, 255, 0.065);
-  font-size: 12px;
-  color: #8b9bb8;
+  gap: 5px;
 }
-.trails-companion-pill i {
-  width: 6px;
-  height: 6px;
-  border-radius: 50%;
+.trails-companion-sep {
+  opacity: 0.55;
 }
-.trails-companion-pill b {
+.trails-companions b {
   font-family: var(--font-mono);
-  font-weight: 520;
-  color: #cbe2ff;
+  font-weight: 500;
+  color: var(--text-3);
 }
 
-/* 第三拍：无框黄金三栏（零卡片浮框 · 横细轨 × 竖脉冲 × 星环仪表） */
+/* 第三拍：无框黄金三栏（顶部基线齐平 · 极淡分割线） */
 .trails-triad {
   display: grid;
-  grid-template-columns: minmax(0, 1.08fr) minmax(0, 1.22fr) minmax(0, 0.92fr);
-  gap: 56px;
+  grid-template-columns: minmax(0, 1.12fr) minmax(0, 1.18fr) minmax(0, 0.92fr);
+  gap: 48px;
   margin-top: auto;
-  padding-top: clamp(12px, 2.2vh, 28px);
+  padding-top: clamp(14px, 2.2vh, 24px);
   padding-bottom: clamp(4px, 1.4vh, 18px);
+  border-top: 1px solid rgba(255, 255, 255, 0.05);
   align-items: start;
 }
 .t-col {
   display: flex;
   flex-direction: column;
-  gap: 18px;
+  gap: 15px;
   min-width: 0;
 }
 .t-head {
@@ -5406,10 +5598,6 @@ input:focus-visible {
   font-weight: 560;
   color: #dce6f8;
   letter-spacing: 0.01em;
-}
-.t-head-tag {
-  font-size: 11.5px;
-  color: #707e99;
 }
 .t-head-readout {
   font-family: var(--font-mono);
@@ -5430,13 +5618,13 @@ input:focus-visible {
   color: #ffffff;
 }
 .t-empty {
-  margin: auto 0;
-  padding: 12px 0;
+  margin: 0;
+  padding: 6px 0;
   font-size: 12.5px;
-  color: #707e99;
+  color: var(--text-3);
 }
 
-/* 左栏：项目星群（无框交互列表 · 单主色柔光细底轨） */
+/* 左栏：项目星群（去杂点 · 常态数字齐右 · 悬停滑出占比 · 前3主力微光尖） */
 .t-proj-list {
   display: flex;
   flex-direction: column;
@@ -5445,7 +5633,7 @@ input:focus-visible {
 .t-proj-row {
   width: 100%;
   border: 0;
-  padding: 7px 10px;
+  padding: 6px 10px;
   margin: 0 -10px;
   border-radius: 10px;
   background: transparent;
@@ -5459,7 +5647,7 @@ input:focus-visible {
   transition: background-color 120ms ease, opacity 140ms ease, box-shadow 130ms ease;
 }
 .t-proj-row:hover {
-  background: rgba(255, 255, 255, 0.048);
+  background: rgba(255, 255, 255, 0.042);
 }
 .t-proj-row.is-locked {
   background: rgba(var(--trails-accent-rgb, 138, 180, 255), 0.13);
@@ -5477,7 +5665,6 @@ input:focus-visible {
 .t-proj-left {
   display: inline-flex;
   align-items: center;
-  gap: 7px;
   min-width: 0;
 }
 .t-proj-name {
@@ -5487,58 +5674,74 @@ input:focus-visible {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+  transition: color 120ms ease;
 }
-.t-proj-dots {
-  display: inline-flex;
-  align-items: center;
-  gap: 3.5px;
-  flex-shrink: 0;
-}
-.t-proj-dots i {
-  width: 5px;
-  height: 5px;
-  border-radius: 50%;
-  opacity: 0.82;
+.t-proj-row:hover .t-proj-name {
+  color: #ffffff;
 }
 .t-proj-vals {
   display: inline-flex;
   align-items: baseline;
-  gap: 8px;
   flex-shrink: 0;
   font-family: var(--font-mono);
   font-variant-numeric: tabular-nums;
 }
 .t-proj-vals b {
   font-size: 12px;
-  font-weight: 520;
+  font-weight: 540;
   color: #dce6f8;
 }
 .t-proj-vals small {
-  width: 30px;
+  max-width: 0;
+  margin-left: 0;
+  opacity: 0;
+  overflow: hidden;
   text-align: right;
   font-size: 11px;
-  color: #7c8aa6;
+  color: var(--text-3);
+  transition: max-width 160ms ease, margin-left 160ms ease, opacity 150ms ease;
+}
+.t-proj-row:hover .t-proj-vals small,
+.t-proj-row.is-locked .t-proj-vals small {
+  max-width: 34px;
+  margin-left: 8px;
+  opacity: 0.92;
 }
 .t-proj-rail {
   display: block;
-  height: 2.5px;
+  height: 2px;
   border-radius: 99px;
-  background: rgba(255, 255, 255, 0.055);
-  overflow: hidden;
+  background: rgba(255, 255, 255, 0.045);
+  overflow: visible;
 }
 .t-proj-rail i {
+  position: relative;
   display: block;
   height: 100%;
   border-radius: 99px;
-  opacity: 0.88;
+  opacity: 0.9;
+  transition: width 240ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+.t-proj-row.is-top .t-proj-rail i::after {
+  content: "";
+  position: absolute;
+  right: -1px;
+  top: 50%;
+  width: 4px;
+  height: 4px;
+  transform: translateY(-50%);
+  border-radius: 50%;
+  background: #eef6ff;
+  box-shadow: 0 0 8px rgba(var(--p-rgb, 138, 180, 255), 0.95);
+  opacity: 0.85;
 }
 
-/* 中栏：航行节律（单行齐底三读数 + 24h 发光竖向脉冲柱） */
+/* 中栏：航行节律（统一静默白字读数 + 光谱阶梯 24h 柱 + 邻域余晖） */
 .t-rhythm-kpis {
   display: grid;
   grid-template-columns: auto auto minmax(0, 1fr);
   gap: 24px;
-  padding-top: 4px;
+  padding-top: 2px;
 }
 .t-kpi {
   display: flex;
@@ -5548,12 +5751,12 @@ input:focus-visible {
 }
 .t-kpi span {
   font-size: 11.5px;
-  color: #7886a3;
+  color: var(--text-3);
 }
 .t-kpi strong {
   font-family: var(--font-mono);
   font-size: 18px;
-  font-weight: 540;
+  font-weight: 560;
   line-height: 1.15;
   color: #f4f7fd;
   font-variant-numeric: tabular-nums;
@@ -5563,26 +5766,16 @@ input:focus-visible {
 }
 .t-kpi strong small {
   font-family: inherit;
-  font-size: 11px;
+  font-size: 11.5px;
   font-weight: 400;
-  color: #7c8aa6;
-}
-.t-kpi strong.is-text {
-  font-family: inherit;
-  font-size: 15.5px;
-  font-weight: 560;
-}
-.t-kpi strong.is-text small {
-  font-family: var(--font-mono);
-  font-size: 11px;
-  color: var(--trails-accent, #8ab4ff);
+  color: var(--text-3);
 }
 
 .t-pulse-wrap {
   display: flex;
   flex-direction: column;
   gap: 9px;
-  padding-top: 12px;
+  padding-top: 10px;
 }
 .t-pulse-bars {
   height: clamp(114px, 15.5vh, 162px);
@@ -5597,59 +5790,96 @@ input:focus-visible {
   align-items: flex-end;
   justify-content: center;
   cursor: crosshair;
+  transition: opacity 130ms ease;
 }
 .t-pulse-col i {
   display: block;
   width: 100%;
   max-width: 9px;
   border-radius: 99px;
-  background: rgba(154, 184, 240, 0.32);
-  transition: background-color 95ms ease, box-shadow 95ms ease, filter 95ms ease;
+  background: linear-gradient(
+    180deg,
+    rgba(148, 168, 206, 0.32) 0%,
+    rgba(148, 168, 206, 0.09) 100%
+  );
+  transition: background 120ms ease, box-shadow 120ms ease, filter 120ms ease, transform 120ms ease;
+}
+.t-pulse-col.is-mid i {
+  background: linear-gradient(
+    180deg,
+    rgba(138, 180, 240, 0.52) 0%,
+    rgba(96, 138, 210, 0.14) 100%
+  );
+  box-shadow: inset 0 1px 0 rgba(226, 238, 255, 0.36);
 }
 .t-pulse-col.is-zero i {
-  background: rgba(255, 255, 255, 0.08);
+  background: rgba(255, 255, 255, 0.065);
+  box-shadow: none;
 }
 .t-pulse-col.is-peak i {
-  background: var(--trails-accent, #8ab4ff);
-  box-shadow: 0 0 12px rgba(var(--trails-accent-rgb, 138, 180, 255), 0.55);
+  background: linear-gradient(
+    180deg,
+    #b8d6ff 0%,
+    rgba(var(--trails-accent-rgb, 138, 180, 255), 0.88) 54%,
+    rgba(var(--trails-accent-rgb, 138, 180, 255), 0.24) 100%
+  );
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.85),
+    0 0 14px rgba(var(--trails-accent-rgb, 138, 180, 255), 0.28);
+}
+.t-pulse-bars.has-hover .t-pulse-col:not(.is-hot):not(.is-near):not(.is-far) {
+  opacity: 0.22;
+}
+.t-pulse-bars.has-hover .t-pulse-col.is-far {
+  opacity: 0.46;
+}
+.t-pulse-bars.has-hover .t-pulse-col.is-near {
+  opacity: 0.78;
+}
+.t-pulse-bars.has-hover .t-pulse-col.is-near i {
+  box-shadow:
+    inset 0 1px 0 rgba(235, 245, 255, 0.55),
+    0 0 10px rgba(var(--trails-accent-rgb, 138, 180, 255), 0.24);
 }
 .t-pulse-col.is-hot i {
   background: #f4f8ff;
-  box-shadow: 0 0 14px rgba(235, 244, 255, 0.72);
-  filter: brightness(1.1);
+  box-shadow: 0 0 16px rgba(var(--trails-accent-rgb, 138, 180, 255), 0.78);
+  transform: scaleY(1.04);
+  transform-origin: bottom;
 }
 .t-pulse-axis {
   display: flex;
   justify-content: space-between;
   font-family: var(--font-mono);
   font-size: 10.5px;
-  color: #6d7b96;
+  color: var(--text-3);
   user-select: none;
 }
 
-/* 右栏：缓存省流（无框 240° 星色光学星环仪表） */
+/* 右栏：缓存省流（经纬仪微刻度 + 拖尾细弧 + 弧尾星珠 · 上对齐基线） */
 .t-gauge-grid {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 20px 18px;
-  padding-top: 4px;
+  gap: 18px 14px;
+  padding-top: 2px;
+  align-items: start;
 }
 .t-gauge-grid.is-single {
   grid-template-columns: 1fr;
   justify-items: center;
-  padding-top: 14px;
+  padding-top: 4px;
 }
 .t-gauge-grid.is-single .t-gauge-dial,
 .t-gauge-grid.is-single .t-gauge-svg {
-  width: 132px;
-  height: 110px;
+  width: 124px;
+  height: 106px;
 }
 .t-gauge-grid.is-single .t-gauge-pct {
-  font-size: 26px;
+  font-size: 24px;
 }
 .t-gauge-grid.is-pair {
   grid-template-columns: repeat(2, minmax(0, 1fr));
-  padding-top: 18px;
+  padding-top: 2px;
 }
 .t-gauge-grid.is-triple .t-gauge:nth-child(3) {
   grid-column: 1 / -1;
@@ -5658,8 +5888,7 @@ input:focus-visible {
   display: flex;
   flex-direction: column;
   align-items: center;
-  gap: 6px;
-  padding: 2px 0;
+  gap: 5px;
   transition: opacity 160ms ease;
 }
 .t-gauge.is-dim {
@@ -5667,19 +5896,22 @@ input:focus-visible {
 }
 .t-gauge-dial {
   position: relative;
-  width: 92px;
-  height: 76px;
+  width: 96px;
+  height: 82px;
   display: grid;
   place-items: center;
 }
 .t-gauge-svg {
-  width: 92px;
-  height: 76px;
+  width: 96px;
+  height: 82px;
   display: block;
   overflow: visible;
 }
-.t-gauge-arc {
-  filter: drop-shadow(0 0 6px rgba(var(--g-rgb, 138, 180, 255), 0.55));
+.t-gauge-ticks circle {
+  transition: opacity 180ms ease;
+}
+.t-gauge:hover .t-gauge-ticks .is-on {
+  opacity: 0.82;
 }
 .t-gauge-pct {
   position: absolute;
@@ -5687,8 +5919,8 @@ input:focus-visible {
   left: 50%;
   transform: translate(-50%, -34%);
   font-family: var(--font-mono);
-  font-size: 19px;
-  font-weight: 560;
+  font-size: 20px;
+  font-weight: 520;
   color: #f4f7fd;
   font-variant-numeric: tabular-nums;
   line-height: 1;
@@ -5696,7 +5928,7 @@ input:focus-visible {
 .t-gauge-pct small {
   font-size: 10.5px;
   font-weight: 400;
-  color: #8d9bb6;
+  color: var(--text-3);
   margin-left: 1px;
 }
 .t-gauge-label {
@@ -5704,7 +5936,7 @@ input:focus-visible {
   align-items: center;
   gap: 5px;
   max-width: 100%;
-  font-size: 11.5px;
+  font-size: 12px;
   color: var(--text-2);
 }
 .t-gauge-label > span:last-child {
@@ -5722,6 +5954,16 @@ input:focus-visible {
 .t-gauge-ico .logo {
   width: 12.5px;
   height: 12.5px;
+}
+.t-gauge-saved {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--text-3);
+  font-variant-numeric: tabular-nums;
+}
+.t-gauge-saved b {
+  color: var(--text-2);
+  font-weight: 500;
 }
 
 /* 星轨纪念卡导出弹窗 */
@@ -5799,6 +6041,46 @@ input:focus-visible {
   max-width: 100%;
   border-radius: 8px;
 }
+.share-saved-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  margin-bottom: 12px;
+  padding: 8px 12px;
+  border-radius: 9px;
+  background: rgba(74, 222, 155, 0.08);
+  box-shadow: inset 0 0 0 1px rgba(74, 222, 155, 0.2);
+  font-size: 12px;
+  color: #a9f0cc;
+}
+.share-saved-text {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.share-saved-text code {
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  color: #e6fff2;
+}
+.share-saved-open {
+  border: 0;
+  background: transparent;
+  padding: 0;
+  font: inherit;
+  font-size: 12px;
+  font-weight: 520;
+  color: #9ec2ff;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: color 130ms ease;
+}
+.share-saved-open:hover {
+  color: #ffffff;
+}
 
 @media (max-width: 960px) {
   .trails-triad {
@@ -5840,7 +6122,9 @@ input:focus-visible {
     grid-column: 1;
     flex-direction: row;
     align-items: baseline;
-    justify-content: space-between;
+    justify-content: flex-start;
+    gap: 10px;
+    padding-right: 0;
   }
   .fd-actions {
     grid-column: 2;

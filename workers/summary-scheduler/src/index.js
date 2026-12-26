@@ -119,16 +119,32 @@ export async function findMissingSummaries({ summaryBaseUrl, fetchImpl = fetch, 
           checked.push({ tool: cfg.tool, version: null, status: "source-skip" });
           return;
         }
-        const summaryRes = await fetchImpl(`${base}/${cfg.tool}/${version}.json`, {
-          method: "HEAD",
-          headers: { "User-Agent": "orbit-summary-scheduler/1.0" },
-          signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
-        });
-        if (summaryRes.ok) {
+        const [summaryRes, rawRes] = await Promise.all([
+          fetchImpl(`${base}/${cfg.tool}/${version}.json`, {
+            method: "HEAD",
+            headers: { "User-Agent": "orbit-summary-scheduler/1.0" },
+            signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+          }),
+          fetchImpl(`${base}/raw/${cfg.tool}/${version}.json`, {
+            method: "HEAD",
+            headers: { "User-Agent": "orbit-summary-scheduler/1.0" },
+            signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+          }),
+        ]);
+        if (summaryRes.ok && rawRes.ok) {
           checked.push({ tool: cfg.tool, version, status: "ok" });
+        } else if (summaryRes.status === 404 || rawRes.status === 404) {
+          const missKind = summaryRes.status === 404 ? "summary-404" : "raw-404";
+          checked.push({ tool: cfg.tool, version, status: missKind });
+          missing.push({
+            tool: cfg.tool,
+            version,
+            status: summaryRes.status === 404 ? summaryRes.status : rawRes.status,
+          });
         } else {
-          checked.push({ tool: cfg.tool, version, status: `http-${summaryRes.status}` });
-          missing.push({ tool: cfg.tool, version, status: summaryRes.status });
+          // Treat transient 5xx / 429 from static CDN as non-missing to avoid redundant dispatches.
+          const code = !summaryRes.ok ? summaryRes.status : rawRes.status;
+          checked.push({ tool: cfg.tool, version, status: `transient-${code}` });
         }
       } catch {
         checked.push({ tool: cfg.tool, version: null, status: "probe-error" });
@@ -152,7 +168,7 @@ async function hasActiveWorkflowRun({ repo, workflowFile, token, fetchImpl }) {
       signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
     },
   );
-  if (!res.ok) return false;
+  if (!res.ok) return true;
   const data = await res.json();
   const runs = Array.isArray(data?.workflow_runs) ? data.workflow_runs : [];
   return runs.some((r) => r.status === "queued" || r.status === "in_progress");

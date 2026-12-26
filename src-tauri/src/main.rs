@@ -21,7 +21,10 @@ use std::{
     fs::{self, OpenOptions},
     io::Write,
     path::{Path, PathBuf},
-    sync::atomic::{AtomicBool, Ordering},
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Mutex,
+    },
     time::{SystemTime, UNIX_EPOCH},
 };
 use tauri::{ipc::Channel, AppHandle, Manager};
@@ -31,6 +34,7 @@ static QUEUE_BUSY: AtomicBool = AtomicBool::new(false);
 static SHOWN: AtomicBool = AtomicBool::new(false);
 static APP_UPDATE_CANCEL: AtomicBool = AtomicBool::new(false);
 static APP_UPDATE_BUSY: AtomicBool = AtomicBool::new(false);
+static LAST_SAVED_CARD: Mutex<Option<PathBuf>> = Mutex::new(None);
 
 struct AppUpdateGuard;
 impl Drop for AppUpdateGuard {
@@ -131,6 +135,26 @@ async fn local(tool: Tool) -> Result<Local> {
 }
 
 #[tauri::command]
+async fn cached_releases(app: AppHandle) -> Result<std::collections::HashMap<String, Release>> {
+    worker(move || {
+        let dir = cache_dir(&app)?;
+        let root = cache_root(&app)?;
+        let mut out = std::collections::HashMap::new();
+        for &tool in catalog::ALL_TOOLS {
+            let file = format!("{}-v2.json", tool.name());
+            let raw = fs::read(dir.join(&file)).or_else(|_| fs::read(root.join(&file)));
+            if let Ok(bytes) = raw {
+                if let Ok(rel) = serde_json::from_slice::<Release>(&bytes) {
+                    out.insert(tool.name().to_owned(), rel);
+                }
+            }
+        }
+        Ok(out)
+    })
+    .await
+}
+
+#[tauri::command]
 async fn release(app: AppHandle, tool: Tool, proxy: String, cached: bool) -> Result<Release> {
     worker(move || {
         let new_path = cache_dir(&app)?.join(format!("{}-v2.json", tool.name()));
@@ -164,7 +188,7 @@ async fn summary(tool: Tool, proxy: String, version: String) -> Result<Option<su
 
 #[tauri::command]
 async fn proxy_down(proxy: String, tool: Tool) -> Result<bool> {
-    worker(move || Ok(Network::new(&proxy)?.disconnected(tool))).await
+    worker(move || Ok(Network::new(&proxy)?.probe_source_down(tool))).await
 }
 
 #[tauri::command]
@@ -184,6 +208,8 @@ async fn update(
     proxy: String,
     from: String,
     target: String,
+    expected_path: Option<String>,
+    expected_channel: Option<String>,
     task_id: String,
     progress: Channel<String>,
 ) -> Result<Local> {
@@ -201,6 +227,8 @@ async fn update(
             &engine::prefix(tool)?,
             &from,
             &target,
+            expected_path.as_deref(),
+            expected_channel.as_deref(),
             |s| {
                 if progress.send(s.to_string()).is_err() {
                     log_diag(Some(&app), "进度通道中断");
@@ -250,6 +278,9 @@ async fn install_tool(
 async fn uninstall_tool(
     app: AppHandle,
     tool: Tool,
+    expected_path: Option<String>,
+    expected_channel: Option<String>,
+    expected_version: Option<String>,
     task_id: String,
     progress: Channel<String>,
 ) -> Result<()> {
@@ -260,11 +291,18 @@ async fn uninstall_tool(
     worker(move || {
         let _hold = guard;
         let _lock = safety::acquire(&cache_root(&app)?)?;
-        lifecycle::uninstall(&task, tool, |s| {
-            if progress.send(s.to_string()).is_err() {
-                log_diag(Some(&app), "卸载进度通道中断");
-            }
-        })
+        lifecycle::uninstall(
+            &task,
+            tool,
+            expected_path.as_deref(),
+            expected_channel.as_deref(),
+            expected_version.as_deref(),
+            |s| {
+                if progress.send(s.to_string()).is_err() {
+                    log_diag(Some(&app), "卸载进度通道中断");
+                }
+            },
+        )
     })
     .await
 }
@@ -304,8 +342,11 @@ fn cancel_app_update() {
 
 #[tauri::command]
 fn install_app_update(app: AppHandle, file_name: String) -> Result<()> {
+    if APP_UPDATE_BUSY.load(Ordering::SeqCst) {
+        return Err("安装包仍在下载或校验中，请稍候".into());
+    }
     let dir = cache_root(&app)?;
-    let path = app_updater::resolve_install_path(
+    let path = app_updater::verify_registered_install(
         &dir,
         &file_name,
         std::env::consts::OS,
@@ -367,6 +408,91 @@ async fn trails_report(
     force_refresh: bool,
 ) -> Result<trails::TrailsReport> {
     worker(move || trails::scan_trails(&cache_dir(&app)?, tz_offset_minutes, force_refresh)).await
+}
+
+const PNG_MAGIC: [u8; 8] = [0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A];
+const MAX_CARD_BYTES: usize = 16 * 1024 * 1024;
+
+fn validate_png_filename(raw: &str) -> Result<String> {
+    let name = raw.trim();
+    if name.is_empty()
+        || name.len() > 100
+        || !name.ends_with(".png")
+        || name.contains("..")
+        || !name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
+    {
+        return Err("导出文件名无效".into());
+    }
+    Ok(name.to_string())
+}
+
+fn save_png_to_dir(dir: &Path, filename: &str, bytes: &[u8]) -> Result<PathBuf> {
+    let safe_name = validate_png_filename(filename)?;
+    if bytes.len() < PNG_MAGIC.len() || bytes.len() > MAX_CARD_BYTES || !bytes.starts_with(&PNG_MAGIC)
+    {
+        return Err("导出的 PNG 图片数据无效".into());
+    }
+    fs::create_dir_all(dir).map_err(|_| "无法创建下载目录")?;
+    let stem = safe_name.trim_end_matches(".png");
+    for idx in 1..=999 {
+        let candidate_name = if idx == 1 {
+            safe_name.clone()
+        } else {
+            format!("{stem}-{idx}.png")
+        };
+        let path = dir.join(&candidate_name);
+        match OpenOptions::new().write(true).create_new(true).open(&path) {
+            Ok(mut file) => {
+                if file.write_all(bytes).is_err() || file.sync_all().is_err() {
+                    let _ = fs::remove_file(&path);
+                    return Err("写入 PNG 文件失败".into());
+                }
+                return Ok(path);
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(_) => return Err("无法在下载目录创建文件".into()),
+        }
+    }
+    Err("下载目录中同名文件过多，请先清理后再试".into())
+}
+
+#[tauri::command]
+async fn save_trail_card(
+    app: AppHandle,
+    filename: String,
+    bytes: Vec<u8>,
+) -> Result<String> {
+    let dir = app
+        .path()
+        .download_dir()
+        .or_else(|_| app.path().desktop_dir())
+        .or_else(|_| app.path().document_dir())
+        .map_err(|_| "无法定位系统下载目录")?;
+    worker(move || {
+        let saved = save_png_to_dir(&dir, &filename, &bytes)?;
+        let display = normalize_reveal_path(&saved.to_string_lossy())?;
+        if let Ok(mut guard) = LAST_SAVED_CARD.lock() {
+            *guard = Some(saved);
+        }
+        Ok(display)
+    })
+    .await
+}
+
+#[tauri::command]
+async fn reveal_saved_card() -> Result<()> {
+    worker(move || {
+        let path = LAST_SAVED_CARD
+            .lock()
+            .ok()
+            .and_then(|g| g.clone())
+            .ok_or_else(|| "尚未保存星轨卡".to_string())?;
+        let clean = normalize_reveal_path(&path.to_string_lossy())?;
+        reveal_file_in_manager(&clean)
+    })
+    .await
 }
 
 #[tauri::command]
@@ -599,6 +725,7 @@ fn main() {
         .invoke_handler(tauri::generate_handler![
             show_main_window,
             local,
+            cached_releases,
             release,
             notes,
             summary,
@@ -621,6 +748,8 @@ fn main() {
             reveal_tool,
             reveal_entry,
             trails_report,
+            save_trail_card,
+            reveal_saved_card,
             project_link,
             restore_context,
             codex_context_get,
@@ -680,5 +809,30 @@ mod tests {
             normalize_reveal_path("/usr/local/bin/agy").unwrap(),
             "/usr/local/bin/agy"
         );
+    }
+
+    #[test]
+    fn save_png_to_dir_validates_name_magic_and_deduplicates() {
+        let root = std::env::temp_dir().join(format!(
+            "orbit-card-test-{}",
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let mut fake_png = PNG_MAGIC.to_vec();
+        fake_png.extend_from_slice(b"test-payload");
+
+        assert!(save_png_to_dir(&root, "../evil.png", &fake_png).is_err());
+        assert!(save_png_to_dir(&root, "bad.jpg", &fake_png).is_err());
+        assert!(save_png_to_dir(&root, "ok.png", b"not-a-png").is_err());
+
+        let first = save_png_to_dir(&root, "orbit-card.png", &fake_png).unwrap();
+        assert_eq!(first.file_name().unwrap(), "orbit-card.png");
+        let second = save_png_to_dir(&root, "orbit-card.png", &fake_png).unwrap();
+        assert_eq!(second.file_name().unwrap(), "orbit-card-2.png");
+        assert_eq!(fs::read(&second).unwrap(), fake_png);
+
+        let _ = fs::remove_dir_all(&root);
     }
 }
