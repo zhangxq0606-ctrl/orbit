@@ -4421,20 +4421,21 @@ input:focus-visible {
 .const-meteor.is-a {
   top: 16%;
   left: 22%;
-  animation: constMeteorA 13s cubic-bezier(0.2, 0.6, 0.35, 1) 2.5s infinite;
+  animation: constMeteorA 11s cubic-bezier(0.2, 0.6, 0.35, 1) 2.5s infinite;
 }
 .const-meteor.is-b {
   top: 28%;
   left: 62%;
   width: 78px;
-  animation: constMeteorB 19s cubic-bezier(0.2, 0.6, 0.35, 1) 9.5s infinite;
+  animation: constMeteorB 16s cubic-bezier(0.2, 0.6, 0.35, 1) 3.5s infinite;
 }
+/* 缩短隐身等待，两个流星的可见段仍分别约为 1.0s 和 1.5s。 */
 @keyframes constMeteorA {
-  0%, 84% {
+  0%, 82.5% {
     opacity: 0;
     transform: translate3d(-40px, -22px, 0) rotate(24deg) scaleX(0.3);
   }
-  87% {
+  86.1% {
     opacity: 0.65;
     transform: translate3d(38px, 18px, 0) rotate(24deg) scaleX(1);
   }
@@ -4444,11 +4445,11 @@ input:focus-visible {
   }
 }
 @keyframes constMeteorB {
-  0%, 87% {
+  0%, 85.5% {
     opacity: 0;
     transform: translate3d(-30px, -18px, 0) rotate(21deg) scaleX(0.35);
   }
-  90% {
+  89.1% {
     opacity: 0.52;
     transform: translate3d(34px, 15px, 0) rotate(21deg) scaleX(1);
   }
@@ -4880,84 +4881,76 @@ input:focus-visible {
   }
 }
 
-/* 复用 Orbit 真实 .webp 行星贴图：裁取纯地貌内区（完全避开原图外弧斜线），以 screen 混合透出无缝球面纹理 */
+/* 纹理在自身的圆形背景内绘制，避免 WebKit 将移动图层画出球面。 */
 .orb-tex {
+  --tex-x: 73%;
+  --tex-y: 64.5%;
   display: block;
   position: absolute;
-  inset: -14%;
+  inset: 0;
+  border-radius: inherit;
   background-image: var(--orb-surface);
-  background-size: var(--tex-size, 265%) auto;
-  background-position: var(--tex-pos, 76% 68%);
+  /* 保留旧纹理画幅的放大倍数（265% × 1.28）。 */
+  background-size: 339.2% auto;
+  background-position: var(--tex-x) var(--tex-y);
   background-repeat: no-repeat;
   mix-blend-mode: screen;
   opacity: 0.96;
   filter: hue-rotate(var(--hue, 0deg)) brightness(var(--tex-bright, 1.42)) contrast(1.14);
-  transform: rotate(6deg);
 }
 .orb-tex[data-surface="codex"] {
   --orb-surface: url("./space/codex.webp");
-  --tex-size: 265%;
-  --tex-pos: 78% 66%;
+  --tex-x: 74.7%;
+  --tex-y: 62.8%;
   --tex-bright: 1.62;
 }
 .orb-tex[data-surface="claude"] {
   --orb-surface: url("./space/claude.webp");
-  --tex-size: 265%;
-  --tex-pos: 78% 72%;
+  --tex-x: 74.7%;
+  --tex-y: 67.7%;
   --tex-bright: 1.45;
 }
 .orb-tex[data-surface="agy"] {
   --orb-surface: url("./space/agy.webp");
-  --tex-size: 265%;
-  --tex-pos: 76% 68%;
   --tex-bright: 1.48;
 }
 .orb-tex[data-surface="opencode"] {
   --orb-surface: url("./space/opencode.webp");
-  --tex-size: 265%;
-  --tex-pos: 78% 68%;
+  --tex-x: 74.7%;
   --tex-bright: 1.46;
 }
 .orb-tex[data-surface="kimi"] {
   --orb-surface: url("./space/kimi.webp");
-  --tex-size: 265%;
-  --tex-pos: 74% 64%;
+  --tex-x: 71.2%;
+  --tex-y: 61.2%;
   --tex-bright: 1.5;
 }
 .orb-tex[data-surface="emerald"] {
   --orb-surface: url("./space/emerald.webp");
-  --tex-size: 265%;
-  --tex-pos: 76% 68%;
   --tex-bright: 1.58;
 }
 .orb-tex[data-surface="crimson"] {
   --orb-surface: url("./space/crimson.webp");
-  --tex-size: 265%;
-  --tex-pos: 76% 68%;
   --tex-bright: 1.56;
 }
 .orb-tex[data-surface="gold"] {
   --orb-surface: url("./space/gold.webp");
-  --tex-size: 265%;
-  --tex-pos: 76% 68%;
   --tex-bright: 1.64;
 }
 .orb-tex[data-surface="sapphire"] {
   --orb-surface: url("./space/sapphire.webp");
-  --tex-size: 265%;
-  --tex-pos: 76% 68%;
   --tex-bright: 1.7;
 }
 
-.const-star.is-active .orb-tex {
+:where(.const-star.is-active) .orb-tex {
   animation: orbSurfaceDrift 20s ease-in-out infinite alternate;
 }
 @keyframes orbSurfaceDrift {
   from {
-    transform: rotate(2deg) translate3d(-3.2%, -1.8%, 0);
+    background-position: calc(var(--tex-x) + 1.7%) calc(var(--tex-y) + 1.6%);
   }
   to {
-    transform: rotate(11deg) translate3d(3.2%, 1.8%, 0);
+    background-position: calc(var(--tex-x) - 1.7%) calc(var(--tex-y) - 1.6%);
   }
 }
 
