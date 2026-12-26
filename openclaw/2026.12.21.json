@@ -1,0 +1,16 @@
+{
+  "schema": 1,
+  "tool": "openclaw",
+  "version": "2026.12.21",
+  "sourceUrl": "https://github.com/openclaw/openclaw/releases/tag/v2026.12.21",
+  "sourcePublishedAt": "2026-12-25T23:17:27Z",
+  "tldr": "OpenClaw 2026.12.21 发布，官方说明未列出具体变更条目",
+  "changes": [
+    {
+      "kind": "change",
+      "text": "**说明缺失** 官方发布说明仅给出提交与 PR 统计，未列出可提炼的功能或修复条目"
+    }
+  ],
+  "riskNote": "",
+  "generatedAt": "2026-12-26T01:31:15.987Z"
+}
