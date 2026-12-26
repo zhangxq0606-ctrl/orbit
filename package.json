@@ -12,6 +12,7 @@
     "web:preview": "vite preview --config vite.website.config.ts",
     "tauri": "tauri",
     "test": "vitest run --dir src",
+    "check": "npm run version:check && npm test && node --test scripts/generate-summaries.test.mjs scripts/sync-version.test.mjs scripts/render-release-notes.test.mjs workers/summary-scheduler/src/index.test.mjs && npm run build && npm run web:build",
     "version:check": "node scripts/sync-version.mjs --check",
     "version:sync": "node scripts/sync-version.mjs"
   },

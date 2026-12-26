@@ -28,11 +28,7 @@ jobs:
           node-version: "22"
           cache: npm
       - run: npm ci --no-audit --no-fund
-      - run: npm run version:check
-      - run: npm test
-      - run: node --test scripts/generate-summaries.test.mjs scripts/sync-version.test.mjs scripts/render-release-notes.test.mjs workers/summary-scheduler/src/index.test.mjs
-      - run: npm run build
-      - run: npm run web:build
+      - run: npm run check
 
   native:
     # Skip duplicate native matrix on direct release bump commits on main,
