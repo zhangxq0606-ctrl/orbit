@@ -142,7 +142,7 @@ jobs:
           fi
           sha256sum "${win[0]}" "${mac[0]}" > SHA256SUMS.txt
           cat SHA256SUMS.txt
-      - name: Create or update GitHub Release draft
+      - name: Create and publish GitHub Release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAG: ${{ needs.preflight.outputs.tag }}
@@ -164,3 +164,4 @@ jobs:
               --title "Orbit $TAG" \
               --notes-file release-notes.md
           fi
+          gh release edit "$TAG" --draft=false --latest -R "$REPO"

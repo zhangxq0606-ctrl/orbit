@@ -30,11 +30,17 @@ jobs:
       - run: npm ci --no-audit --no-fund
       - run: npm run version:check
       - run: npm test
-      - run: node --test scripts/generate-summaries.test.mjs scripts/sync-version.test.mjs scripts/render-release-notes.test.mjs
+      - run: node --test scripts/generate-summaries.test.mjs scripts/sync-version.test.mjs scripts/render-release-notes.test.mjs workers/summary-scheduler/src/index.test.mjs
       - run: npm run build
       - run: npm run web:build
 
   native:
+    # Skip duplicate native matrix on direct release bump commits on main,
+    # because the paired v*.*.* tag triggers Release which runs full Rust tests and installers.
+    if: >-
+      github.event_name == 'pull_request' ||
+      (!startsWith(github.event.head_commit.message, 'feat: release v') &&
+       !startsWith(github.event.head_commit.message, 'chore(release):'))
     strategy:
       fail-fast: false
       matrix:
