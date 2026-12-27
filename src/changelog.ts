@@ -11,6 +11,20 @@ export type OrbitRelease = {
 
 export const ORBIT_CHANGELOG: readonly OrbitRelease[] = [
   {
+    version: "v0.5.2",
+    lead: "修复 macOS 星座视图中星球纹理漂移出圆边界的显示问题，并微调深空流星出现频率。",
+    entries: [
+      {
+        kind: "fix",
+        text: "**星座星球纹理边界贴合（macOS）** 将移动中的星球地貌纹理改为在自身圆形边界内绘制，避免 macOS WebKit 合成图层时把纹理画出球面边缘。",
+      },
+      {
+        kind: "perf",
+        text: "**流星节奏微调** 缩短深空流星两次划过间的隐身等待时间，保持原有可见飞行时长与克制观感。",
+      },
+    ],
+  },
+  {
     version: "v0.5.1",
     lead: "重塑应用内升级浮层、顶栏新版提醒与设置入口的深空光学气质，补齐 60fps 流体变轨动效并做极简文案减法。",
     entries: [
