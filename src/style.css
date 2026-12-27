@@ -3717,44 +3717,44 @@ input:focus-visible {
 .install-meta {
   color: var(--text-3);
 }
-.foot-update-dot {
-  width: 6px;
-  height: 6px;
-  border-radius: 99px;
-  background: #8ab4ff;
-  box-shadow: 0 0 9px rgba(138, 180, 255, 0.95);
+.foot-ver.has-update {
+  font-family: inherit;
+  font-size: 11px;
+  font-weight: 500;
+  color: #a9ceff;
 }
 
-/* 顶栏新版本提示：黑琉璃星光徽（顶缘反射线 + 脉动星核 + 悬停掠光） */
+/* 顶栏新版本提示：黑琉璃星光徽（顶缘反射线 + 星光核 + 悬停掠光） */
 .hdr-update-pill {
   position: relative;
   overflow: hidden;
   display: inline-flex;
   align-items: center;
-  gap: 7px;
-  height: 27px;
-  padding: 0 11px 0 9px;
+  gap: 6px;
+  height: 28px;
+  padding: 0 10px 0 10px;
   border: 0;
   border-radius: 999px;
   background: radial-gradient(
-    100% 130% at 50% 0%,
-    rgba(138, 180, 255, 0.24),
-    rgba(10, 15, 28, 0.88) 72%
+    100% 135% at 50% 0%,
+    rgba(138, 180, 255, 0.34),
+    rgba(12, 19, 36, 0.94) 74%
   );
   box-shadow:
-    inset 0 1px 0 rgba(226, 240, 255, 0.42),
-    inset 0 0 0 1px rgba(138, 180, 255, 0.26),
+    inset 0 1px 0 rgba(226, 240, 255, 0.58),
+    inset 0 0 0 1px rgba(138, 180, 255, 0.46),
+    0 0 18px rgba(138, 180, 255, 0.16),
     0 4px 14px rgba(0, 0, 0, 0.35);
   color: #eef5ff;
   font: inherit;
   cursor: pointer;
-  transition: box-shadow 220ms ease, transform 120ms ease;
+  transition: box-shadow 200ms ease, transform 120ms ease;
 }
 .hdr-update-pill:hover {
   box-shadow:
-    inset 0 1px 0 rgba(255, 255, 255, 0.62),
-    inset 0 0 0 1px rgba(138, 180, 255, 0.52),
-    0 0 22px rgba(138, 180, 255, 0.28);
+    inset 0 1px 0 rgba(255, 255, 255, 0.7),
+    inset 0 0 0 1px rgba(138, 180, 255, 0.68),
+    0 0 24px rgba(138, 180, 255, 0.3);
 }
 .hdr-update-pill:active {
   transform: scale(0.98);
@@ -3780,23 +3780,37 @@ input:focus-visible {
   width: 6px;
   height: 6px;
   border-radius: 50%;
-  background: #a9ceff;
-  box-shadow: 0 0 9px rgba(138, 180, 255, 0.95);
+  background: #c2dcff;
+  box-shadow: 0 0 10px rgba(138, 180, 255, 1), 0 0 3px rgba(255, 255, 255, 0.8);
+}
+.hdr-update-label {
+  font-size: 11.5px;
+  font-weight: 550;
+  letter-spacing: 0.02em;
+  color: #dbe9ff;
 }
 .hdr-update-ver {
   font-family: var(--font-mono);
   font-size: 11.5px;
-  font-weight: 520;
+  font-weight: 560;
   letter-spacing: -0.01em;
   font-variant-numeric: tabular-nums;
+  color: #ffffff;
 }
-.hdr-update-arr {
-  opacity: 0.68;
+.hdr-update-arr-wrap {
+  display: inline-flex;
+  margin-left: 1px;
+  opacity: 0.85;
+  color: #b9d4ff;
   transition: transform 180ms ease, opacity 180ms ease;
 }
-.hdr-update-pill:hover .hdr-update-arr {
+.hdr-update-arr-wrap svg {
+  width: 11px;
+  height: 11px;
+}
+.hdr-update-pill:hover .hdr-update-arr-wrap {
   opacity: 1;
-  transform: translate(1px, -1px);
+  transform: translateY(-1.5px);
 }
 
 /* 霍曼变轨应用内升级浮层 */
@@ -3847,7 +3861,7 @@ input:focus-visible {
   box-shadow: 0 1px 18px rgba(var(--au-rgb), 0.36);
   transition: box-shadow 520ms ease;
 }
-.modal-panel.app-update-modal > *:not(.au-ambient) {
+.modal-panel.app-update-modal > *:not(.au-ambient):not(.au-close-x) {
   position: relative;
   z-index: 1;
 }
@@ -3895,21 +3909,21 @@ input:focus-visible {
   height: 28px;
   border-radius: 50%;
   border: 0;
-  background: rgba(255, 255, 255, 0.04);
-  color: var(--text-3);
-  font-size: 16px;
-  line-height: 1;
+  padding: 0;
+  background: transparent;
+  color: rgba(214, 226, 248, 0.55);
   display: grid;
   place-items: center;
   cursor: pointer;
-  transition: background-color 140ms ease, color 140ms ease, opacity 140ms ease;
+  transition: background-color 140ms ease, color 140ms ease, box-shadow 140ms ease, opacity 140ms ease;
 }
 .au-close-x:hover:not(:disabled) {
-  background: rgba(255, 255, 255, 0.11);
-  color: #ffffff;
+  background: rgba(138, 180, 255, 0.12);
+  color: #f4f8ff;
+  box-shadow: 0 0 14px rgba(138, 180, 255, 0.16);
 }
 .au-close-x:disabled {
-  opacity: 0.3;
+  opacity: 0.25;
   cursor: default;
 }
 .au-kicker {
@@ -5678,6 +5692,10 @@ input:focus-visible {
   font-weight: 540;
   color: #e4ecfa;
 }
+.trails-hero-sub b,
+.trails-hero-num {
+  font-family: var(--font-mono), "PingFang SC", "Microsoft YaHei", sans-serif;
+}
 .trails-hero-sub .is-ok {
   color: var(--ok);
 }
@@ -6431,18 +6449,17 @@ input:focus-visible {
   border: 0;
   width: 28px;
   height: 28px;
+  padding: 0;
   border-radius: 999px;
-  background: rgba(255, 255, 255, 0.06);
-  color: var(--text-2);
-  font-size: 18px;
-  line-height: 1;
+  background: transparent;
+  color: var(--text-3);
   cursor: pointer;
   display: grid;
   place-items: center;
   transition: background-color 120ms ease, color 120ms ease;
 }
 .trail-share-close:hover {
-  background: rgba(255, 255, 255, 0.14);
+  background: rgba(255, 255, 255, 0.1);
   color: #ffffff;
 }
 .share-aspect-bar {

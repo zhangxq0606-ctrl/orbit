@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState } from "react";
 import { Channel, invoke } from "@tauri-apps/api/core";
+import { CloseIcon } from "../Icons";
 import { type AppUpdate } from "../library";
 
 type DownloadedUpdate = {
@@ -110,11 +111,13 @@ export function AppUpdateModal({
   proxy,
   busy,
   close,
+  onInstalled,
 }: {
   update: AppUpdate;
   proxy: string;
   busy: boolean;
   close: () => void;
+  onInstalled?: (version: string) => void;
 }) {
   const closeBtnRef = useRef<HTMLButtonElement | null>(null);
   const isMac =
@@ -501,6 +504,7 @@ export function AppUpdateModal({
     setError("");
     try {
       await invoke("install_app_update", { fileName: downloaded.fileName });
+      onInstalled?.(update.latest);
     } catch (e) {
       setError(String(e));
     } finally {
@@ -564,7 +568,7 @@ export function AppUpdateModal({
           title="关闭"
           onClick={close}
         >
-          ×
+          <CloseIcon />
         </button>
 
         <div className="au-kicker">

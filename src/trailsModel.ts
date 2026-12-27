@@ -127,15 +127,27 @@ export type TrailsViewModel = {
   hasAnyData: boolean;
 };
 
+function trimDecimal(v: string): string {
+  return v.replace(/\.?0+$/, "");
+}
+
+function formatGroupedScaled(n: number): string {
+  const [intPart, decPart] = n.toFixed(2).split(".");
+  const intGrouped = Number(intPart).toLocaleString("en-US");
+  const decTrimmed = decPart.replace(/0+$/, "");
+  return decTrimmed ? `${intGrouped}.${decTrimmed}` : intGrouped;
+}
+
 export function formatTokens(n: number): string {
   if (!Number.isFinite(n) || n <= 0) return "0";
-  if (n >= 1_000_000_000) return `${(n / 1_000_000_000).toFixed(2)}B`;
-  if (n >= 100_000_000) return `${(n / 1_000_000).toFixed(0)}M`;
-  if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(1)}M`;
-  if (n >= 100_000) return `${(n / 1_000).toFixed(0)}K`;
-  if (n >= 10_000) return `${(n / 1_000).toFixed(1)}K`;
-  if (n >= 1_000) return `${(n / 1_000).toFixed(2)}K`;
-  return String(Math.round(n));
+  if (n >= 100_000_000) return `${trimDecimal((n / 100_000_000).toFixed(2))}亿`;
+  if (n >= 10_000) return `${formatGroupedScaled(n / 10_000)}万`;
+  return Math.round(n).toLocaleString("en-US");
+}
+
+export function formatExactTokens(n: number): string {
+  if (!Number.isFinite(n) || n <= 0) return "0 Tokens";
+  return `${Math.round(n).toLocaleString("en-US")} Tokens`;
 }
 
 export function formatShortDate(date: string): string {

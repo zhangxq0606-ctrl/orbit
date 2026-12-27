@@ -7,6 +7,7 @@ import {
   formatTokens,
   type TrailsViewModel,
 } from "../trailsModel";
+import { CloseIcon } from "../Icons";
 import { TOOL_MAP, type ToolId } from "../tools";
 
 type Aspect = "wide" | "portrait";
@@ -344,7 +345,7 @@ function renderPoster(
   ctx.shadowColor = `rgba(${primaryRgb[0]}, ${primaryRgb[1]}, ${primaryRgb[2]}, 0.28)`;
   ctx.shadowBlur = 24;
   ctx.fillStyle = focusTool ? primaryHex : "#f8fbff";
-  ctx.font = '600 62px "Cascadia Mono", "Consolas", monospace';
+  ctx.font = '600 62px "Cascadia Mono", "Consolas", "PingFang SC", "Microsoft YaHei", sans-serif';
   const totalStr = formatTokens(view.totalTokens);
   ctx.fillText(totalStr, padX, heroY);
   const totalW = ctx.measureText(totalStr).width;
@@ -359,6 +360,9 @@ function renderPoster(
     { label: "输入 ", value: formatTokens(view.input) },
     { label: "输出 ", value: formatTokens(view.output) },
   ];
+  if (view.cacheRead + view.cacheWrite > 0) {
+    subSegments.push({ label: "缓存用量 ", value: formatTokens(view.cacheRead + view.cacheWrite) });
+  }
   if (view.cacheHitRate !== null) {
     subSegments.push({
       label: "缓存复用 ",
@@ -384,7 +388,7 @@ function renderPoster(
       subX += ctx.measureText(seg.label).width;
     }
     ctx.fillStyle = seg.accent || "#e8f0fc";
-    ctx.font = '600 13.5px "Cascadia Mono", "Consolas", monospace';
+    ctx.font = '600 13.5px "Cascadia Mono", "Consolas", "PingFang SC", "Microsoft YaHei", sans-serif';
     ctx.fillText(seg.value, subX, subY);
     subX += ctx.measureText(seg.value).width;
   });
@@ -495,7 +499,7 @@ function renderPoster(
       const peakValStr = formatTokens(peakTotal);
       const peakTail = ` · ${peakDateLbl}`;
       ctx.save();
-      ctx.font = '600 12.5px "Cascadia Mono", monospace';
+      ctx.font = '600 12.5px "Cascadia Mono", "PingFang SC", "Microsoft YaHei", monospace';
       const wVal = ctx.measureText(peakValStr).width;
       ctx.font = '500 12px "Cascadia Mono", monospace';
       const wTail = ctx.measureText(peakTail).width;
@@ -504,7 +508,7 @@ function renderPoster(
       const ly = Math.max(plotY + 8, py - 15);
       ctx.textAlign = "left";
       ctx.fillStyle = "#f4f8ff";
-      ctx.font = '600 12.5px "Cascadia Mono", monospace';
+      ctx.font = '600 12.5px "Cascadia Mono", "PingFang SC", "Microsoft YaHei", monospace';
       ctx.fillText(peakValStr, lx, ly);
       ctx.fillStyle = "rgba(134, 148, 174, 0.88)";
       ctx.font = '500 12px "Cascadia Mono", monospace';
@@ -575,7 +579,7 @@ function renderPoster(
 
       ctx.textAlign = "right";
       ctx.fillStyle = "#c4d2eb";
-      ctx.font = '500 13px "Cascadia Mono", monospace';
+      ctx.font = '500 13px "Cascadia Mono", "PingFang SC", "Microsoft YaHei", monospace';
       const cacheStr =
         tr.cacheHitRate !== null ? `  ·  缓存 ${Math.round(tr.cacheHitRate * 100)}%` : "";
       ctx.fillText(
@@ -695,7 +699,7 @@ function renderPoster(
 
       ctx.textAlign = "right";
       ctx.fillStyle = "#c4d2eb";
-      ctx.font = '500 14px "Cascadia Mono", monospace';
+      ctx.font = '500 14px "Cascadia Mono", "PingFang SC", "Microsoft YaHei", monospace';
       const cacheStr =
         tr.cacheHitRate !== null ? `  ·  缓存 ${Math.round(tr.cacheHitRate * 100)}%` : "";
       ctx.fillText(
@@ -922,7 +926,7 @@ export function TrailShareModal({
             aria-label="关闭"
             onClick={close}
           >
-            ×
+            <CloseIcon />
           </button>
         </div>
 

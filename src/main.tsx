@@ -955,27 +955,16 @@ function App() {
             <button
               type="button"
               className="hdr-update-pill"
-              title={`Orbit 发现新版本 v${appUpdate.latest}，点击升级`}
+              aria-label={`Orbit 有新版本 v${appUpdate.latest}，点击升级`}
+              title={`Orbit 发现新版本 v${appUpdate.latest}（当前 v${appUpdate.current}），点击升级`}
               onClick={() => setAppUpdateOpen(true)}
             >
               <span className="hdr-update-orb" aria-hidden="true" />
+              <span className="hdr-update-label">新版</span>
               <span className="hdr-update-ver">v{appUpdate.latest}</span>
-              <svg
-                className="hdr-update-arr"
-                width="10"
-                height="10"
-                viewBox="0 0 12 12"
-                fill="none"
-                aria-hidden="true"
-              >
-                <path
-                  d="M3.5 8.5L8.5 3.5M8.5 3.5H4.2M8.5 3.5V7.8"
-                  stroke="currentColor"
-                  strokeWidth="1.35"
-                  strokeLinecap="round"
-                  strokeLinejoin="round"
-                />
-              </svg>
+              <span className="hdr-update-arr-wrap" aria-hidden="true">
+                <UpArrowIcon />
+              </span>
             </button>
           )}
         </div>
@@ -1267,13 +1256,16 @@ function App() {
                 <SettingsIcon />
                 <span>设置</span>
                 <span className="foot-settings-meta">
-                  {appUpdate && (
+                  {appUpdate ? (
                     <span
-                      className="foot-update-dot"
-                      title={`Orbit 发现新版本 v${appUpdate.latest}`}
-                    />
+                      className="foot-ver has-update"
+                      title={`Orbit 有新版本 v${appUpdate.latest}（当前 ${ORBIT_CHANGELOG[0].version}）`}
+                    >
+                      新版 v{appUpdate.latest}
+                    </span>
+                  ) : (
+                    <span className="foot-ver">{ORBIT_CHANGELOG[0].version}</span>
                   )}
-                  <span className="foot-ver">{ORBIT_CHANGELOG[0].version}</span>
                 </span>
               </button>
             </footer>
@@ -1429,6 +1421,9 @@ function App() {
           proxy={library.proxy()}
           busy={busy}
           close={() => setAppUpdateOpen(false)}
+          onInstalled={(version) => {
+            if (appUpdate.latest === version) setAppUpdate(null);
+          }}
         />
       )}
     </main>

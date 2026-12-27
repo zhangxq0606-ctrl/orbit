@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import { Logo } from "../Icons";
 import {
   buildTrailsView,
+  formatExactTokens,
   formatShortDate,
   formatTokens,
   type TrailRange,
@@ -361,6 +362,7 @@ export function StarTrails({
             <div className="trails-hero-num-row">
               <strong
                 className="trails-hero-num"
+                title={formatExactTokens(hoveredDay ? hoveredDay.total : view.totalTokens)}
                 style={lockMeta && !hoveredDay ? { color: lockMeta.palette.hex } : undefined}
               >
                 {hoveredDay
@@ -381,6 +383,15 @@ export function StarTrails({
                     <span>
                       输出 <b>{formatTokens(hoveredDay.output)}</b>
                     </span>
+                    {hoveredDay.cacheRead + hoveredDay.cacheWrite > 0 && (
+                      <>
+                        <span className="trails-sub-dot" aria-hidden="true">·</span>
+                        <span>
+                          缓存{" "}
+                          <b>{formatTokens(hoveredDay.cacheRead + hoveredDay.cacheWrite)}</b>
+                        </span>
+                      </>
+                    )}
                     <span className="trails-sub-dot" aria-hidden="true">·</span>
                     <span>
                       <b>{hoveredDay.sessions}</b> 场
@@ -411,6 +422,14 @@ export function StarTrails({
                   <span>
                     输出 <b>{formatTokens(view.output)}</b>
                   </span>
+                  {view.cacheRead + view.cacheWrite > 0 && (
+                    <>
+                      <span className="trails-sub-dot" aria-hidden="true">·</span>
+                      <span>
+                        缓存 <b>{formatTokens(view.cacheRead + view.cacheWrite)}</b>
+                      </span>
+                    </>
+                  )}
                   {view.cacheHitRate !== null && (
                     <>
                       <span className="trails-sub-dot" aria-hidden="true">·</span>

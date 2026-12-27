@@ -1,5 +1,10 @@
 import { describe, expect, test } from "vitest";
-import { buildTrailsView, formatTokens, type TrailsReport } from "./trailsModel";
+import {
+  buildTrailsView,
+  formatExactTokens,
+  formatTokens,
+  type TrailsReport,
+} from "./trailsModel";
 
 const SAMPLE_REPORT: TrailsReport = {
   generatedAt: 1798200000,
@@ -82,9 +87,14 @@ describe("trailsModel", () => {
   test("formats token counts cleanly across scales", () => {
     expect(formatTokens(0)).toBe("0");
     expect(formatTokens(842)).toBe("842");
-    expect(formatTokens(12_400)).toBe("12.4K");
-    expect(formatTokens(1_270_000)).toBe("1.3M");
-    expect(formatTokens(2_450_000_000)).toBe("2.45B");
+    expect(formatTokens(8_420)).toBe("8,420");
+    expect(formatTokens(12_400)).toBe("1.24万");
+    expect(formatTokens(1_270_000)).toBe("127万");
+    expect(formatTokens(25_800_000)).toBe("2,580万");
+    expect(formatTokens(258_000_000)).toBe("2.58亿");
+    expect(formatTokens(258_431_902)).toBe("2.58亿");
+    expect(formatTokens(2_450_000_000)).toBe("24.5亿");
+    expect(formatExactTokens(258_431_902)).toBe("258,431,902 Tokens");
   });
 
   test("aggregates token tracks, project clusters, circadian hours, and cache rates", () => {
