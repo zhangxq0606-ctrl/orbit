@@ -31,11 +31,11 @@
 - **完整性校验**：下载同批次 `SHA256SUMS.txt` 比对哈希：
   ```powershell
   # Windows (PowerShell)
-  Get-FileHash .\Orbit_0.3.2_x64-setup.exe -Algorithm SHA256
+  Get-FileHash .\Orbit_0.5.3_x64-setup.exe -Algorithm SHA256
   ```
   ```bash
   # macOS
-  shasum -a 256 Orbit_0.3.2_aarch64.dmg
+  shasum -a 256 Orbit_0.5.3_aarch64.dmg
   ```
 
 </details>
@@ -48,7 +48,7 @@
 - **13 款全量中文更新摘要**：云端定时同步预清洗官方原文与静态中文摘要（`orbit-data.captainxq.me`），无摘要时自动回退排版展示官方日志，离线保留上次缓存。
 - **三款 CLI 原地无损调校与本地隐私**：支持 Codex、OpenCode、Kimi Code 上下文参数原地调校并可一键恢复默认或撤回；无需注册账号、无遥测上报，不读取对话正文也不上传任何 API Key。
 
-> 当前最新版本为 `v0.3.2`：Windows 与 macOS（Apple Silicon）均已通过离线单测与云端正式出包校验，欢迎通过 [Issues](https://github.com/zhangxq0606-ctrl/orbit/issues) 反馈不同机器的环境差异。
+> Windows 与 macOS（Apple Silicon）安装包均已通过离线单测与云端正式出包校验，最新版本号以 [GitHub Releases](https://github.com/zhangxq0606-ctrl/orbit/releases) 页面为准，欢迎通过 [Issues](https://github.com/zhangxq0606-ctrl/orbit/issues) 反馈不同机器的环境差异。
 
 ## 界面速览
 

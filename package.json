@@ -8,7 +8,7 @@
     "dev": "vite --strictPort",
     "build": "tsc --noEmit && vite build",
     "web:dev": "vite --config vite.website.config.ts",
-    "web:build": "tsc -p tsconfig.website.json --noEmit && vite build --config vite.website.config.ts",
+    "web:build": "node scripts/generate-demo-styles.mjs && tsc -p tsconfig.website.json --noEmit && vite build --config vite.website.config.ts",
     "web:preview": "vite preview --config vite.website.config.ts",
     "tauri": "tauri",
     "test": "vitest run --dir src",

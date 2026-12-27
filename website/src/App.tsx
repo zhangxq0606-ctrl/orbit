@@ -2,8 +2,8 @@ import React, { useEffect, useRef, useState } from "react";
 import { BlackHole } from "@orbit/BlackHole";
 import { Horizon } from "@orbit/Horizon";
 import { Logo, OrbitMark, SharedDefs } from "@orbit/Icons";
-import { CELESTIAL_PALETTES, TOOL_IDS, TOOL_MAP } from "@orbit/tools";
-import { DEMO_TOOL_IDS, type DemoToolId } from "./data";
+import { CELESTIAL_PALETTES, TOOL_IDS, TOOL_MAP, type ToolId } from "@orbit/tools";
+import { DEMO_TOOL_IDS } from "./data";
 import {
   APP_VERSION,
   DOWNLOADS,
@@ -70,14 +70,14 @@ function CopyCmd({ cmd, label }: { cmd: string; label?: string }) {
 
 export function App() {
   const [os] = useState<OsKind>(() => detectOs());
-  const [world, setWorld] = useState<DemoToolId>("agy");
+  const [world, setWorld] = useState<ToolId>("agy");
   const [scrolled, setScrolled] = useState(false);
   const [openRule, setOpenRule] = useState<number>(0);
   const [guideOs, setGuideOs] = useState<OsKind>(() => detectOs());
   const [guideOpen, setGuideOpen] = useState(false);
   const [reduced, setReduced] = useState(false);
   const [stageTrigger, setStageTrigger] = useState<{
-    kind: "update" | "settings" | "context" | "notes";
+    kind: "update" | "context" | "notes" | "chart" | "trails";
     seq: number;
   } | null>(null);
 
@@ -130,7 +130,7 @@ export function App() {
     });
   }
 
-  function triggerStage(kind: "update" | "settings" | "context" | "notes") {
+  function triggerStage(kind: "update" | "context" | "notes" | "chart" | "trails") {
     setStageTrigger((prev) => ({ kind, seq: (prev?.seq ?? 0) + 1 }));
     jump("experience");
   }
@@ -206,7 +206,7 @@ export function App() {
             </h1>
 
             <p className="hero-sub">
-              免费开源的本地桌面管理器。统一巡检、安心更新、读中文更新摘要，并原地无损调校上下文窗口。
+              免费开源的本地桌面管理器。恒星管已装 CLI，星座探索安装 13 款主流工具，星轨只读看 Token 用量。
             </p>
 
             <div className="hero-actions">
@@ -235,7 +235,7 @@ export function App() {
 
           <div className="hero-worlds" role="group" aria-label="切换首屏星球视界">
             <span className="worlds-label">
-              已收录 {TOOL_IDS.length} 款主流 AI CLI · 恒星 / 星座 / 星轨三视图
+              已收录 {TOOL_IDS.length} 款主流 AI CLI
             </span>
             <div className="worlds-strip">
               {DEMO_TOOL_IDS.map((id) => {
@@ -259,27 +259,28 @@ export function App() {
                   </button>
                 );
               })}
-              <span className="worlds-more">星座另有 {TOOL_IDS.length - DEMO_TOOL_IDS.length} 款可一键入轨</span>
+              <span className="worlds-more">悬停切换星球，更多可在下方星座安装</span>
             </div>
           </div>
         </div>
       </section>
 
-      {/* 第二幕 · 高保真活体感受区 */}
+      {/* 第二幕 · 三视图实景演示区 */}
       <section id="experience" className="act-stage">
         <div className="section-wrap">
-          <div className="stage-intro">
-            <div className="sec-kicker">实景感受</div>
-            <h2>不用看静态截图，直接在这里点。</h2>
+          <div className="stage-intro is-compact">
             <div className="stage-cues">
+              <button type="button" onClick={() => triggerStage("chart")}>
+                去星座装款新工具
+              </button>
+              <button type="button" onClick={() => triggerStage("trails")}>
+                看看 Token 用量
+              </button>
               <button type="button" onClick={() => triggerStage("update")}>
-                试一次实时测速更新
+                试一次测速更新
               </button>
               <button type="button" onClick={() => triggerStage("context")}>
                 调一档无损上下文
-              </button>
-              <button type="button" onClick={() => triggerStage("settings")}>
-                进入光学星盘设置
               </button>
             </div>
           </div>

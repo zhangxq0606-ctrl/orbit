@@ -67,6 +67,9 @@ export function StarChart({
   onInstall,
   onUpdate,
   onOfficial,
+  planOverrides,
+  summaryOverrides,
+  keyboardEnabled = true,
 }: {
   rows: Library;
   proxy: string;
@@ -77,6 +80,9 @@ export function StarChart({
   onInstall: (id: Id) => void;
   onUpdate: (id: Id) => void;
   onOfficial: (id: Id) => void;
+  planOverrides?: Partial<Record<Id, InstallPlan>>;
+  summaryOverrides?: Record<string, SummaryPreview | null>;
+  keyboardEnabled?: boolean;
 }) {
   const stageRef = useRef<HTMLElement | null>(null);
   const bgRef = useRef<HTMLDivElement | null>(null);
@@ -212,6 +218,10 @@ export function StarChart({
   };
 
   useEffect(() => {
+    if (planOverrides) {
+      setPlans(planOverrides);
+      return;
+    }
     let alive = true;
     const missing = TOOL_IDS.filter((id) => !planCache.has(id));
     if (!missing.length) return;
@@ -231,7 +241,7 @@ export function StarChart({
     return () => {
       alive = false;
     };
-  }, []);
+  }, [planOverrides]);
 
   const primaryPool = useMemo(
     () => (fullGalaxyMode ? TOOL_IDS : uninstalledIds),
@@ -303,6 +313,7 @@ export function StarChart({
 
   // 键盘快捷键：/ 聚焦搜索、Esc 清空筛选、← / → 沿星野巡星（模态框打开时不穿透）
   useEffect(() => {
+    if (!keyboardEnabled) return;
     const onKeyDown = (e: KeyboardEvent) => {
       if (document.querySelector('[aria-modal="true"]')) return;
       const target = e.target as HTMLElement | null;
@@ -346,7 +357,7 @@ export function StarChart({
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [query, group, navigableIds, focusId]);
+  }, [query, group, navigableIds, focusId, keyboardEnabled]);
 
   const activeId: Id = focusId;
   const activeMeta = TOOL_MAP[activeId];
@@ -360,6 +371,10 @@ export function StarChart({
     : "";
 
   useEffect(() => {
+    if (summaryOverrides) {
+      setSummaryMap(summaryOverrides);
+      return;
+    }
     if (!activeVersion || !activeSummaryKey) return;
     if (summaryPreviewCache.has(activeSummaryKey)) return;
     let alive = true;
@@ -383,7 +398,7 @@ export function StarChart({
     return () => {
       alive = false;
     };
-  }, [activeId, activeVersion, activeSummaryKey, proxy]);
+  }, [activeId, activeVersion, activeSummaryKey, proxy, summaryOverrides]);
 
   const activeSummary = activeSummaryKey
     ? summaryMap[activeSummaryKey] ?? null

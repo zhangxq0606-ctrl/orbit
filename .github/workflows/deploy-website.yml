@@ -18,7 +18,17 @@ on:
       - "src/BlackHole.tsx"
       - "src/Horizon.tsx"
       - "src/updateOrbit.ts"
+      - "src/style.css"
+      - "src/SettingsPage.tsx"
+      - "src/Notes.tsx"
+      - "src/library.ts"
+      - "src/trailsModel.ts"
+      - "src/storage.ts"
+      - "src/version.ts"
+      - "src/components/StarChart.tsx"
+      - "src/components/StarTrails.tsx"
       - "src/space/**"
+      - "scripts/generate-demo-styles.mjs"
       - ".github/workflows/deploy-website.yml"
 
 permissions:

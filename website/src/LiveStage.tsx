@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { BlackHole } from "@orbit/BlackHole";
 import { Horizon } from "@orbit/Horizon";
 import {
@@ -8,8 +8,20 @@ import {
   RefreshIcon,
   SettingsIcon,
 } from "@orbit/Icons";
-import { CELESTIAL_PALETTES } from "@orbit/tools";
+import { StarChart } from "@orbit/components/StarChart";
+import { StarTrails } from "@orbit/components/StarTrails";
+import { CELESTIAL_PALETTES, TOOL_IDS, TOOL_MAP, type ToolId } from "@orbit/tools";
+import type { Library } from "@orbit/library";
 import type { UpdateScene } from "@orbit/updateOrbit";
+import {
+  DEMO_PLANS,
+  DEMO_SUMMARIES,
+  EXTRA_DETAIL,
+  EXTRA_LATEST,
+  buildInitialLibrary,
+  createDemoTrailsReport,
+  getExtraDetail,
+} from "./demoData";
 import {
   APP_VERSION,
   DEMO_TOOLS,
@@ -22,12 +34,14 @@ import {
   type DemoToolId,
 } from "./data";
 
+export type DemoView = "orbit" | "chart" | "trails";
+
 type Props = {
-  activeTool: DemoToolId;
-  onSelectTool: (id: DemoToolId) => void;
+  activeTool: ToolId;
+  onSelectTool: (id: ToolId) => void;
   reduced: boolean;
   onFocusHint?: (hint: string) => void;
-  externalTrigger?: { kind: "update" | "settings" | "context" | "notes"; seq: number } | null;
+  externalTrigger?: { kind: "update" | "settings" | "context" | "notes" | "chart" | "trails"; seq: number } | null;
 };
 
 type RunState = {
@@ -184,374 +198,32 @@ function DemoWave({ history, speedMbps, bytesMb, phase, elapsed }: RunState) {
   );
 }
 
-type SatId = "network" | "repo" | "log";
-
-const DEMO_SATS: {
-  id: SatId;
-  label: string;
-  tint: string;
-  rx: number;
-  ry: number;
-  tilt: number;
-  speed: number;
-  phase: number;
-  size: number;
-}[] = [
-  { id: "network", label: "网络连接", tint: "#78dcff", rx: 0.42, ry: 0.25, tilt: -14, speed: 0.26, phase: -0.35, size: 34 },
-  { id: "repo", label: "开源仓库", tint: "#c4a8ff", rx: 0.46, ry: 0.29, tilt: 13, speed: 0.2, phase: 1.55, size: 38 },
-  { id: "log", label: "更新日志", tint: "#ffd08c", rx: 0.37, ry: 0.22, tilt: 27, speed: 0.31, phase: 3.15, size: 30 },
-];
-
-function DemoSettingsAstrolabe({
-  onBack,
-  reduced,
-}: {
-  onBack: () => void;
-  reduced: boolean;
-}) {
-  const [view, setView] = useState<"orrery" | "about">("orrery");
-  const [activeSat, setActiveSat] = useState<SatId | null>(null);
-  const [pinnedSat, setPinnedSat] = useState<SatId | null>(null);
-  const [proxyMode, setProxyMode] = useState<"auto" | "direct" | "manual">("auto");
-  const [probeMsg, setProbeMsg] = useState("");
-  const [angles, setAngles] = useState(() => DEMO_SATS.map((s) => s.phase));
-  const stageRef = useRef<HTMLDivElement | null>(null);
-  const [box, setBox] = useState({ w: 600, h: 420 });
-
-  useEffect(() => {
-    const el = stageRef.current;
-    if (!el) return;
-    const ro = new ResizeObserver((entries) => {
-      const r = entries[0]?.contentRect;
-      if (r && r.width > 0 && r.height > 0) setBox({ w: r.width, h: r.height });
-    });
-    ro.observe(el);
-    return () => ro.disconnect();
-  }, [view]);
-
-  useEffect(() => {
-    if (reduced || view !== "orrery" || activeSat || pinnedSat) return;
-    let raf = 0;
-    let prev = performance.now();
-    const tick = (now: number) => {
-      const dt = Math.min(0.05, (now - prev) / 1000);
-      prev = now;
-      setAngles((cur) => cur.map((a, i) => a + DEMO_SATS[i].speed * dt));
-      raf = requestAnimationFrame(tick);
-    };
-    raf = requestAnimationFrame(tick);
-    return () => cancelAnimationFrame(raf);
-  }, [reduced, view, activeSat, pinnedSat]);
-
-  const openSat = pinnedSat ?? activeSat;
-  const cx = box.w / 2;
-  const cy = box.h / 2;
-  const scale = Math.min(box.w, box.h * 1.38);
-
-  const positions = DEMO_SATS.map((s, i) => {
-    const a = angles[i];
-    const rad = (s.tilt * Math.PI) / 180;
-    const rx = scale * s.rx;
-    const ry = scale * s.ry;
-    const lx = rx * Math.cos(a);
-    const ly = ry * Math.sin(a);
-    const x = cx + lx * Math.cos(rad) - ly * Math.sin(rad);
-    const y = cy + lx * Math.sin(rad) + ly * Math.cos(rad);
-    const depth = (Math.sin(a) + 1) / 2;
-    const sunDeg = (Math.atan2(cy - y, cx - x) * 180) / Math.PI;
-    return { s, x, y, rx, ry, depth, sunDeg };
-  });
-
-  const activePos = openSat ? positions.find((p) => p.s.id === openSat) : null;
-
-  return (
-    <div className="demo-settings">
-      <div className="demo-settings-head">
-        <button
-          type="button"
-          className="demo-back"
-          onClick={() => (view === "about" ? setView("orrery") : onBack())}
-        >
-          ← {view === "about" ? "星盘" : "返回"}
-        </button>
-        <span className="demo-settings-title">
-          {view === "about" ? "关于 Orbit" : "设置"}
-        </span>
-        <span />
-      </div>
-
-      {view === "about" ? (
-        <div className="demo-about">
-          <div className="demo-about-emblem">
-            <span className="demo-corona" aria-hidden="true" />
-            <OrbitMark />
-          </div>
-          <strong>Orbit</strong>
-          <code>v{APP_VERSION} · 已是最新版本</code>
-          <p className="demo-about-slogan">让你的 AI CLI，始终在轨。</p>
-          <div className="demo-about-links">
-            <a href={REPO_URL} target="_blank" rel="noreferrer">
-              GitHub 仓库
-            </a>
-            <span>·</span>
-            <a href={RELEASES_URL} target="_blank" rel="noreferrer">
-              发布页
-            </a>
-            <span>·</span>
-            <a href={ISSUES_URL} target="_blank" rel="noreferrer">
-              问题反馈
-            </a>
-          </div>
-          <footer>MIT 开源许可 · by 比特海盗</footer>
-        </div>
-      ) : (
-        <div
-          className="demo-orrery"
-          ref={stageRef}
-          onClick={(e) => {
-            if (e.target === e.currentTarget) {
-              setPinnedSat(null);
-              setActiveSat(null);
-            }
-          }}
-        >
-          <svg className="demo-orrery-svg" aria-hidden="true">
-            {positions.map(({ s, rx, ry }) => (
-              <ellipse
-                key={s.id}
-                cx={cx}
-                cy={cy}
-                rx={rx}
-                ry={ry}
-                transform={`rotate(${s.tilt} ${cx} ${cy})`}
-                fill="none"
-                stroke={s.tint}
-                strokeOpacity={openSat && openSat !== s.id ? 0.08 : 0.22}
-                strokeWidth="1"
-              />
-            ))}
-          </svg>
-
-          <button
-            type="button"
-            className="demo-core"
-            onClick={() => {
-              setPinnedSat(null);
-              setActiveSat(null);
-              setView("about");
-            }}
-            title="点击进入关于 Orbit"
-          >
-            <span className="demo-corona" aria-hidden="true" />
-            <OrbitMark />
-            <strong>Orbit</strong>
-            <small>v{APP_VERSION}</small>
-            <span className="demo-core-cue">关于 Orbit</span>
-          </button>
-
-          {positions.map(({ s, x, y, depth, sunDeg }) => {
-            const isSel = openSat === s.id;
-            const zIndex = isSel ? 8 : depth > 0.5 ? 4 : 1;
-            return (
-              <button
-                key={s.id}
-                type="button"
-                className={"demo-sat" + (isSel ? " is-open" : "")}
-                style={
-                  {
-                    transform: `translate(${x - 42}px, ${y - 24}px) scale(${(0.84 + depth * 0.24).toFixed(3)})`,
-                    zIndex,
-                    "--tint": s.tint,
-                    "--sun": `${sunDeg.toFixed(1)}deg`,
-                  } as React.CSSProperties
-                }
-                onMouseEnter={() => {
-                  if (!pinnedSat) setActiveSat(s.id);
-                }}
-                onMouseLeave={() => {
-                  if (!pinnedSat) setActiveSat(null);
-                }}
-                onClick={() => {
-                  setPinnedSat((cur) => (cur === s.id ? null : s.id));
-                  setActiveSat(s.id);
-                }}
-              >
-                <i style={{ width: `${s.size}px` }} />
-                <span>{s.label}</span>
-              </button>
-            );
-          })}
-
-          {activePos &&
-            (() => {
-              const popW = 238;
-              const popH = 156;
-              const pad = 12;
-              const core = {
-                l: cx - 92,
-                r: cx + 92,
-                t: cy - 88,
-                b: cy + 88,
-              };
-              const overlapArea = (l: number, t: number) => {
-                const ox = Math.max(0, Math.min(l + popW, core.r) - Math.max(l, core.l));
-                const oy = Math.max(0, Math.min(t + popH, core.b) - Math.max(t, core.t));
-                return ox * oy;
-              };
-              const clamp = (v: number, lo: number, hi: number) =>
-                Math.max(lo, Math.min(hi, v));
-              const candidates = [
-                // Prefer outward radial side away from center logo
-                {
-                  l: clamp(activePos.x + (activePos.x >= cx ? 28 : -popW - 28), pad, box.w - popW - pad),
-                  t: clamp(activePos.y - popH / 2, pad, box.h - popH - pad),
-                },
-                {
-                  l: clamp(activePos.x - popW / 2, pad, box.w - popW - pad),
-                  t: clamp(activePos.y + (activePos.y >= cy ? 34 : -popH - 34), pad, box.h - popH - pad),
-                },
-                {
-                  l: clamp(activePos.x >= cx ? box.w - popW - pad : pad, pad, box.w - popW - pad),
-                  t: clamp(activePos.y >= cy ? box.h - popH - pad : pad, pad, box.h - popH - pad),
-                },
-                {
-                  l: clamp(activePos.x >= cx ? box.w - popW - pad : pad, pad, box.w - popW - pad),
-                  t: clamp(activePos.y >= cy ? pad : box.h - popH - pad, pad, box.h - popH - pad),
-                },
-              ];
-              candidates.sort((a, b) => {
-                const oa = overlapArea(a.l, a.t);
-                const ob = overlapArea(b.l, b.t);
-                if (oa !== ob) return oa - ob;
-                const da = Math.hypot(a.l + popW / 2 - activePos.x, a.t + popH / 2 - activePos.y);
-                const db = Math.hypot(b.l + popW / 2 - activePos.x, b.t + popH / 2 - activePos.y);
-                return da - db;
-              });
-              const chosen = candidates[0];
-              return (
-                <div
-                  className="demo-popover"
-                  style={
-                    {
-                      "--panel-tint": activePos.s.tint,
-                      left: `${chosen.l}px`,
-                      top: `${chosen.t}px`,
-                    } as React.CSSProperties
-                  }
-                  onMouseEnter={() => {
-                    if (!pinnedSat) setActiveSat(activePos.s.id);
-                  }}
-                  onMouseLeave={() => {
-                    if (!pinnedSat) setActiveSat(null);
-                  }}
-                >
-              <div className="demo-pop-head">
-                <span className="demo-pop-title">
-                  <i />
-                  {activePos.s.label}
-                </span>
-                <button
-                  type="button"
-                  className="demo-pop-close"
-                  onClick={() => {
-                    setPinnedSat(null);
-                    setActiveSat(null);
-                  }}
-                >
-                  ×
-                </button>
-              </div>
-              {activePos.s.id === "network" && (
-                <div className="demo-pop-body">
-                  <div className="demo-pop-seg">
-                    {(
-                      [
-                        ["auto", "自动检测"],
-                        ["direct", "直连"],
-                        ["manual", "本地代理"],
-                      ] as const
-                    ).map(([m, lbl]) => (
-                      <button
-                        key={m}
-                        type="button"
-                        className={proxyMode === m ? "on" : ""}
-                        onClick={() => {
-                          setProxyMode(m);
-                          setProbeMsg("");
-                        }}
-                      >
-                        {lbl}
-                      </button>
-                    ))}
-                  </div>
-                  <div className="demo-pop-row">
-                    <button
-                      type="button"
-                      className="demo-pop-link"
-                      onClick={() =>
-                        setProbeMsg("npm 源与 GitHub 均可达（118 ms）")
-                      }
-                    >
-                      测试连通性
-                    </button>
-                    <span className="demo-pop-meta">免重启生效</span>
-                  </div>
-                  {probeMsg && <div className="demo-pop-ok">✓ {probeMsg}</div>}
-                </div>
-              )}
-              {activePos.s.id === "repo" && (
-                <div className="demo-pop-body">
-                  <code className="demo-pop-repo">zhangxq0606-ctrl/orbit</code>
-                  <p className="demo-pop-desc">MIT 协议开源，纯本地运行无遥测。</p>
-                  <div className="demo-pop-links">
-                    <a href={REPO_URL} target="_blank" rel="noreferrer">
-                      仓库主页 ↗
-                    </a>
-                    <a href={RELEASES_URL} target="_blank" rel="noreferrer">
-                      历史发行 ↗
-                    </a>
-                  </div>
-                </div>
-              )}
-              {activePos.s.id === "log" && (
-                <div className="demo-pop-body">
-                  {ORBIT_CHANGELOG.slice(0, 2).map((item) => (
-                    <div key={item.version} className="demo-pop-log">
-                      <code>{item.version}</code>
-                      <span>{item.lead}</span>
-                    </div>
-                  ))}
-                </div>
-              )}
-            </div>
-              );
-            })()}
-        </div>
-      )}
-    </div>
-  );
-}
-
 export function LiveStage({
   activeTool,
   onSelectTool,
   reduced,
   externalTrigger,
 }: Props) {
-  const [settingsOpen, setSettingsOpen] = useState(false);
-  const [versions, setVersions] = useState<Record<DemoToolId, string>>({
-    codex: DEMO_TOOLS.codex.current,
-    claude: DEMO_TOOLS.claude.current,
-    agy: DEMO_TOOLS.agy.current,
-    opencode: DEMO_TOOLS.opencode.current,
-    kimi: DEMO_TOOLS.kimi.current,
+  const [view, setView] = useState<DemoView>("orbit");
+  const [previewTool, setPreviewTool] = useState<ToolId | null>(null);
+  const [installed, setInstalled] = useState<Partial<Record<ToolId, string>>>(() =>
+    initialInstalledFromDemo(),
+  );
+  const [versions, setVersions] = useState<Record<ToolId, string>>(() => {
+    const base = {} as Record<ToolId, string>;
+    for (const id of TOOL_IDS) base[id] = EXTRA_LATEST[id];
+    for (const [id, v] of Object.entries(DEMO_TOOLS)) {
+      if (v) base[id as ToolId] = v.current;
+    }
+    return base;
   });
-  const [runningId, setRunningId] = useState<DemoToolId | null>(null);
+  const [runningId, setRunningId] = useState<ToolId | null>(null);
+  const [runningOp, setRunningOp] = useState<"update" | "install">("update");
   const [runState, setRunState] = useState<RunState | null>(null);
-  const [doneMap, setDoneMap] = useState<Partial<Record<DemoToolId, boolean>>>({});
+  const [doneMap, setDoneMap] = useState<Partial<Record<ToolId, boolean>>>({});
   const [scanPulse, setScanPulse] = useState(0);
-
-  // Interactive context states with real inline Undo
+  const [ctxOpen, setCtxOpen] = useState(false);
+  const [notesOpen, setNotesOpen] = useState(true);
   const [codexPreset, setCodexPreset] = useState<"256" | "512" | "default">("default");
   const [ocAuto, setOcAuto] = useState(true);
   const [ocBuf, setOcBuf] = useState<string>("");
@@ -562,117 +234,179 @@ export function LiveStage({
     msg: string;
     undo?: () => void;
   } | null>(null);
-  const [ctxOpen, setCtxOpen] = useState(false);
-  const [notesOpen, setNotesOpen] = useState(true);
 
   const timerRef = useRef<number | null>(null);
+  const installTimersRef = useRef<number[]>([]);
+  const pillRef = useRef<HTMLSpanElement | null>(null);
+  const switchRef = useRef<HTMLElement | null>(null);
+  const [pillStyle, setPillStyle] = useState({ left: 3, width: 64 });
+
+  const trailsReport = useMemo(() => createDemoTrailsReport(), []);
+  const rows: Library = useMemo(() => {
+    const base = buildInitialLibrary(installed);
+    for (const id of TOOL_IDS) {
+      const row = base[id];
+      const cur = versions[id];
+      if (row.local) row.local.version = cur;
+      row.remote = { version: EXTRA_LATEST[id], checked: Date.now() };
+      if (runningId === id) {
+        row.phase = runningOp === "install" ? "preparing" : "updating";
+        row.op = runningOp;
+      }
+    }
+    return base;
+  }, [installed, versions, runningId, runningOp]);
+
+  // Move the optical pill smoothly under the active tab
+  useEffect(() => {
+    const host = switchRef.current;
+    const idx = view === "orbit" ? 0 : view === "chart" ? 1 : 2;
+    if (!host || idx < 0) {
+      if (pillRef.current) pillRef.current.style.opacity = "0";
+      return;
+    }
+    const btn = host.querySelectorAll<HTMLButtonElement>("button.view-tab")[idx];
+    if (!btn) return;
+    setPillStyle({ left: btn.offsetLeft, width: btn.offsetWidth });
+    if (pillRef.current) pillRef.current.style.opacity = "1";
+  }, [view]);
 
   useEffect(() => {
     return () => {
       if (timerRef.current) window.clearInterval(timerRef.current);
+      installTimersRef.current.forEach((t) => window.clearTimeout(t));
     };
   }, []);
 
   useEffect(() => {
     setCtxFeedback(null);
-  }, [activeTool, settingsOpen]);
+  }, [activeTool, view]);
+
+  const openOrbitTool = useCallback(
+    (id: ToolId) => {
+      setPreviewTool(null);
+      setView("orbit");
+      onSelectTool(id);
+    },
+    [onSelectTool],
+  );
+
+  function resetToolVersion(id: ToolId) {
+    const orig = (DEMO_TOOLS as Record<string, { current: string }>)[id];
+    setVersions((v) => ({ ...v, [id]: orig ? orig.current : EXTRA_LATEST[id] }));
+    setDoneMap((d) => ({ ...d, [id]: false }));
+  }
+
+  const startSimulatedUpdate = useCallback(
+    (id: ToolId) => {
+      if (timerRef.current) window.clearInterval(timerRef.current);
+      const detail = EXTRA_DETAIL[id];
+      const totalMb = detail.downloadMb;
+      setRunningOp("update");
+      setRunningId(id);
+      setDoneMap((d) => ({ ...d, [id]: false }));
+      let tick = 0;
+      let bytes = 0;
+      const history: number[] = [0.8, 2.4];
+      setRunState({ phase: "preparing", speedMbps: 0, bytesMb: 0, history, elapsed: 0.2 });
+
+      timerRef.current = window.setInterval(() => {
+        tick += 1;
+        const elapsed = tick * 0.16;
+        if (tick <= 3) {
+          setRunState({ phase: "preparing", speedMbps: 0, bytesMb: 0, history: [0.4, 0.8], elapsed });
+          return;
+        }
+        if (bytes < totalMb) {
+          const wave = 8.4 + Math.sin(tick * 0.65) * 3.1 + (tick % 3 === 0 ? 1.6 : -0.6);
+          const speed = Math.max(4.2, wave);
+          bytes = Math.min(totalMb, bytes + speed * 0.19);
+          history.push(speed);
+          if (history.length > 26) history.shift();
+          setRunState({ phase: "updating", speedMbps: speed, bytesMb: bytes, history: [...history], elapsed });
+          return;
+        }
+        if (tick <= 24) {
+          setRunState((prev) => ({
+            phase: "verifying",
+            speedMbps: 0,
+            bytesMb: totalMb,
+            history: prev?.history ?? history,
+            elapsed,
+          }));
+          return;
+        }
+        if (timerRef.current) window.clearInterval(timerRef.current);
+        timerRef.current = null;
+        setVersions((v) => ({ ...v, [id]: EXTRA_LATEST[id] }));
+        setDoneMap((d) => ({ ...d, [id]: true }));
+        setRunningId(null);
+        setRunState(null);
+      }, 160);
+    },
+    [],
+  );
+
+  function startSimulatedInstall(id: ToolId) {
+    if (runningId) return;
+    setPreviewTool(null);
+    setRunningOp("install");
+    setRunningId(id);
+    setVersions((v) => ({ ...v, [id]: EXTRA_LATEST[id] }));
+    const timers: number[] = [];
+    timers.push(
+      window.setTimeout(() => {
+        setInstalled((m) => ({ ...m, [id]: EXTRA_LATEST[id] }));
+        setRunningId(null);
+      }, 1700),
+    );
+    installTimersRef.current.push(...timers);
+  }
 
   useEffect(() => {
     if (!externalTrigger) return;
-    if (externalTrigger.kind === "settings") {
-      setSettingsOpen(true);
+    if (externalTrigger.kind === "chart") {
+      setPreviewTool(null);
+      setView("chart");
+    } else if (externalTrigger.kind === "trails") {
+      setPreviewTool(null);
+      setView("trails");
     } else if (externalTrigger.kind === "update") {
-      setSettingsOpen(false);
+      setPreviewTool(null);
+      setView("orbit");
       onSelectTool("agy");
-      setVersions((v) => ({ ...v, agy: DEMO_TOOLS.agy.current }));
-      setDoneMap((d) => ({ ...d, agy: false }));
-      setTimeout(() => startSimulatedUpdate("agy"), 60);
+      resetToolVersion("agy");
+      window.setTimeout(() => startSimulatedUpdate("agy"), 80);
     } else if (externalTrigger.kind === "context") {
-      setSettingsOpen(false);
+      setPreviewTool(null);
+      setView("orbit");
       onSelectTool("codex");
       setCtxOpen(true);
       setNotesOpen(false);
     } else if (externalTrigger.kind === "notes") {
-      setSettingsOpen(false);
+      setPreviewTool(null);
+      setView("orbit");
       onSelectTool("agy");
       setNotesOpen(true);
     }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [externalTrigger]);
 
-  function startSimulatedUpdate(id: DemoToolId) {
-    if (runningId) return;
-    if (timerRef.current) window.clearInterval(timerRef.current);
-    const totalMb = DEMO_TOOLS[id].downloadMb;
-    setRunningId(id);
-    setDoneMap((d) => ({ ...d, [id]: false }));
-    let tick = 0;
-    let bytes = 0;
-    const history: number[] = [0.8, 2.4];
-    setRunState({
-      phase: "preparing",
-      speedMbps: 0,
-      bytesMb: 0,
-      history,
-      elapsed: 0.2,
-    });
-
-    timerRef.current = window.setInterval(() => {
-      tick += 1;
-      const elapsed = tick * 0.16;
-      if (tick <= 3) {
-        setRunState({
-          phase: "preparing",
-          speedMbps: 0,
-          bytesMb: 0,
-          history: [0.4, 0.8],
-          elapsed,
-        });
-        return;
-      }
-      if (bytes < totalMb) {
-        const wave = 8.4 + Math.sin(tick * 0.65) * 3.1 + (tick % 3 === 0 ? 1.6 : -0.6);
-        const speed = Math.max(4.2, wave);
-        bytes = Math.min(totalMb, bytes + speed * 0.19);
-        history.push(speed);
-        if (history.length > 26) history.shift();
-        setRunState({
-          phase: "updating",
-          speedMbps: speed,
-          bytesMb: bytes,
-          history: [...history],
-          elapsed,
-        });
-        return;
-      }
-      if (tick <= 24) {
-        setRunState((prev) => ({
-          phase: "verifying",
-          speedMbps: 0,
-          bytesMb: totalMb,
-          history: prev?.history ?? history,
-          elapsed,
-        }));
-        return;
-      }
-      if (timerRef.current) window.clearInterval(timerRef.current);
-      timerRef.current = null;
-      setVersions((v) => ({ ...v, [id]: DEMO_TOOLS[id].latest }));
-      setDoneMap((d) => ({ ...d, [id]: true }));
-      setRunningId(null);
-      setRunState(null);
-    }, 160);
-  }
-
-  const tool = DEMO_TOOLS[activeTool];
+  // StarChart uses window keyboard events (/, arrows) — scope them so page typing is safe
+  const toolDetail = getExtraDetail(activeTool);
   const curVer = versions[activeTool];
-  const hasUpdate = curVer !== tool.latest;
+  const hasUpdate = curVer !== EXTRA_LATEST[activeTool];
   const isRunningHere = runningId === activeTool;
+  const orbitIds = TOOL_IDS.filter((id) => Boolean(installed[id]));
+  const installedCount = orbitIds.length;
+  const updatableIds = orbitIds.filter((id) => versions[id] !== EXTRA_LATEST[id]);
+  const isFullView = (view === "chart" && previewTool === null) || view === "trails";
 
-  const updatableCount = DEMO_TOOL_IDS.filter(
-    (id) => versions[id] !== DEMO_TOOLS[id].latest,
-  ).length;
+  const palette =
+    view === "chart" || view === "trails"
+      ? { rgb: [138, 180, 255] as [number, number, number], sec: [110, 200, 255] as [number, number, number], hex: "#8AB4FF" }
+      : CELESTIAL_PALETTES[activeTool];
 
-  const palette = CELESTIAL_PALETTES[activeTool];
   const scene: UpdateScene = useMemo(() => {
     if (isRunningHere) return "running";
     if (doneMap[activeTool]) return "success";
@@ -680,8 +414,7 @@ export function LiveStage({
     return "quiet";
   }, [activeTool, doneMap, hasUpdate, isRunningHere]);
 
-  const codexWin =
-    codexPreset === "256" ? 256 : codexPreset === "512" ? 512 : 272;
+  const codexWin = codexPreset === "256" ? 256 : codexPreset === "512" ? 512 : 272;
 
   return (
     <div
@@ -700,36 +433,89 @@ export function LiveStage({
           <OrbitMark />
           <span>Orbit</span>
         </div>
+
+        <nav
+          className="view-switch"
+          ref={switchRef}
+          aria-label="演示主视图切换"
+        >
+          <span
+            ref={pillRef}
+            className="view-switch-pill"
+            style={{ transform: `translateX(${pillStyle.left}px)`, width: pillStyle.width }}
+            aria-hidden="true"
+          />
+          <button
+            type="button"
+            className={"view-tab" + (view === "orbit" ? " active" : "")}
+            aria-current={view === "orbit" ? "page" : undefined}
+            onClick={() => {
+              setPreviewTool(null);
+              setView("orbit");
+            }}
+          >
+            <span>恒星</span>
+            <span className="view-tab-n">{installedCount}</span>
+            {updatableIds.length > 0 && <span className="view-tab-dot" title={`${updatableIds.length} 款可更新`} />}
+          </button>
+          <button
+            type="button"
+            className={"view-tab" + (view === "chart" ? " active" : "")}
+            aria-current={view === "chart" ? "page" : undefined}
+            onClick={() => {
+              setPreviewTool(null);
+              setView("chart");
+            }}
+          >
+            <span>星座</span>
+            {TOOL_IDS.length - installedCount > 0 && (
+              <span className="view-tab-n">{TOOL_IDS.length - installedCount}</span>
+            )}
+          </button>
+          <button
+            type="button"
+            className={"view-tab" + (view === "trails" ? " active" : "")}
+            aria-current={view === "trails" ? "page" : undefined}
+            onClick={() => {
+              setPreviewTool(null);
+              setView("trails");
+            }}
+          >
+            <span>星轨</span>
+          </button>
+        </nav>
+
         <div className="stage-hdr-right">
-          <span className="stage-hdr-status">
-            {runningId
-              ? `正在更新 ${DEMO_TOOLS[runningId].name}`
-              : updatableCount > 0
-                ? `${updatableCount} 款可更新`
-                : "5 款均为最新"}
-          </span>
-          {updatableCount > 0 && !runningId && (
-            <button
-              type="button"
-              className="stage-hdr-btn"
-              onClick={() => {
-                const next = DEMO_TOOL_IDS.find(
-                  (id) => versions[id] !== DEMO_TOOLS[id].latest,
-                );
-                if (next) {
-                  setSettingsOpen(false);
-                  onSelectTool(next);
-                  startSimulatedUpdate(next);
-                }
-              }}
-            >
-              全部更新 · {updatableCount}
-            </button>
+          {!isFullView && (
+            <>
+              <span className="stage-hdr-status">
+                {runningId
+                  ? runningOp === "install"
+                    ? `正在安装 ${TOOL_MAP[runningId].name}`
+                    : `正在更新 ${TOOL_MAP[runningId].name}`
+                  : updatableIds.length > 0
+                    ? `${updatableIds.length} 款可更新`
+                    : `${installedCount} 款均为最新`}
+              </span>
+              {updatableIds.length > 0 && !runningId && (
+                <button
+                  type="button"
+                  className="stage-hdr-btn"
+                  onClick={() => {
+                    const next = updatableIds[0];
+                    openOrbitTool(next);
+                    window.setTimeout(() => startSimulatedUpdate(next), 40);
+                  }}
+                >
+                  全部更新 · {updatableIds.length}
+                </button>
+              )}
+            </>
           )}
           <button
             type="button"
             className="stage-hdr-ico"
-            title="模拟重新扫描光波"
+            title="模拟重新扫描"
             aria-label="模拟重新扫描"
             onClick={() => setScanPulse((n) => n + 1)}
           >
@@ -738,67 +524,97 @@ export function LiveStage({
         </div>
       </div>
 
-      <div className="stage-spread">
-        <aside className="stage-rail">
-          <nav aria-label="模拟侧栏 CLI 列表">
-            {DEMO_TOOL_IDS.map((id) => {
-              const t = DEMO_TOOLS[id];
-              const v = versions[id];
-              const upd = v !== t.latest;
-              const sel = !settingsOpen && activeTool === id;
-              const p = CELESTIAL_PALETTES[id];
-              return (
-                <button
-                  key={id}
-                  type="button"
-                  className={"stage-row" + (sel ? " selected" : "")}
-                  style={{ "--row-col": p.hex } as React.CSSProperties}
-                  onClick={() => {
-                    setSettingsOpen(false);
-                    onSelectTool(id);
-                  }}
-                >
-                  <span className="stage-needle" aria-hidden="true" />
-                  <span className="stage-row-logo">
-                    <Logo id={id} />
-                  </span>
-                  <span className="stage-row-text">
-                    <span className="stage-row-name">{t.name}</span>
-                    <span className="stage-row-sub">
-                      {runningId === id
-                        ? "正在更新…"
-                        : upd
-                          ? `v${v} → ${t.latest}`
-                          : `v${v}`}
+      <div className={"stage-spread" + (isFullView ? " is-full" : "")}>
+        {!isFullView && (
+          <aside className="stage-rail">
+            <nav aria-label="已入轨恒星列表">
+              {orbitIds.map((id) => {
+                const v = versions[id];
+                const upd = v !== EXTRA_LATEST[id];
+                const sel = activeTool === id;
+                const p = CELESTIAL_PALETTES[id];
+                return (
+                  <button
+                    key={id}
+                    type="button"
+                    className={"stage-row" + (sel ? " selected" : "")}
+                    style={{ "--row-col": p.hex } as React.CSSProperties}
+                    onClick={() => openOrbitTool(id)}
+                  >
+                    <span className="stage-needle" aria-hidden="true" />
+                    <span className="stage-row-logo">
+                      <Logo id={id} />
                     </span>
-                  </span>
-                  {upd && runningId !== id && (
-                    <span className="stage-dot" aria-hidden="true" />
-                  )}
-                </button>
-              );
-            })}
-          </nav>
+                    <span className="stage-row-text">
+                      <span className="stage-row-name">{TOOL_MAP[id].name}</span>
+                      <span className="stage-row-sub">
+                        {runningId === id
+                          ? "正在更新…"
+                          : upd
+                            ? `v${v} → ${EXTRA_LATEST[id]}`
+                            : `v${v}`}
+                      </span>
+                    </span>
+                    {upd && runningId !== id && <span className="stage-dot" aria-hidden="true" />}
+                  </button>
+                );
+              })}
+            </nav>
 
-          <div className="stage-rail-foot">
-            <button
-              type="button"
-              className={"stage-foot-btn" + (settingsOpen ? " selected" : "")}
-              onClick={() => setSettingsOpen((v) => !v)}
-            >
-              <span className="stage-needle" aria-hidden="true" />
-              <SettingsIcon />
-              <span>设置</span>
-            </button>
-          </div>
-        </aside>
+            <div className="stage-rail-foot">
+              <button
+                type="button"
+                className="stage-foot-btn is-demo-disabled"
+                disabled
+                title="演示模式不开放设置页"
+              >
+                <span className="stage-needle" aria-hidden="true" />
+                <SettingsIcon />
+                <span>设置</span>
+              </button>
+            </div>
+          </aside>
+        )}
 
-        <div className="stage-host">
-          {settingsOpen ? (
-            <DemoSettingsAstrolabe
-              onBack={() => setSettingsOpen(false)}
-              reduced={reduced}
-            />
+        <div className="stage-host" data-full={isFullView}>
+          {view === "chart" && previewTool === null ? (
+
+            <div className="demo-const-host">
+              <StarChart
+                rows={rows}
+                proxy="auto"
+                busy={runningId !== null}
+                paused={false}
+                onOpenOrbit={openOrbitTool}
+                onPreview={(id) => {
+                  setPreviewTool(id);
+                  onSelectTool(id);
+                }}
+                onInstall={startSimulatedInstall}
+                onUpdate={(id) => {
+                  openOrbitTool(id);
+                  window.setTimeout(() => startSimulatedUpdate(id), 40);
+                }}
+                onOfficial={(id) => {
+                  window.open(id === "hermes" ? "https://github.com/NousResearch/hermes-agent" : REPO_URL, "_blank", "noopener,noreferrer");
+                }}
+                planOverrides={DEMO_PLANS}
+                summaryOverrides={DEMO_SUMMARIES}
+                keyboardEnabled={false}
+              />
+              <span className="demo-sample-note" aria-hidden="true">演示数据</span>
+            </div>
+          ) : view === "trails" ? (
+            <div className="demo-trails-host">
+              <StarTrails
+                report={trailsReport}
+                loading={false}
+                error=""
+                onOpenChart={() => setView("chart")}
+                hideShare
+              />
+              <span className="demo-sample-note" aria-hidden="true">演示账本</span>
+            </div>
           ) : (
             <>
               <Horizon active={activeTool} still={reduced} />
@@ -815,355 +631,262 @@ export function LiveStage({
               <div className="stage-spill" aria-hidden="true" />
 
               <div className="stage-article">
+                {previewTool !== null && (
+                  <div className="preview-bar">
+                    <button
+                      type="button"
+                      className="preview-back"
+                      onClick={() => setPreviewTool(null)}
+                    >
+                      ← 返回星座
+                    </button>
+                    {installed[previewTool] && (
+                      <button
+                        type="button"
+                        className="preview-go"
+                        onClick={() => openOrbitTool(previewTool)}
+                      >
+                        前往恒星 →
+                      </button>
+                    )}
+                  </div>
+                )}
+
                 <div className="stage-detail-head">
                   <span className="stage-hero-logo">
                     <Logo id={activeTool} />
                   </span>
-                  <h3>{tool.name}</h3>
+                  <h3>{TOOL_MAP[activeTool].name}</h3>
                 </div>
 
-                <div className="stage-ver-block">
-                  {hasUpdate ? (
-                    <div className="stage-ver-pair">
-                      <div className="stage-ver-col">
-                        <span>当前版本</span>
-                        <code className="old">{curVer}</code>
-                      </div>
-                      <div className="stage-fiber" aria-hidden="true" />
-                      <div className="stage-ver-col">
-                        <span>最新版本</span>
-                        <code className="hero with-bar">{tool.latest}</code>
-                      </div>
-                    </div>
-                  ) : (
-                    <div className="stage-ver-pair">
-                      <div className="stage-ver-col">
-                        <span>当前版本</span>
-                        <code className="hero">{curVer}</code>
-                      </div>
-                      <span className="stage-synced">已是最新</span>
-                    </div>
-                  )}
+                {installed[activeTool] ? (
+                  <>
+                    <div className="stage-ver-block">
+                      {hasUpdate ? (
+                        <div className="stage-ver-pair">
+                          <div className="stage-ver-col">
+                            <span>当前版本</span>
+                            <code className="old">{curVer}</code>
+                          </div>
+                          <div className="stage-fiber" aria-hidden="true" />
+                          <div className="stage-ver-col">
+                            <span>最新版本</span>
+                            <code className="hero with-bar">{EXTRA_LATEST[activeTool]}</code>
+                          </div>
+                        </div>
+                      ) : (
+                        <div className="stage-ver-pair">
+                          <div className="stage-ver-col">
+                            <span>当前版本</span>
+                            <code className="hero">{curVer}</code>
+                          </div>
+                          <span className="stage-synced">已是最新</span>
+                        </div>
+                      )}
 
-                  <div className="stage-actions">
-                    {isRunningHere && runState ? (
-                      <DemoWave {...runState} />
-                    ) : hasUpdate ? (
+                      <div className="stage-actions">
+                        {isRunningHere && runState ? (
+                          <DemoWave {...runState} />
+                        ) : hasUpdate ? (
+                          <button
+                            type="button"
+                            className="stage-btn-primary"
+                            disabled={runningId !== null}
+                            onClick={() => startSimulatedUpdate(activeTool)}
+                          >
+                            更新至 {EXTRA_LATEST[activeTool]}
+                          </button>
+                        ) : doneMap[activeTool] ? (
+                          <div className="stage-done-row">
+                            <span className="stage-ok">✓ 已完成更新，版本复核通过</span>
+                            <button
+                              type="button"
+                              className="stage-replay"
+                              onClick={() => resetToolVersion(activeTool)}
+                            >
+                              重播体验
+                            </button>
+                          </div>
+                        ) : null}
+                      </div>
+                    </div>
+
+                    {(activeTool === "codex" || activeTool === "opencode" || activeTool === "kimi") && (
+                      <details className="stage-fold" open={ctxOpen} onToggle={(e) => setCtxOpen(e.currentTarget.open)}>
+                        <summary>
+                          <span>
+                            {activeTool === "codex" ? "上下文窗口" : activeTool === "opencode" ? "上下文与压缩" : "自动压缩策略"}
+                          </span>
+                          <span className="stage-fold-meta accent">
+                            {activeTool === "codex"
+                              ? `主模型 · ${codexWin}k`
+                              : activeTool === "opencode"
+                                ? `${ocAuto ? "自动压缩开" : "自动压缩关"}${ocBuf ? ` · 缓冲 ${ocBuf}` : ""} · 保留 ${ocKeep / 1000}k`
+                                : `触发 ${kimiRatio ? `${Math.round(kimiRatio * 100)}%` : "默认"} · 预留 ${kimiReserved ? `${kimiReserved / 1000}k` : "默认"}`}
+                            <ChevronIcon />
+                          </span>
+                        </summary>
+                        <div className="stage-fold-body">
+                          {activeTool === "codex" && (
+                            <div className="demo-codex-meter">
+                              <div className="demo-codex-top">
+                                <span>主模型 <small>上下文窗口</small></span>
+                                <span className="demo-codex-num"><strong>{codexWin}k</strong> / 872k</span>
+                              </div>
+                              <div className="demo-gauge">
+                                <div className="demo-gauge-fill" style={{ width: `${(codexWin / 872) * 100}%` }} />
+                              </div>
+                              <div className="demo-blade-row">
+                                <div className="demo-blade">
+                                  {([["256", "256k"], ["512", "512k"], ["default", "默认 272k"]] as const).map(([val, lbl]) => (
+                                    <button
+                                      key={val}
+                                      type="button"
+                                      className={codexPreset === val ? "on" : ""}
+                                      onClick={() => {
+                                        const prev = codexPreset;
+                                        if (prev === val) return;
+                                        setCodexPreset(val);
+                                        setCtxFeedback({
+                                          msg: val === "default" ? "已恢复默认窗口" : `已写入独立清单为 ${val}k（未改动 config.toml）`,
+                                          undo: () => {
+                                            setCodexPreset(prev);
+                                            setCtxFeedback({ msg: "已撤回本次修改" });
+                                          },
+                                        });
+                                      }}
+                                    >
+                                      {lbl}
+                                    </button>
+                                  ))}
+                                </div>
+                                <span className="demo-codex-hint">
+                                  {codexPreset === "256" ? "压缩 220k" : codexPreset === "512" ? "压缩 440k" : "自动补齐新模型"}
+                                </span>
+                              </div>
+                            </div>
+                          )}
+                          {activeTool === "opencode" && (
+                            <div className="demo-ctx-rows">
+                              <div className="demo-ctx-row">
+                                <span>自动压缩</span>
+                                <div className="demo-blade">
+                                  {([true, false] as const).map((v) => (
+                                    <button
+                                      key={String(v)}
+                                      type="button"
+                                      className={ocAuto === v ? "on" : ""}
+                                      onClick={() => {
+                                        const prev = ocAuto;
+                                        setOcAuto(v);
+                                        setCtxFeedback({ msg: "已无损更新 opencode.jsonc（注释保留）", undo: () => setOcAuto(prev) });
+                                      }}
+                                    >
+                                      {v ? "开启" : "关闭"}
+                                    </button>
+                                  ))}
+                                </div>
+                              </div>
+                              <div className="demo-ctx-row">
+                                <span>触发缓冲</span>
+                                <div className="demo-blade">
+                                  {["", "10%", "15%", "20%", "30%"].map((v) => (
+                                    <button
+                                      key={v || "def"}
+                                      type="button"
+                                      className={ocBuf === v ? "on" : ""}
+                                      onClick={() => {
+                                        setOcBuf(v);
+                                        setCtxFeedback({ msg: v ? `触发缓冲已设为 ${v}` : "触发缓冲已恢复默认" });
+                                      }}
+                                    >
+                                      {v || "默认"}
+                                    </button>
+                                  ))}
+                                </div>
+                              </div>
+                            </div>
+                          )}
+                          {activeTool === "kimi" && (
+                            <div className="demo-ctx-rows">
+                              <div className="demo-ctx-row">
+                                <span>触发比例</span>
+                                <div className="demo-blade">
+                                  {([[null, "默认"], [0.75, "75%"], [0.85, "85%"], [0.92, "92%"]] as const).map(([v, lbl]) => (
+                                    <button
+                                      key={lbl}
+                                      type="button"
+                                      className={kimiRatio === v ? "on" : ""}
+                                      onClick={() => {
+                                        setKimiRatio(v);
+                                        setCtxFeedback({ msg: v ? `触发比例已写入 ${Math.round(v * 100)}%（钩子未改动）` : "触发比例已恢复默认" });
+                                      }}
+                                    >
+                                      {lbl}
+                                    </button>
+                                  ))}
+                                </div>
+                              </div>
+                            </div>
+                          )}
+                          {ctxFeedback && (
+                            <div className="demo-ctx-fb">
+                              <span>✓ {ctxFeedback.msg}</span>
+                              {ctxFeedback.undo && (
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    ctxFeedback.undo?.();
+                                  }}
+                                >
+                                  撤回
+                                </button>
+                              )}
+                            </div>
+                          )}
+                        </div>
+                      </details>
+                    )}
+
+                    <details className="stage-fold" open={notesOpen} onToggle={(e) => setNotesOpen(e.currentTarget.open)}>
+                      <summary>
+                        <span>更新说明</span>
+                        <span className="stage-fold-meta">中文摘要 · v{EXTRA_LATEST[activeTool]}<ChevronIcon /></span>
+                      </summary>
+                      <div className="stage-fold-body">
+                        <DemoOrbitalTrack lead={toolDetail.lead} changes={toolDetail.changes} />
+                      </div>
+                    </details>
+                  </>
+                ) : (
+                  <div className="stage-uninstalled">
+                    <div className="stage-uninstalled-ver">
+                      <span>最新版本</span>
+                      <code className="hero">v{EXTRA_LATEST[activeTool]}</code>
+                    </div>
+                    <p className="stage-uninstalled-desc">{TOOL_MAP[activeTool].desc}</p>
+                    {runningId === activeTool ? (
+                      <button type="button" className="stage-btn-primary" disabled>正在安装并入轨…</button>
+                    ) : (
                       <button
                         type="button"
                         className="stage-btn-primary"
-                        disabled={Boolean(runningId)}
-                        onClick={() => startSimulatedUpdate(activeTool)}
+                        disabled={runningId !== null}
+                        onClick={() => startSimulatedInstall(activeTool)}
                       >
-                        更新至 {tool.latest}
+                        安装最新版（演示）
                       </button>
-                    ) : doneMap[activeTool] ? (
-                      <div className="stage-done-row">
-                        <span className="stage-ok">✓ 已完成更新，版本复核通过</span>
-                        <button
-                          type="button"
-                          className="stage-replay"
-                          onClick={() => {
-                            setVersions((v) => ({
-                              ...v,
-                              [activeTool]: DEMO_TOOLS[activeTool].current,
-                            }));
-                            setDoneMap((d) => ({ ...d, [activeTool]: false }));
-                          }}
-                        >
-                          重播体验
-                        </button>
-                      </div>
-                    ) : null}
+                    )}
+                    <div className="stage-uninstalled-ch">{toolDetail.channel} · {TOOL_MAP[activeTool].channels}</div>
+                    <div className="stage-notes-title">更新说明</div>
+                    <DemoOrbitalTrack lead={toolDetail.lead} changes={toolDetail.changes} />
                   </div>
-                </div>
-
-                {(activeTool === "codex" ||
-                  activeTool === "opencode" ||
-                  activeTool === "kimi") && (
-                  <details
-                    className="stage-fold"
-                    open={ctxOpen}
-                    onToggle={(e) => setCtxOpen(e.currentTarget.open)}
-                  >
-                    <summary>
-                      <span>
-                        {activeTool === "codex"
-                          ? "上下文窗口"
-                          : activeTool === "opencode"
-                            ? "上下文与压缩"
-                            : "自动压缩策略"}
-                      </span>
-                      <span className="stage-fold-meta accent">
-                        {activeTool === "codex"
-                          ? `gpt-6.3-astra · ${codexWin}k`
-                          : activeTool === "opencode"
-                            ? `${ocAuto ? "自动压缩开" : "自动压缩关"}${ocBuf ? ` · 缓冲 ${ocBuf}` : ""} · 保留 ${ocKeep / 1000}k`
-                            : `触发 ${kimiRatio ? `${Math.round(kimiRatio * 100)}%` : "默认"} · 预留 ${kimiReserved ? `${kimiReserved / 1000}k` : "默认"}`}
-                        <ChevronIcon />
-                      </span>
-                    </summary>
-                    <div className="stage-fold-body">
-                      {activeTool === "codex" && (
-                        <div className="demo-codex-meter">
-                          <div className="demo-codex-top">
-                            <span>
-                              gpt-6.3-astra <small>主模型</small>
-                            </span>
-                            <span className="demo-codex-num">
-                              <strong>{codexWin}k</strong> / 872k
-                            </span>
-                          </div>
-                          <div className="demo-gauge">
-                            <div
-                              className="demo-gauge-fill"
-                              style={{ width: `${(codexWin / 872) * 100}%` }}
-                            />
-                          </div>
-                          <div className="demo-blade-row">
-                            <div className="demo-blade">
-                              {(
-                                [
-                                  ["256", "256k"],
-                                  ["512", "512k"],
-                                  ["default", "默认 272k"],
-                                ] as const
-                              ).map(([val, lbl]) => (
-                                <button
-                                  key={val}
-                                  type="button"
-                                  className={codexPreset === val ? "on" : ""}
-                                  onClick={() => {
-                                    const prev = codexPreset;
-                                    if (prev === val) return;
-                                    setCodexPreset(val);
-                                    setCtxFeedback({
-                                      msg:
-                                        val === "default"
-                                          ? "已恢复默认窗口"
-                                          : `已写入独立清单为 ${val}k（未改动 config.toml）`,
-                                      undo: () => {
-                                        setCodexPreset(prev);
-                                        setCtxFeedback({ msg: "已撤回本次修改" });
-                                      },
-                                    });
-                                  }}
-                                >
-                                  {lbl}
-                                </button>
-                              ))}
-                            </div>
-                            <span className="demo-codex-hint">
-                              {codexPreset === "256"
-                                ? "压缩 220k"
-                                : codexPreset === "512"
-                                  ? "压缩 440k"
-                                  : "自动补齐新模型"}
-                            </span>
-                          </div>
-                        </div>
-                      )}
-
-                      {activeTool === "opencode" && (
-                        <div className="demo-ctx-rows">
-                          <div className="demo-ctx-row">
-                            <span>自动压缩</span>
-                            <div className="demo-blade">
-                              {(
-                                [
-                                  [true, "开启"],
-                                  [false, "关闭"],
-                                ] as const
-                              ).map(([v, lbl]) => (
-                                <button
-                                  key={lbl}
-                                  type="button"
-                                  className={ocAuto === v ? "on" : ""}
-                                  onClick={() => {
-                                    const prev = ocAuto;
-                                    if (prev === v) return;
-                                    setOcAuto(v);
-                                    setCtxFeedback({
-                                      msg: "已无损更新 opencode.jsonc（注释保留）",
-                                      undo: () => {
-                                        setOcAuto(prev);
-                                        setCtxFeedback({ msg: "已撤回本次修改" });
-                                      },
-                                    });
-                                  }}
-                                >
-                                  {lbl}
-                                </button>
-                              ))}
-                            </div>
-                          </div>
-                          <div className="demo-ctx-row">
-                            <span>触发缓冲</span>
-                            <div className="demo-blade">
-                              {["", "10%", "15%", "20%", "30%"].map((v) => (
-                                <button
-                                  key={v || "def"}
-                                  type="button"
-                                  className={ocBuf === v ? "on" : ""}
-                                  onClick={() => {
-                                    const prev = ocBuf;
-                                    if (prev === v) return;
-                                    setOcBuf(v);
-                                    setCtxFeedback({
-                                      msg: v
-                                        ? `触发缓冲已设为 ${v}`
-                                        : "触发缓冲已恢复默认",
-                                      undo: () => {
-                                        setOcBuf(prev);
-                                        setCtxFeedback({ msg: "已撤回本次修改" });
-                                      },
-                                    });
-                                  }}
-                                >
-                                  {v || "默认"}
-                                </button>
-                              ))}
-                            </div>
-                          </div>
-                          <div className="demo-ctx-row">
-                            <span>保留对话</span>
-                            <div className="demo-blade">
-                              {[10000, 15000, 30000, 50000].map((v) => (
-                                <button
-                                  key={v}
-                                  type="button"
-                                  className={ocKeep === v ? "on" : ""}
-                                  onClick={() => {
-                                    const prev = ocKeep;
-                                    if (prev === v) return;
-                                    setOcKeep(v);
-                                    setCtxFeedback({
-                                      msg: `保留对话已设为 ${v / 1000}k`,
-                                      undo: () => {
-                                        setOcKeep(prev);
-                                        setCtxFeedback({ msg: "已撤回本次修改" });
-                                      },
-                                    });
-                                  }}
-                                >
-                                  {v / 1000}k
-                                </button>
-                              ))}
-                            </div>
-                          </div>
-                        </div>
-                      )}
-
-                      {activeTool === "kimi" && (
-                        <div className="demo-ctx-rows">
-                          <div className="demo-ctx-row">
-                            <span>触发比例</span>
-                            <div className="demo-blade">
-                              {(
-                                [
-                                  [null, "默认"],
-                                  [0.75, "75%"],
-                                  [0.85, "85%"],
-                                  [0.92, "92%"],
-                                ] as const
-                              ).map(([v, lbl]) => (
-                                <button
-                                  key={lbl}
-                                  type="button"
-                                  className={kimiRatio === v ? "on" : ""}
-                                  onClick={() => {
-                                    const prev = kimiRatio;
-                                    if (prev === v) return;
-                                    setKimiRatio(v);
-                                    setCtxFeedback({
-                                      msg: v
-                                        ? `触发比例已写入 ${Math.round(v * 100)}%（钩子未改动）`
-                                        : "触发比例已恢复默认",
-                                      undo: () => {
-                                        setKimiRatio(prev);
-                                        setCtxFeedback({ msg: "已撤回本次修改" });
-                                      },
-                                    });
-                                  }}
-                                >
-                                  {lbl}
-                                </button>
-                              ))}
-                            </div>
-                          </div>
-                          <div className="demo-ctx-row">
-                            <span>预留输出</span>
-                            <div className="demo-blade">
-                              {(
-                                [
-                                  [null, "默认"],
-                                  [32000, "32k"],
-                                  [50000, "50k"],
-                                  [64000, "64k"],
-                                ] as const
-                              ).map(([v, lbl]) => (
-                                <button
-                                  key={lbl}
-                                  type="button"
-                                  className={kimiReserved === v ? "on" : ""}
-                                  onClick={() => {
-                                    const prev = kimiReserved;
-                                    if (prev === v) return;
-                                    setKimiReserved(v);
-                                    setCtxFeedback({
-                                      msg: v
-                                        ? `预留输出已写入 ${v / 1000}k`
-                                        : "预留输出已恢复默认",
-                                      undo: () => {
-                                        setKimiReserved(prev);
-                                        setCtxFeedback({ msg: "已撤回本次修改" });
-                                      },
-                                    });
-                                  }}
-                                >
-                                  {lbl}
-                                </button>
-                              ))}
-                            </div>
-                          </div>
-                        </div>
-                      )}
-
-                      {ctxFeedback && (
-                        <div className="demo-ctx-fb">
-                          <span>✓ {ctxFeedback.msg}</span>
-                          {ctxFeedback.undo && (
-                            <button type="button" onClick={ctxFeedback.undo}>
-                              撤回
-                            </button>
-                          )}
-                        </div>
-                      )}
-                    </div>
-                  </details>
                 )}
 
-                <details
-                  className="stage-fold"
-                  open={notesOpen}
-                  onToggle={(e) => setNotesOpen(e.currentTarget.open)}
-                >
-                  <summary>
-                    <span>更新说明</span>
-                    <span className="stage-fold-meta">
-                      中文摘要 · v{tool.latest}
-                      <ChevronIcon />
-                    </span>
-                  </summary>
-                  <div className="stage-fold-body">
-                    <DemoOrbitalTrack lead={tool.lead} changes={tool.changes} />
-                  </div>
-                </details>
-
                 <div className="stage-footnote">
-                  <span>{tool.channel}</span>
+                  <span>{toolDetail.channel}</span>
                   <span>·</span>
-                  <span>安装位置与历史</span>
+                  <span>多入口冲突自动拦截</span>
                 </div>
               </div>
             </>
@@ -1172,4 +895,12 @@ export function LiveStage({
       </div>
     </div>
   );
+}
+
+function initialInstalledFromDemo(): Partial<Record<ToolId, string>> {
+  const out: Partial<Record<ToolId, string>> = {};
+  for (const id of ["codex", "claude", "agy", "opencode", "kimi"] as DemoToolId[]) {
+    out[id] = DEMO_TOOLS[id].current;
+  }
+  return out;
 }

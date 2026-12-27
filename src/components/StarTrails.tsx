@@ -111,11 +111,13 @@ export function StarTrails({
   loading,
   error,
   onOpenChart,
+  hideShare = false,
 }: {
   report: TrailsReport | null;
   loading: boolean;
   error: string;
   onOpenChart: () => void;
+  hideShare?: boolean;
 }) {
   const [range, setRange] = useState<TrailRange>("30d");
   const [focusTool, setFocusTool] = useState<ToolId | null>(null);
@@ -474,14 +476,16 @@ export function StarTrails({
                 </button>
               ))}
             </div>
-            <button
-              type="button"
-              className="trails-share-cta"
-              disabled={!view.hasAnyData}
-              onClick={() => setShareOpen(true)}
-            >
-              导出星轨卡
-            </button>
+            {!hideShare && (
+              <button
+                type="button"
+                className="trails-share-cta"
+                disabled={!view.hasAnyData}
+                onClick={() => setShareOpen(true)}
+              >
+                导出星轨卡
+              </button>
+            )}
           </div>
         </header>
 
