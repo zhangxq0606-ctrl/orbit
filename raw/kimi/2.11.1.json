@@ -1,0 +1,8 @@
+{
+  "schema": 1,
+  "tool": "kimi",
+  "version": "2.11.1",
+  "sourceUrl": "https://github.com/MoonshotAI/kimi-code/releases/tag/@moonshot-ai/kimi-code@2.11.1",
+  "sourcePublishedAt": "2026-12-27T08:00:05Z",
+  "body": "## 2.11.1\n\n### Patch Changes\n\n- [#7334](https://github.com/MoonshotAI/kimi-code/pull/7334) [`9775320`](https://github.com/MoonshotAI/kimi-code/commit/9775320b6ccd91065b237fbe9933484a46f7fb3b) Thanks [@RealKai42](https://github.com/RealKai42)! - Optimize prompts"
+}

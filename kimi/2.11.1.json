@@ -1,0 +1,16 @@
+{
+  "schema": 1,
+  "tool": "kimi",
+  "version": "2.11.1",
+  "sourceUrl": "https://github.com/MoonshotAI/kimi-code/releases/tag/@moonshot-ai/kimi-code@2.11.1",
+  "sourcePublishedAt": "2026-12-27T08:00:05Z",
+  "tldr": "kimi 2.11.1 为补丁版本，仅优化提示词。",
+  "changes": [
+    {
+      "kind": "change",
+      "text": "**提示词优化** 调整内置提示词内容，未涉及命令、参数或权限变更"
+    }
+  ],
+  "riskNote": "",
+  "generatedAt": "2026-12-27T08:01:20.398Z"
+}
