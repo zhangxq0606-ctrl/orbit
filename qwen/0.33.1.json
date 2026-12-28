@@ -1,0 +1,40 @@
+{
+  "schema": 1,
+  "tool": "qwen",
+  "version": "0.33.1",
+  "sourceUrl": "https://github.com/QwenLM/qwen-code/releases/tag/v0.33.1",
+  "sourcePublishedAt": "2026-12-28T03:28:24Z",
+  "tldr": "qwen CLI 改为单文件 AOT 可执行，serve/daemon 可直接运行，并补齐模型路由与备份能力",
+  "changes": [
+    {
+      "kind": "feat",
+      "text": "**单文件可执行** 新 CLI 以单个 AOT 可执行文件构建，`serve` 与 `daemon` 可直接从该文件运行"
+    },
+    {
+      "kind": "feat",
+      "text": "**模型路由回写** 将 providers 与模型路由写回 0.28 的键位，兼容旧配置结构"
+    },
+    {
+      "kind": "feat",
+      "text": "**加密备份** `serve` 新增加密备份快照与不覆盖的目录存储，并支持阿里云 OSS 备份仓库"
+    },
+    {
+      "kind": "feat",
+      "text": "**ACP 扩展** 新增 ACP 标准接缝与 W1 核心会话扩展方法，以及工作区状态扩展方法与 `mcp-changed` 通知"
+    },
+    {
+      "kind": "fix",
+      "text": "**记忆清理** `/forget` 保留 CRLF 文件并跳过格式错误的 frontmatter"
+    },
+    {
+      "kind": "fix",
+      "text": "**沙箱转发** 沙箱重执行时转发 standby stdin，整 CLI 沙箱下跳过 standby"
+    },
+    {
+      "kind": "perf",
+      "text": "**worker 精简** managed worker 移除 Express、按调用懒加载工具，并限制 V8/运行时内存"
+    }
+  ],
+  "riskNote": "",
+  "generatedAt": "2026-12-28T03:31:17.593Z"
+}
