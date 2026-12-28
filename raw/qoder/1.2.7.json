@@ -1,0 +1,8 @@
+{
+  "schema": 1,
+  "tool": "qoder",
+  "version": "1.2.7",
+  "sourceUrl": "https://github.com/QoderAI/changelog-CLI/releases/tag/1.2.7",
+  "sourcePublishedAt": "2026-12-28T11:57:52Z",
+  "body": "* Fixed remote control sessions occasionally disconnecting or disappearing\n* Fixed missing business error codes and redacted server error details for clients when remote sessions fail before returning a normal result\n* Fixed ACP falsely reporting model refusal as a request failure; it now returns stopReason=refusal\n* Improved the streaming output speed of the first conversation turn in new sessions\n* Fixed CLI input possibly getting stuck at \"Initializing\" after login credentials were updated by another process\n* Updated WebSocket dependencies to fix a security vulnerability that could cause memory exhaustion when connected to a malicious peer\n* Fixed an issue where the first compaction after resuming a session still retained old Hook reminders\n* Reduced CPU and memory overhead when starting the Node CLI\n* Glob now returns all matches when a search completes with no more than 500 results; otherwise, it returns at most the first 100"
+}
