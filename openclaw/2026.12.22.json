@@ -1,0 +1,44 @@
+{
+  "schema": 1,
+  "tool": "openclaw",
+  "version": "2026.12.22",
+  "sourceUrl": "https://github.com/openclaw/openclaw/releases/tag/v2026.12.22",
+  "sourcePublishedAt": "2026-12-28T05:32:38Z",
+  "tldr": "长对话摘要、子代理恢复与定时任务可靠性修复，并改进 JSON 输出与安全审计",
+  "changes": [
+    {
+      "kind": "feat",
+      "text": "**安全审计** `openclaw security audit` 与 Doctor 现可显示 Telegram 群组、话题及私聊中谁可发消息"
+    },
+    {
+      "kind": "feat",
+      "text": "**模型列表** `openclaw models list --refresh` 等待发现完成，模型别名变更支持 `--json`"
+    },
+    {
+      "kind": "feat",
+      "text": "**JSON 输出** 技能安装更新、hook 变更、Matrix 诊断及非交互服务安装错误在 JSON 模式下输出合法 JSON"
+    },
+    {
+      "kind": "fix",
+      "text": "**长对话摘要** 摘要后保留首条消息，fork 保留重写历史；摘要失败后可继续且不重复摘要"
+    },
+    {
+      "kind": "fix",
+      "text": "**子代理恢复** Gateway 重启后运行中子代理可恢复并交付结果，等待中的子代理收到任务"
+    },
+    {
+      "kind": "fix",
+      "text": "**定时任务** 启动期间到期的重复自动化不再跳过；一次性提醒按指定时区触发而非 UTC"
+    },
+    {
+      "kind": "fix",
+      "text": "**更新保护** Node.js 升级导致无法重启时，`openclaw update` 保持现有 Gateway 运行"
+    },
+    {
+      "kind": "fix",
+      "text": "**配对设备** 更新或关闭中断工作时保留配对设备文件，即使 Windows 短暂锁定文件"
+    }
+  ],
+  "riskNote": "",
+  "generatedAt": "2026-12-28T05:46:17.386Z"
+}
