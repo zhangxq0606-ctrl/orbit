@@ -1,0 +1,28 @@
+{
+  "schema": 1,
+  "tool": "hermes",
+  "version": "1.1.2",
+  "sourceUrl": "https://github.com/NousResearch/hermes-agent/releases/tag/v1.1.2",
+  "sourcePublishedAt": "2026-12-28T02:40:07Z",
+  "tldr": "v1.1.2 为补丁版，汇总 343 个 PR，并新增定时重复任务提示卡片",
+  "changes": [
+    {
+      "kind": "feat",
+      "text": "**定时重复提示** 任务完成后可弹出卡片，询问是否按计划重复执行；未获允许不保存，每个对话最多提示一次，输入下一条消息即关闭"
+    },
+    {
+      "kind": "change",
+      "text": "**试用范围** 该提示仅面向共享使用指标的新安装用户，其中一半会看到；已有安装和消息应用不参与"
+    },
+    {
+      "kind": "change",
+      "text": "**更新方式** CLI 运行 `hermes update` 或重装；Docker/Cloud 拉取 `nousresearch/hermes-agent:stable` 并重建容器"
+    },
+    {
+      "kind": "fix",
+      "text": "**已知问题** 浏览器版中，从其他机器打开的独立窗口聊天会回连到提供该聊天的 Hermes；聊天可用，下个版本修复"
+    }
+  ],
+  "riskNote": "",
+  "generatedAt": "2026-12-28T02:46:26.554Z"
+}
