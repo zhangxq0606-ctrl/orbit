@@ -1,0 +1,40 @@
+{
+  "schema": 1,
+  "tool": "qwen",
+  "version": "0.34.0",
+  "sourceUrl": "https://github.com/QwenLM/qwen-code/releases/tag/v0.34.0",
+  "sourcePublishedAt": "2026-12-29T01:00:39Z",
+  "tldr": "qwen 0.34.0 强化 serve/Managed 会话、MCP 自动重连与 CLI 退出码",
+  "changes": [
+    {
+      "kind": "feat",
+      "text": "**MCP 重连** `qwen serve` 与 ACP 会话中丢失的 MCP 服务器会自动重连，恢复工具与事件订阅"
+    },
+    {
+      "kind": "feat",
+      "text": "**单次运行结果** CLI 每次 one-shot 运行结束都会输出结果及对应退出码"
+    },
+    {
+      "kind": "feat",
+      "text": "**工具调用上限** 单轮默认最多 1000 次工具调用"
+    },
+    {
+      "kind": "feat",
+      "text": "**会话迁移** 支持在已链接的守护进程间迁移会话，并在 Web Shell 侧栏区分父子会话"
+    },
+    {
+      "kind": "fix",
+      "text": "**命令审批** 解析器与 bash 判定不一致的 shell 命令在 Ask/Plan 模式下需审批，Auto 模式扫描全文中的破坏性命令"
+    },
+    {
+      "kind": "fix",
+      "text": "**计划权限** 修复 plan 全访问模式对本地读取、web 工具与纯文本技能未生效的问题"
+    },
+    {
+      "kind": "fix",
+      "text": "**扩展列表** `/extensions list` 在 displayName 不同时显示 manifest 名称"
+    }
+  ],
+  "riskNote": "",
+  "generatedAt": "2026-12-29T01:16:16.062Z"
+}
