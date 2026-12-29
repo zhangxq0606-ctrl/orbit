@@ -1,0 +1,36 @@
+{
+  "schema": 1,
+  "tool": "opencode",
+  "version": "2.7.0",
+  "sourceUrl": "https://github.com/anomalyco/opencode/releases/tag/v2.7.0",
+  "sourcePublishedAt": "2026-12-29T08:51:22Z",
+  "tldr": "Code Mode 接入 OpenCode API 与网页抓取，权限模型随之调整",
+  "changes": [
+    {
+      "kind": "breaking",
+      "text": "**移除 webfetch** 独立 `webfetch` 工具已删除，网页抓取改由 Code Mode 的 `fetch()` 完成，仍受 `webfetch` 权限约束；内置 `explore` 默认允许 `execute`，自定义代理若禁用 `execute` 需放开才能直接抓取 URL"
+    },
+    {
+      "kind": "breaking",
+      "text": "**新增 opencode_api 权限** `opencode://` 请求改用 `opencode_api` 权限而非 `shell` 规则；内置 `plan` 默认拒绝，跨目录请求检查 `external_directory`，已保存的批准按具体路由匹配"
+    },
+    {
+      "kind": "breaking",
+      "text": "**实验开关转正** `subagent_join`、`codemode_shell_timeout`、`opencode_api`、`compaction_jobs`、`litellm_gateways` 已常开，配置中残留的 `experimental.<flag>` 会被忽略，`false` 关闭不再生效"
+    },
+    {
+      "kind": "feat",
+      "text": "**子代理与后台任务同步** 子代理上报前会等待后台工作完成，`persistent: true` 可让长时 shell 进程继续存活，压缩检查点会记录子代理与运行中的后台任务"
+    },
+    {
+      "kind": "change",
+      "text": "**Git 项目 ID 归一化** 大小写混用的远程地址与无用户 SCP 远程地址现共享同一项目 ID，会话、自动化、已保存权限与本地产物自动迁移"
+    },
+    {
+      "kind": "change",
+      "text": "**CLI 输出与请求头** `opencode api` 在 stdout 非 TTY 时不再追加换行；自定义 provider/model 的 `headers` 现覆盖默认认证与 `content-type` 头"
+    }
+  ],
+  "riskNote": "",
+  "generatedAt": "2026-12-29T09:01:13.576Z"
+}
