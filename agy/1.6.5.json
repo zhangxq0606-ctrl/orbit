@@ -1,0 +1,44 @@
+{
+  "schema": 1,
+  "tool": "agy",
+  "version": "1.6.5",
+  "sourceUrl": "https://github.com/google-antigravity/antigravity-cli/releases/tag/1.6.5",
+  "sourcePublishedAt": "2026-12-29T03:24:10Z",
+  "tldr": "修复 Gemini 思考回传、MCP 启动与登录配额等多处 CLI 问题，并改进流式输出与 /resume 响应。",
+  "changes": [
+    {
+      "kind": "feat",
+      "text": "**配额字段** 自定义状态栏与终端标题脚本的 JSON 新增 `model.quota_bucket`，指向约束所选模型的最紧配额桶"
+    },
+    {
+      "kind": "feat",
+      "text": "**流式输出** `-p` 与 `--input-format stream-json` 改为随到随发，不再按交互打字动画分块"
+    },
+    {
+      "kind": "perf",
+      "text": "**恢复列表** `/resume` 复用缓存的标签、分组与行列表，提升大历史记录下的滚动与过滤响应"
+    },
+    {
+      "kind": "fix",
+      "text": "**Gemini 思考** 直接 Gemini Developer API 会话在思考签名仅附于工具调用或缺失时，默认回传上一轮思考"
+    },
+    {
+      "kind": "fix",
+      "text": "**MCP 启动** 裸 `agy-node` 命令的本地 MCP 服务器在 `agy-node` 不在 `PATH` 时回退到 `node`"
+    },
+    {
+      "kind": "fix",
+      "text": "**并发缓存** MCP 工具 schema 与服务器说明改为原子写入，避免多进程同时启动时丢失说明或部分读取"
+    },
+    {
+      "kind": "fix",
+      "text": "**登录与配额** 无邮箱会话的配额刷新不再被跳过，静默登录超时后保留已验证令牌，启动不再误报需登录"
+    },
+    {
+      "kind": "fix",
+      "text": "**快捷键** `Ctrl+K`、`F5`、`Esc` 在面板、审批提示或搜索聚焦时不再误触发隐藏操作或错误取消"
+    }
+  ],
+  "riskNote": "",
+  "generatedAt": "2026-12-29T03:31:15.951Z"
+}
