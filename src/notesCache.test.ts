@@ -1,7 +1,19 @@
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import {
-  clearNotesCache, countNotesCache, isFresh, noteKey, observeNotes,
-  requestScope, summaryKey, summaryLifetime,
+  clearNotesCache,
+  countNotesCache,
+  extractScore,
+  getCachedSummary,
+  isFresh,
+  isSummaryFresh,
+  noteKey,
+  observeNotes,
+  requestScope,
+  scoreTier,
+  summaryKey,
+  summaryLifetime,
+  unscoredSummaryLifetime,
+  type Summary,
 } from "./notesCache";
 
 beforeEach(() => {
@@ -11,6 +23,7 @@ beforeEach(() => {
     setItem: (key: string, value: string) => data.set(key, value),
     removeItem: (key: string) => data.delete(key),
   });
+  clearNotesCache(["kimi", "agy"]);
 });
 afterEach(() => vi.unstubAllGlobals());
 
@@ -38,6 +51,41 @@ test("same-version summary expires and legacy or future timestamps revalidate", 
   expect(isFresh(now - summaryLifetime)).toBe(false);
   expect(isFresh()).toBe(false);
   expect(isFresh(now + summaryLifetime)).toBe(false);
+});
+
+test("extractScore, scoreTier, and unscored summary freshness behave consistently", () => {
+  const base: Summary = {
+    schema: 1,
+    tool: "agy",
+    version: "1.6.6",
+    sourceUrl: "https://github.com/google-antigravity/antigravity-cli/releases/tag/1.6.6",
+    sourcePublishedAt: "2026-12-30T05:03:22Z",
+    tldr: "修复若干边界问题",
+    changes: [{ kind: "fix", text: "**修复** 示例" }],
+    riskNote: "",
+    generatedAt: "2026-12-30T05:16:16Z",
+    checkedAt: Date.now() - unscoredSummaryLifetime - 1000,
+  };
+  expect(extractScore(base)).toBeNull();
+  expect(isSummaryFresh(base)).toBe(false);
+
+  const scored: Summary = {
+    ...base,
+    updateScore: 2,
+    scoreReason: "仅边界修复与交互微调",
+  };
+  expect(extractScore(scored)).toEqual({ score: 2, reason: "仅边界修复与交互微调" });
+  expect(isSummaryFresh(scored)).toBe(true);
+  expect(scoreTier(5)).toBe("high");
+  expect(scoreTier(4)).toBe("high");
+  expect(scoreTier(3)).toBe("mid");
+  expect(scoreTier(2)).toBe("low");
+  expect(scoreTier(1)).toBe("low");
+  expect(extractScore({ ...base, updateScore: 6, scoreReason: "bad" })).toBeNull();
+
+  const scope = requestScope();
+  expect(scope.save(summaryKey("agy"), [scored])).toBe(true);
+  expect(getCachedSummary("agy", "1.6.6")?.updateScore).toBe(2);
 });
 
 test("storage errors do not report a successful clear", () => {

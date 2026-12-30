@@ -1,25 +1,23 @@
-import React, { useEffect, useLayoutEffect, useRef, useState } from "react";
+import React, { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { ChevronIcon } from "./Icons";
 import { type Id } from "./library";
 
-import { isFresh, noteKey, requestScope, retryDelay, summaryKey } from "./notesCache";
+import {
+  clearSummaryRetry,
+  extractScore,
+  fetchSummaryRecord,
+  getNotesRevision,
+  noteKey,
+  observeNotes,
+  readSummaries,
+  requestScope,
+  scoreTier,
+  type ChangeEntry,
+  type Summary,
+} from "./notesCache";
 
 type Note = { version: string; date: string; body: string };
-type ChangeKind = "feat" | "fix" | "perf" | "breaking" | "change";
-type ChangeEntry = { kind: ChangeKind; text: string };
-type Summary = {
-  checkedAt?: number;
-  schema: number;
-  tool: Id;
-  version: string;
-  sourceUrl: string;
-  sourcePublishedAt: string;
-  tldr: string;
-  changes: ChangeEntry[];
-  riskNote: string;
-  generatedAt: string;
-};
 
 function readNotes(tool: Id): Note[] {
   try {
@@ -37,31 +35,13 @@ function readNotes(tool: Id): Note[] {
   }
 }
 
-function readSummaries(tool: Id): Summary[] {
-  try {
-    const parsed = JSON.parse(localStorage.getItem(summaryKey(tool)) || "[]");
-    return Array.isArray(parsed)
-      ? parsed.filter(
-          (s) =>
-            s?.schema === 1 &&
-            s.tool === tool &&
-            typeof s.tldr === "string" &&
-            /^\d+\.\d+\.\d+$/.test(s.version) &&
-            Array.isArray(s.changes),
-        )
-      : [];
-  } catch {
-    return [];
-  }
-}
-
 function formatDate(raw?: string): string {
   if (!raw) return "";
   const m = raw.match(/^(\d{4})-(\d{2})-(\d{2})/);
   return m ? `${m[1]}.${m[2]}.${m[3]}` : "";
 }
 
-function kindBucket(kind: ChangeKind): 0 | 1 | 2 {
+function kindBucket(kind: ChangeEntry["kind"]): 0 | 1 | 2 {
   if (kind === "breaking") return 0;
   if (kind === "fix" || kind === "change") return 2;
   return 1;
@@ -264,10 +244,6 @@ export function OrbitalTrack({
   );
 }
 
-// Keep summary dedup and failure cooldown across Page unmounts when switching tools rapidly.
-const sharedRetryAt = new Map<string, number>();
-const sharedInflight = new Map<string, Promise<Summary | null>>();
-
 export function Notes({
   tool,
   version,
@@ -287,15 +263,15 @@ export function Notes({
   initialOpen?: boolean;
   onToggleOpen?: (open: boolean) => void;
 }) {
+  useSyncExternalStore(observeNotes, getNotesRevision);
+  const summaries = readSummaries(tool);
   const [notes, setNotes] = useState(() => readNotes(tool));
-  const [summaries, setSummaries] = useState(() => readSummaries(tool));
   const [selected, setSelected] = useState(version);
   const [isOpen, setIsOpen] = useState(initialOpen);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   const [probing, setProbing] = useState(false);
   const scope = useRef(requestScope());
-  const summaryRows = useRef(summaries);
   const noteRows = useRef(notes);
 
   const active = current === selected ? current : version;
@@ -310,63 +286,20 @@ export function Notes({
 
   useEffect(() => {
     if (cacheGen > 0) {
-      for (const key of sharedRetryAt.keys()) {
-        if (key.startsWith(`${tool}:`)) sharedRetryAt.delete(key);
-      }
+      clearSummaryRetry(tool);
     }
   }, [cacheGen, tool]);
 
   async function fetchSummary(v: string): Promise<Summary | null> {
-    const cached = summaryRows.current.find((s) => s.version === v);
-    if (cached && isFresh(cached.checkedAt)) return cached;
-    const reqKey = `${tool}:${v}:${proxy}`;
-    const existing = sharedInflight.get(reqKey);
-    if (existing) {
-      const found = await existing;
-      if (found && scope.current.valid()) {
-        const next = [
-          found,
-          ...summaryRows.current.filter(
-            (s) => s.version !== v && (s.version === current || s.version === version),
-          ),
-        ];
-        summaryRows.current = next;
-        setSummaries(next);
-      }
-      return found;
-    }
-    if ((sharedRetryAt.get(reqKey) ?? 0) > Date.now()) return cached ?? null;
-    const owner = scope.current;
-    const req = (async () => {
-      try {
-        const found = await invoke<Summary | null>("summary", { tool, version: v, proxy });
-        if (found && found.version === v && found.tool === tool) {
-          const updated = { ...found, checkedAt: Date.now() };
-          if (owner.valid()) {
-            const next = [
-              updated,
-              ...summaryRows.current.filter(
-                (s) => s.version !== v && (s.version === current || s.version === version),
-              ),
-            ];
-            summaryRows.current = next;
-            setSummaries(next);
-            if (!owner.save(summaryKey(tool), next)) setError("仅本次保留，无法写入缓存");
-          }
-          return updated;
-        }
-      } catch {
-        // Offline: retain the last good summary or fall back to official notes.
-      }
-      sharedRetryAt.set(reqKey, Date.now() + retryDelay);
-      return cached ?? null;
-    })();
-    sharedInflight.set(reqKey, req);
-    try {
-      return await req;
-    } finally {
-      if (sharedInflight.get(reqKey) === req) sharedInflight.delete(reqKey);
-    }
+    return await fetchSummaryRecord({
+      tool,
+      version: v,
+      proxy,
+      keepVersions: [current, version],
+      onSaveError: () => {
+        if (scope.current.valid()) setError("仅本次保留，无法写入缓存");
+      },
+    });
   }
 
   useEffect(() => {
@@ -402,7 +335,7 @@ export function Notes({
     const owner = scope.current;
     setSelected(v);
     setError("");
-    if (summaryRows.current.some((s) => s.version === v) ||
+    if (readSummaries(tool).some((s) => s.version === v) ||
         noteRows.current.some((n) => n.version === v)) {
       void fetchSummary(v);
       return;
@@ -415,13 +348,25 @@ export function Notes({
   }
 
   async function retry(v: string) {
-    sharedRetryAt.delete(`${tool}:${v}:${proxy}`);
+    clearSummaryRetry(tool, v, proxy);
     await load(v);
   }
 
   const pubDate = formatDate(summary?.sourcePublishedAt || note?.date);
-  const closedHint =
-    (summary ? "中文摘要 · " : "") + "v" + active;
+  const scoreInfo =
+    current && current !== version && active === version
+      ? extractScore(summary)
+      : null;
+  const closedHint = scoreInfo ? (
+    <>
+      <span className={"fold-score-b tier-" + scoreTier(scoreInfo.score)}>
+        {scoreInfo.score}/5{scoreInfo.reason ? " · " + scoreInfo.reason : ""}
+      </span>
+      {" · v" + active}
+    </>
+  ) : (
+    (summary ? "中文摘要 · " : "") + "v" + active
+  );
 
   const extButton = (
     <button

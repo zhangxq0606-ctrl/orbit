@@ -37,6 +37,10 @@ pub struct Summary {
     pub source_published_at: String,
     pub tldr: String,
     #[serde(default)]
+    pub update_score: Option<u8>,
+    #[serde(default)]
+    pub score_reason: String,
+    #[serde(default)]
     pub changes: Vec<SummaryItem>,
     #[serde(default)]
     pub risk_note: String,
@@ -88,6 +92,12 @@ fn validate_parsed(raw: &[u8], tool: Tool, expected_version: Option<&str>) -> Re
     }
     s.version = parsed_ver;
     s.tldr = tldr;
+    s.update_score = s.update_score.filter(|n| (1..=5).contains(n));
+    s.score_reason = if s.update_score.is_some() {
+        clip(&s.score_reason, 24)
+    } else {
+        String::new()
+    };
     s.source_published_at = clip(&s.source_published_at, 32);
     s.generated_at = clip(&s.generated_at, 32);
     s.risk_note = clip(&s.risk_note, 240);
@@ -275,6 +285,24 @@ mod tests {
         );
         let agy_parsed = parse(agy_raw.as_bytes(), Tool::Agy, "1.6.2").unwrap();
         assert_eq!(agy_parsed.version, "1.6.2");
+        assert_eq!(agy_parsed.update_score, None);
+        assert!(agy_parsed.score_reason.is_empty());
+
+        let scored = raw.replace(
+            r#""tldr": "修复若干稳定性问题并优化启动体验。","#,
+            r#""tldr": "修复若干稳定性问题并优化启动体验。","updateScore": 4,"scoreReason": "新增会话恢复与平台修复","#,
+        );
+        let scored_parsed = parse(scored.as_bytes(), Tool::Opencode, "2.6.6").unwrap();
+        assert_eq!(scored_parsed.update_score, Some(4));
+        assert_eq!(scored_parsed.score_reason, "新增会话恢复与平台修复");
+
+        let bad_score = raw.replace(
+            r#""tldr": "修复若干稳定性问题并优化启动体验。","#,
+            r#""tldr": "修复若干稳定性问题并优化启动体验。","updateScore": 9,"scoreReason": "非法越界分值","#,
+        );
+        let sanitized = parse(bad_score.as_bytes(), Tool::Opencode, "2.6.6").unwrap();
+        assert_eq!(sanitized.update_score, None);
+        assert!(sanitized.score_reason.is_empty());
     }
 
     #[test]
@@ -312,6 +340,8 @@ mod tests {
         let raw = read_bytes_from_dir(&dir, "opencode/2.6.6.json", MAX_BYTES).unwrap();
         let parsed = validate_parsed(&raw, Tool::Opencode, Some("2.6.6")).unwrap();
         assert_eq!(parsed.tool, Tool::Opencode);
+        assert_eq!(parsed.update_score, Some(3));
+        assert!(!parsed.score_reason.is_empty());
         assert!(read_bytes_from_dir(&dir, "opencode/../2.6.6.json", MAX_BYTES).is_err());
         assert!(read_bytes_from_dir(&dir, "raw/opencode/../2.6.6.json", RAW_MAX_BYTES).is_err());
     }

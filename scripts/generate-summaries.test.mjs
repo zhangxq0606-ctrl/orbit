@@ -82,6 +82,8 @@ test("normalizeDraft filters unknown kinds, enforces bounds, and rejects empty c
   };
   const draft = {
     tldr: "a".repeat(200),
+    updateScore: "4",
+    scoreReason: "新增核心工作流能力。",
     changes: [
       { kind: "unknown", text: "ignored" },
       { kind: "feat", text: "new feature" },
@@ -91,13 +93,30 @@ test("normalizeDraft filters unknown kinds, enforces bounds, and rejects empty c
   };
   const summary = normalizeDraft(draft, meta);
   assert.equal(summary.tldr.length, 160);
+  assert.equal(summary.updateScore, 4);
+  assert.equal(summary.scoreReason, "新增核心工作流能力");
   assert.deepEqual(summary.changes, [{ kind: "feat", text: "new feature" }]);
-  assert.equal(validateSummary(summary, "opencode", "2.6.6"), true);
+  assert.equal(validateSummary(summary, "opencode", "2.6.6", { requireScore: true }), true);
   assert.equal(validateSummary({ ...summary, changes: [] }, "opencode", "2.6.6"), false);
   assert.equal(validateSummary({ ...summary, sourceUrl: "https://evil.example" }, "opencode", "2.6.6"), false);
+  assert.equal(validateSummary({ ...summary, updateScore: 6 }, "opencode", "2.6.6"), false);
+  assert.equal(validateSummary({ ...summary, scoreReason: "" }, "opencode", "2.6.6"), false);
+  const legacy = { ...summary };
+  delete legacy.updateScore;
+  delete legacy.scoreReason;
+  assert.equal(validateSummary(legacy, "opencode", "2.6.6"), true);
+  assert.equal(validateSummary(legacy, "opencode", "2.6.6", { requireScore: true }), false);
   assert.throws(
-    () => normalizeDraft({ tldr: "ok", changes: [{ kind: "unknown", text: "bad" }] }, meta),
+    () => normalizeDraft({ tldr: "ok", updateScore: 3, scoreReason: "常规修复", changes: [{ kind: "unknown", text: "bad" }] }, meta),
     /changes cannot be empty/,
+  );
+  assert.throws(
+    () => normalizeDraft({ tldr: "ok", updateScore: 0, scoreReason: "无效分值", changes: [{ kind: "fix", text: "a" }] }, meta),
+    /updateScore must be an integer 1-5/,
+  );
+  assert.throws(
+    () => normalizeDraft({ tldr: "ok", updateScore: 2, scoreReason: "  ", changes: [{ kind: "fix", text: "a" }] }, meta),
+    /scoreReason cannot be empty/,
   );
 });
 
@@ -108,7 +127,7 @@ test("repo fixtures satisfy the generator contract", () => {
   ];
   for (const [tool, version] of cases) {
     const raw = JSON.parse(readFileSync(resolve(`tests/fixtures/summaries/${tool}/${version}.json`), "utf8"));
-    assert.equal(validateSummary(raw, tool, version), true);
+    assert.equal(validateSummary(raw, tool, version, { requireScore: true }), true);
   }
 });
 
@@ -145,10 +164,16 @@ test("pickLatestRelease handles Antigravity bare semver tags", () => {
     "https://github.com/google-antigravity/antigravity-cli/releases/tag/1.6.2",
   );
   const summary = normalizeDraft(
-    { tldr: "远程会话支持 /rewind 回退与并行工具加速。", changes: [{ kind: "feat", text: "**远程回退** 支持 `/rewind` 与双击 `Esc`。" }], riskNote: "" },
+    {
+      tldr: "远程会话支持 /rewind 回退与并行工具加速。",
+      updateScore: 4,
+      scoreReason: "新增远程回退与并行加速",
+      changes: [{ kind: "feat", text: "**远程回退** 支持 `/rewind` 与双击 `Esc`。" }],
+      riskNote: "",
+    },
     { tool: "agy", ...picked },
   );
-  assert.equal(validateSummary(summary, "agy", "1.6.2"), true);
+  assert.equal(validateSummary(summary, "agy", "1.6.2", { requireScore: true }), true);
 });
 
 test("source and model failures preserve valid files, report error classes, and prevent cache-masked false greens", async (t) => {
@@ -161,7 +186,12 @@ test("source and model failures preserve valid files, report error classes, and 
     sourceUrl: buildReleaseUrl(tool, version),
     body: "test",
   });
-  const okDraft = (tldr) => ({ tldr, changes: [{ kind: "fix", text: "**修复** 测试变更。" }] });
+  const okDraft = (tldr) => ({
+    tldr,
+    updateScore: 3,
+    scoreReason: "常规稳定性修复",
+    changes: [{ kind: "fix", text: "**修复** 测试变更。" }],
+  });
   const cached = (tool, name = "1.2.3") =>
     JSON.parse(readFileSync(resolve(out, tool, name + ".json"), "utf8")).tldr;
   await generateBatch({ out }, (tool) => source(tool), () => okDraft("original"));
@@ -173,7 +203,7 @@ test("source and model failures preserve valid files, report error classes, and 
     },
     (tool) => {
       if (tool === "claude") throw Error("HTTP 502 from https://example.com");
-      if (tool === "kimi") return { tldr: "only tldr", changes: [] };
+      if (tool === "kimi") return { tldr: "only tldr", updateScore: 2, scoreReason: "常规微调", changes: [] };
       return okDraft("new");
     },
   );
@@ -253,7 +283,12 @@ test("generateBatch retries once on transient invalid JSON from model", async (t
       attempts++;
       seenPlans.push(plan);
       if (attempts === 1) throw new Error("No JSON object found in model output");
-      return { tldr: "支持导出会话为 Markdown。", changes: [{ kind: "feat", text: "**会话导出** 新增 Markdown 导出。" }] };
+      return {
+        tldr: "支持导出会话为 Markdown。",
+        updateScore: 3,
+        scoreReason: "新增会话导出能力",
+        changes: [{ kind: "feat", text: "**会话导出** 新增 Markdown 导出。" }],
+      };
     },
   );
   assert.equal(attempts, 2);
@@ -379,4 +414,57 @@ test("generateBatch escalates through 3 attempts and emits sanitized diagnostics
     result.failed[0],
     /codex \(model: truncated \[finish=length, content=0, reasoning=4096, prompt=35, json=off, think=auto\]\)/,
   );
+});
+
+test("generateBatch upgrades legacy unscored cache and retries missing updateScore", async (t) => {
+  const root = resolve(".tmp/r3/generator");
+  mkdirSync(root, { recursive: true });
+  const out = mkdtempSync(resolve(root, "score-upgrade-"));
+  t.after(() => rmSync(out, { recursive: true, force: true }));
+  const { writeFileSync } = await import("node:fs");
+  const dir = resolve(out, "agy");
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(
+    resolve(dir, "1.6.6.json"),
+    JSON.stringify({
+      schema: 1,
+      tool: "agy",
+      version: "1.6.6",
+      sourceUrl: buildReleaseUrl("agy", "1.6.6"),
+      sourcePublishedAt: "2026-12-30T05:03:22Z",
+      tldr: "旧版无评分缓存",
+      changes: [{ kind: "fix", text: "**修复** 示例。" }],
+      riskNote: "",
+      generatedAt: "2026-12-30T05:16:16Z",
+    }),
+    "utf8",
+  );
+  let calls = 0;
+  const result = await generateBatch(
+    { out, tool: "agy" },
+    () => ({
+      version: "1.6.6",
+      sourceUrl: buildReleaseUrl("agy", "1.6.6"),
+      body: "Fixed Vim mode and symlink handling.",
+    }),
+    (_tool, _release, plan) => {
+      calls++;
+      if (calls === 1) {
+        return { tldr: "修复 Vim 与符号链接问题", changes: [{ kind: "fix", text: "**修复** 示例。" }] };
+      }
+      assert.equal(plan.mode, "schema-repair");
+      return {
+        tldr: "修复 Vim 与符号链接问题",
+        updateScore: 2,
+        scoreReason: "仅边界修复与交互微调",
+        changes: [{ kind: "fix", text: "**修复** 示例。" }],
+      };
+    },
+  );
+  assert.equal(calls, 2);
+  assert.equal(result.wrote, 1);
+  assert.equal(result.cached, 0);
+  const upgraded = JSON.parse(readFileSync(resolve(dir, "1.6.6.json"), "utf8"));
+  assert.equal(upgraded.updateScore, 2);
+  assert.equal(upgraded.scoreReason, "仅边界修复与交互微调");
 });

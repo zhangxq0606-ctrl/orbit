@@ -46,17 +46,28 @@ import {
   type Item,
 } from "./library";
 import { Notes } from "./Notes";
+import {
+  extractScore,
+  fetchSummaryRecord,
+  getCachedSummary,
+  getNotesRevision,
+  observeNotes,
+  scoreTier,
+  type UpdateScoreInfo,
+} from "./notesCache";
 import { ORBIT_CHANGELOG } from "./changelog";
 import { SettingsPage } from "./SettingsPage";
 import { loadOrder, storageGet, storageSet } from "./storage";
 import { CELESTIAL_PALETTES, TOOL_MAP } from "./tools";
 import { updateScene } from "./updateOrbit";
+import { isMultiVersionGap } from "./version";
 import "./style.css";
 
 const library = createLibrary();
 
 const Page = React.memo(function Page({
   row: r,
+  scoreInfo,
   network,
   openInfo,
   paused,
@@ -70,6 +81,7 @@ const Page = React.memo(function Page({
   onGoOrbit,
 }: {
   row: Item;
+  scoreInfo?: UpdateScoreInfo | null;
   network: () => void;
   openInfo: () => void;
   paused: boolean;
@@ -255,7 +267,40 @@ const Page = React.memo(function Page({
                   </div>
                   <div className="ver-col">
                     <span className="ver-lbl">
-                      {fresh || r.failure ? "最新版本" : b ? "上次查到" : "最新版本"}
+                      <span>
+                        {fresh || r.failure ? "最新版本" : b ? "上次查到" : "最新版本"}
+                      </span>
+                      {available(r) && scoreInfo && (
+                        <>
+                          <span
+                            className={"score-inline-b tier-" + scoreTier(scoreInfo.score)}
+                            aria-label={`更新推荐 ${scoreInfo.score} 满分 5${scoreInfo.reason ? "，" + scoreInfo.reason : ""}`}
+                            title={
+                              `更新推荐 ${scoreInfo.score}/5` +
+                              (scoreInfo.reason ? ` · ${scoreInfo.reason}` : "")
+                            }
+                          >
+                            <span className="b-sep" aria-hidden="true">·</span>
+                            <span className="star-pips" aria-hidden="true">
+                              {[1, 2, 3, 4, 5].map((n) => (
+                                <i
+                                  key={n}
+                                  className={"star-pip" + (n <= scoreInfo.score ? " on" : "")}
+                                />
+                              ))}
+                            </span>
+                            <span className="score-num-b">{scoreInfo.score}/5</span>
+                          </span>
+                          {a && b && isMultiVersionGap(a, b) && (
+                            <span
+                              className="score-behind"
+                              title={`评分为 v${b} 单版评估，本机已跳过中间版本，建议展开确认累积变化`}
+                            >
+                              · 已跨多版
+                            </span>
+                          )}
+                        </>
+                      )}
                     </span>
                     <code
                       className={
@@ -575,6 +620,24 @@ function App() {
   const hot = onOrbitOrder.filter(
     (id) => available(rows[id]) && rows[id].skip !== rows[id].remote?.version,
   );
+  useSyncExternalStore(observeNotes, getNotesRevision);
+  const hotSignature = hot
+    .map((id) => `${id}:${rows[id].remote?.version || ""}`)
+    .join(",");
+  const activeProxy = library.proxy();
+  useEffect(() => {
+    if (!hotSignature) return;
+    for (const id of hot) {
+      const targetVer = rows[id].remote?.version;
+      if (!targetVer) continue;
+      void fetchSummaryRecord({
+        tool: id,
+        version: targetVer,
+        proxy: activeProxy,
+        keepVersions: [rows[id].local?.version, targetVer],
+      });
+    }
+  }, [hotSignature, activeProxy, cacheGen]);
   const uncertain = onOrbitOrder.filter(
     (id) =>
       rows[id].network ||
@@ -1149,16 +1212,64 @@ function App() {
                       />
                     );
                   } else if (isHot) {
+                    const rowScore = extractScore(getCachedSummary(id, b));
+                    const isLowScore = Boolean(rowScore && rowScore.score <= 2);
+                    const multiGap = Boolean(a && b && isMultiVersionGap(a, b));
+                    const rowTip = rowScore
+                      ? `更新推荐 ${rowScore.score}/5` +
+                        (rowScore.reason ? ` · ${rowScore.reason}` : "") +
+                        (multiGap ? "（已跨多版）" : "") +
+                        (!batchable(r) ? " · 需单独确认" : "")
+                      : batchable(r)
+                        ? "有可用更新"
+                        : "需单独确认";
                     sub = (
                       <>
-                        v{a} → <span className="row-ver-new">{b}</span>
+                        v{a} →{" "}
+                        <span className={"row-ver-new" + (isLowScore ? " is-low" : "")}>
+                          {b}
+                        </span>
                       </>
                     );
-                    geo = batchable(r) ? (
-                      <span className="geo dot-ready" title="有可用更新" />
-                    ) : (
-                      <span className="geo ring-ready" title="需单独确认" />
-                    );
+                    if (rowScore) {
+                      const glyph =
+                        rowScore.score === 5 ? (
+                          <svg
+                            className="rail-star-b"
+                            viewBox="0 0 12 12"
+                            fill="currentColor"
+                            aria-hidden="true"
+                          >
+                            <path d="M6 0.6L7.35 4.65L11.4 6L7.35 7.35L6 11.4L4.65 7.35L0.6 6L4.65 4.65Z" />
+                          </svg>
+                        ) : rowScore.score === 4 ? (
+                          <span className="geo dot-ready" />
+                        ) : rowScore.score === 3 ? (
+                          <span className="geo dot-mid" />
+                        ) : (
+                          <span className="geo ring-muted" />
+                        );
+                      geo = (
+                        <>
+                          <span className="rail-hover-b" aria-hidden="true">
+                            {rowScore.score}/5
+                          </span>
+                          <span className="geo-glyph" title={rowTip}>
+                            {glyph}
+                          </span>
+                        </>
+                      );
+                    } else {
+                      geo = (
+                        <span className="geo-glyph" title={rowTip}>
+                          {batchable(r) ? (
+                            <span className="geo dot-ready" />
+                          ) : (
+                            <span className="geo ring-ready" />
+                          )}
+                        </span>
+                      );
+                    }
                   } else if (r.network) {
                     sub = "v" + a + " · 检查失败";
                     geo = (
@@ -1296,6 +1407,13 @@ function App() {
             <Page
               key={detailId}
               row={activeRow}
+              scoreInfo={
+                available(activeRow)
+                  ? extractScore(
+                      getCachedSummary(detailId, activeRow.remote?.version),
+                    )
+                  : null
+              }
               network={openNetwork}
               openInfo={openInfoActive}
               paused={!!paused.length}
