@@ -1,0 +1,38 @@
+{
+  "schema": 1,
+  "tool": "qoder",
+  "version": "1.2.8",
+  "sourceUrl": "https://github.com/QoderAI/changelog-CLI/releases/tag/1.2.8",
+  "sourcePublishedAt": "2026-12-30T13:29:58Z",
+  "tldr": "修复 MCP 工具失败误报成功与临时目录隔离问题，并调整超时默认值",
+  "updateScore": 3,
+  "scoreReason": "多项 MCP 稳定性与隔离修复",
+  "changes": [
+    {
+      "kind": "fix",
+      "text": "**失败不再误报** CodeMode 中 MCP 工具未捕获失败会中止后续步骤并保留错误原因，不再显示为成功"
+    },
+    {
+      "kind": "fix",
+      "text": "**输出目录隔离** 超长 MCP 工具输出改为按会话隔离写入，不再落到共享临时目录"
+    },
+    {
+      "kind": "fix",
+      "text": "**授权可重试** 修复 MCP 授权过期后仍显示可用、导致无法重新授权的问题"
+    },
+    {
+      "kind": "fix",
+      "text": "**信任前不预热** 交互模式不再在目录信任确认前预热 Bash"
+    },
+    {
+      "kind": "change",
+      "text": "**超时默认值调整** 企业版与本地直连模型的首包、流式空闲超时默认改为 5 分钟与 15 分钟"
+    },
+    {
+      "kind": "change",
+      "text": "**体积缩减** 减小 Windows x64 CLI 可执行文件与独立 ZIP 包体积"
+    }
+  ],
+  "riskNote": "",
+  "generatedAt": "2026-12-30T13:31:20.153Z"
+}
