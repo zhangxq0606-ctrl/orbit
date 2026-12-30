@@ -4,15 +4,17 @@
   "version": "0.35.0",
   "sourceUrl": "https://github.com/QwenLM/qwen-code/releases/tag/v0.35.0",
   "sourcePublishedAt": "2026-12-30T05:02:05Z",
-  "tldr": "本地服务可管理运行时资源，托管会话支持插队发送，Web Shell 增加诊断与 Swarm 面板",
+  "tldr": "qwen 0.35.0 强化运行时资源管理、队列消息即时发送与 Web Shell 可观测性",
+  "updateScore": 3,
+  "scoreReason": "多项日常交互与可观测性改进",
   "changes": [
     {
       "kind": "feat",
-      "text": "**运行时资源** 本地服务状态新增 Runtime 资源视图，可按单个、工作区或匹配页搜索、排序并释放空闲运行时"
+      "text": "**运行时资源** Local 服务状态新增 Runtime 资源视图，可按工作区或匹配页搜索、排序并单独释放空闲运行时"
     },
     {
       "kind": "feat",
-      "text": "**插队发送** 托管 Agent 会话队列消息支持 `Send now` 与 `Send all now`，中途打断当前模型流即时投递"
+      "text": "**队列即时发送** Managed Agent 会话支持 `Send now` / `Send all now`，中断进行中的模型流以在回合中投递排队消息"
     },
     {
       "kind": "feat",
@@ -24,17 +26,17 @@
     },
     {
       "kind": "feat",
-      "text": "**Swarm 编排** 新增多会话 Swarm 编排与实时面板，由默认关闭的 `experimental.swarm` 开关控制，无需重启 daemon"
+      "text": "**Swarm 编排** 新增 daemon 优先的多会话 Swarm 编排与实时面板，由默认关闭的 `experimental.swarm` 开关控制，无需重启 daemon"
     },
     {
       "kind": "feat",
-      "text": "**技能安装回滚** 学习到的 `SKILL.md` 草稿支持受控、可审计、可回滚的工作区安装与回滚，含服务端渲染与安全拦截"
+      "text": "**技能草稿安装** 学习到的 `SKILL.md` 草稿支持受控、可审计、可回滚的工作区安装，含服务端渲染与安全拦截"
     },
     {
       "kind": "change",
-      "text": "**单次输出** 一次性 CLI 文本输出在每轮结束时即打印回复，`--json-schema` 的 stdout 仍只含校验后的值"
+      "text": "**一次性输出** 文本输出的一次性 CLI 运行在每回合结束时打印回复，`--json-schema` 的 stdout 仍只含校验后的值"
     }
   ],
   "riskNote": "",
-  "generatedAt": "2026-12-30T05:16:19.911Z"
+  "generatedAt": "2026-12-30T07:41:26.065Z"
 }

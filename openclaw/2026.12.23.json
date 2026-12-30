@@ -4,41 +4,15 @@
   "version": "2026.12.23",
   "sourceUrl": "https://github.com/openclaw/openclaw/releases/tag/v2026.12.23",
   "sourcePublishedAt": "2026-12-29T06:20:53Z",
-  "tldr": "修复消息排队、离线发送与限流回退，并加强权限与配置修复的边界校验。",
+  "tldr": "官方发布说明未列出具体功能或修复，仅含贡献者与校验信息",
+  "updateScore": 1,
+  "scoreReason": "未列出任何功能或修复变化",
   "changes": [
     {
-      "kind": "feat",
-      "text": "**限流回退** 长对话摘要触发模型限流时，可使用已配置的备用模型继续完成。"
-    },
-    {
-      "kind": "feat",
-      "text": "**离线排队** 离线写入的消息会等待繁忙会话空闲，Gateway 重启读取失败时会重试加载队列。"
-    },
-    {
-      "kind": "feat",
-      "text": "**插件加载提示** 更新后若已启用的插件加载失败，OpenClaw 会明确告知用户。"
-    },
-    {
       "kind": "change",
-      "text": "**空参数拒绝** `plugins lint/pack/validate` 拒绝空 `--root`，`plugins validate` 拒绝空 `--entry`；备份校验与恢复拒绝空 `--namespace`；会话清理拒绝空 `--active-key`。"
-    },
-    {
-      "kind": "fix",
-      "text": "**权限与隐私** 诊断导出隐藏渠道设置中的聊天与人名及 QQBot、飞书、Slack 标识；配置修复消息不再包含调用方信息与代理凭据。"
-    },
-    {
-      "kind": "fix",
-      "text": "**会话隔离** 退出登录清空预加载聊天，重连清除上一账号的已保存聊天，新建会话仅显示本人最近会话。"
-    },
-    {
-      "kind": "fix",
-      "text": "**发送交互** 双击发送不再取消回复，停止可取消仍在发送的消息，iPhone 输入草稿不再被当作停止请求。"
-    },
-    {
-      "kind": "fix",
-      "text": "**搜索与记忆** 记忆搜索支持中日韩词在长字符串内匹配，并保留 EU、UK 等短词的三元组结果。"
+      "text": "**说明缺失** 发布说明仅含贡献者名单、npm 包校验与 CI 链接，未列出任何功能、修复或行为变更"
     }
   ],
   "riskNote": "",
-  "generatedAt": "2026-12-29T06:31:17.117Z"
+  "generatedAt": "2026-12-30T07:41:33.966Z"
 }

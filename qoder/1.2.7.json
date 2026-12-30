@@ -4,41 +4,39 @@
   "version": "1.2.7",
   "sourceUrl": "https://github.com/QoderAI/changelog-CLI/releases/tag/1.2.7",
   "sourcePublishedAt": "2026-12-28T11:57:52Z",
-  "tldr": "修复远程会话与CLI卡顿问题，提升首轮流式输出速度并降低启动开销",
+  "tldr": "修复远程会话断连与 ACP 拒绝误报，并升级 WebSocket 依赖堵住内存耗尽漏洞",
+  "updateScore": 4,
+  "scoreReason": "含恶意对端内存耗尽安全修复",
   "changes": [
     {
-      "kind": "feat",
-      "text": "**Glob 返回** 搜索结果不超过 500 条时返回全部匹配，否则最多返回前 100 条"
+      "kind": "fix",
+      "text": "**远程会话稳定** 修复远程控制会话偶发断连或消失，以及会话失败时业务错误码缺失、服务端错误详情被隐去的问题"
+    },
+    {
+      "kind": "fix",
+      "text": "**ACP 拒绝语义** ACP 不再把模型拒绝误报为请求失败，改为返回 `stopReason=refusal`"
+    },
+    {
+      "kind": "fix",
+      "text": "**登录后卡住** 修复凭据被其他进程更新后，CLI 输入可能卡在 `Initializing` 的问题"
+    },
+    {
+      "kind": "fix",
+      "text": "**安全依赖升级** 更新 WebSocket 依赖，修复连接恶意对端时可能触发内存耗尽的安全漏洞"
     },
     {
       "kind": "perf",
-      "text": "**首轮输出** 提升新会话首轮对话的流式输出速度"
+      "text": "**启动与首轮输出** 降低 Node CLI 启动的 CPU 与内存开销，并提升新会话首轮对话的流式输出速度"
     },
     {
-      "kind": "perf",
-      "text": "**启动开销** 降低 Node CLI 启动时的 CPU 与内存占用"
-    },
-    {
-      "kind": "fix",
-      "text": "**远程会话** 修复远程控制会话偶发断开或消失，以及失败时缺失业务错误码与错误详情被脱敏的问题"
+      "kind": "change",
+      "text": "**Glob 结果上限** 搜索完成且匹配不超过 500 条时返回全部结果，否则最多返回前 100 条"
     },
     {
       "kind": "fix",
-      "text": "**ACP 拒绝** ACP 不再将模型拒绝误报为请求失败，改为返回 `stopReason=refusal`"
-    },
-    {
-      "kind": "fix",
-      "text": "**CLI 卡住** 修复凭据被其他进程更新后 CLI 输入可能卡在 `Initializing` 的问题"
-    },
-    {
-      "kind": "fix",
-      "text": "**Hook 提醒** 修复恢复会话后首次压缩仍保留旧 Hook 提醒的问题"
-    },
-    {
-      "kind": "fix",
-      "text": "**WebSocket** 更新 WebSocket 依赖，修复连接恶意对端时可能导致内存耗尽的安全漏洞"
+      "text": "**恢复后压缩** 修复恢复会话后首次压缩仍保留旧 Hook 提醒的问题"
     }
   ],
   "riskNote": "",
-  "generatedAt": "2026-12-28T12:01:15.818Z"
+  "generatedAt": "2026-12-30T07:41:31.733Z"
 }

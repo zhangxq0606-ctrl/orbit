@@ -4,13 +4,15 @@
   "version": "2.1.358",
   "sourceUrl": "https://github.com/anthropics/claude-code/releases/tag/v2.1.358",
   "sourcePublishedAt": "2026-12-24T03:55:01Z",
-  "tldr": "Windows 自动模式改进对 Git Bash 中 `rm` 命令的检查",
+  "tldr": "Windows 自动模式改进对 Git Bash 中 `rm` 目标未写全命令的识别",
+  "updateScore": 2,
+  "scoreReason": "仅 Windows 边缘场景微调",
   "changes": [
     {
       "kind": "change",
-      "text": "**自动模式检查** Windows 下自动模式会检查 Git Bash 中目标未显式写出的 `rm`（如 `cd out && rm -rf *`），不再询问或拒绝"
+      "text": "**自动模式识别** Windows 下自动模式可识别 Git Bash 中目标未写全的 `rm`，如 `cd out && rm -rf *`，不再询问或拒绝"
     }
   ],
   "riskNote": "",
-  "generatedAt": "2026-12-24T04:01:11.793Z"
+  "generatedAt": "2026-12-30T07:41:09.020Z"
 }
