@@ -1,0 +1,46 @@
+{
+  "schema": 1,
+  "tool": "kimi",
+  "version": "2.12.0",
+  "sourceUrl": "https://github.com/MoonshotAI/kimi-code/releases/tag/@moonshot-ai/kimi-code@2.12.0",
+  "sourcePublishedAt": "2026-12-30T11:00:18Z",
+  "tldr": "终端界面新增中文，ACP 会话与压缩稳定性集中修复",
+  "updateScore": 3,
+  "scoreReason": "中文界面与多项 ACP 稳定性修复",
+  "changes": [
+    {
+      "kind": "breaking",
+      "text": "**媒体读取合并** 新会话改用 `Read` 直接读图片和视频，原 `ReadMediaFile` 工具移除，权限规则与 hook 匹配器需改指向 `Read`"
+    },
+    {
+      "kind": "breaking",
+      "text": "**技能调用改名** 在 `kimi acp` 中名为 `undo` 或 `compact` 的技能须以 `/skill:undo`、`/skill:compact` 调用"
+    },
+    {
+      "kind": "feat",
+      "text": "**中文界面** 终端 UI 在 `/settings` 的 `Language` 中选择简体中文即可切换"
+    },
+    {
+      "kind": "feat",
+      "text": "**ACP 撤销** `kimi acp` 新增 `/undo`，提供方拒绝消息后会话可继续；审批请求中显示 MCP 调用参数与文件写入内容"
+    },
+    {
+      "kind": "change",
+      "text": "**会话接管** 强制抢占改为协作式交接请求，结束其他实例后台任务前需确认，失去会话后显示只读横幅"
+    },
+    {
+      "kind": "change",
+      "text": "**提示预测默认开** TUI 默认启用提示预测，可用 `config.toml` 的 `[prompt_prediction] enabled` 关闭，实验开关与对应环境变量移除"
+    },
+    {
+      "kind": "fix",
+      "text": "**ACP 压缩修复** 修复 `/compact` 提前结束、忽略取消、压缩中拒绝消息，以及压缩后上下文用量未更新等问题"
+    },
+    {
+      "kind": "fix",
+      "text": "**ACP 会话修复** 修复后台命令结束导致提前收尾、取消后会话拒收消息、关闭会话残留工具卡片，以及配置警告未在编辑器显示"
+    }
+  ],
+  "riskNote": "",
+  "generatedAt": "2026-12-30T11:01:17.975Z"
+}
