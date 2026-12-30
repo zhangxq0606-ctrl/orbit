@@ -1,0 +1,40 @@
+{
+  "schema": 1,
+  "tool": "agy",
+  "version": "1.6.6",
+  "sourceUrl": "https://github.com/google-antigravity/antigravity-cli/releases/tag/1.6.6",
+  "sourcePublishedAt": "2026-12-30T05:03:22Z",
+  "tldr": "1.6.6 收紧未登录运行与通知行为，修复工作区、引用与 Vim 交互问题",
+  "changes": [
+    {
+      "kind": "breaking",
+      "text": "**未登录即失败** 未认证的 `-p` 与 `--input-format stream-json` 运行默认立即报错，提示先执行 `agy login` 或 `agy` 后重试，不再回退到 OAuth 授权码提示"
+    },
+    {
+      "kind": "change",
+      "text": "**通知规则调整** 终端通知改为等待非守护后台任务完成后再发就绪提醒，不再因自动批准子代理步骤、打开面板、取消或切换会话触发；面板后的提示与当前会话子代理审批会通知"
+    },
+    {
+      "kind": "perf",
+      "text": "**启动提速** 配置了自定义状态栏或终端标题脚本且未开启沙箱模式时，将沙箱可用性检查推迟到启动之后，Linux 上交互启动更快，沙箱状态报告不变"
+    },
+    {
+      "kind": "fix",
+      "text": "**符号链接工作区** 通过符号链接或 Windows 目录联接打开的本地工作区不再被判定为工作区外，`accept-edits` 与 `auto` 模式下的写入可自动批准，受保护路径与 `strict` 等规则不变"
+    },
+    {
+      "kind": "fix",
+      "text": "**引用去重** 流式响应中重叠或相邻的同源引用合并为一条 `Sources:` 条目，单条摘录上限 4 KiB、单响应 64 KiB，避免重复条目与内存膨胀"
+    },
+    {
+      "kind": "fix",
+      "text": "**Vim 交互修复** 工具审批提示不再继承 Vim 模式，`Ctrl+C`/`Ctrl+D`/`Ctrl+Z`/`Ctrl+B` 恢复可用；`Insert First` 在 `/clear`、`/new` 及关闭面板后保持插入模式"
+    },
+    {
+      "kind": "fix",
+      "text": "**会话元数据** 损坏的本地会话注释文件不再永久阻塞重命名、置顶、归档等操作，下次更新会原子替换；后台自动生成标题不再覆盖并发手动重命名"
+    }
+  ],
+  "riskNote": "",
+  "generatedAt": "2026-12-30T05:16:16.201Z"
+}
