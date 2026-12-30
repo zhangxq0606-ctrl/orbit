@@ -1,0 +1,28 @@
+{
+  "schema": 1,
+  "tool": "minimax",
+  "version": "0.9.4",
+  "sourceUrl": "https://github.com/MiniMax-AI/minimax-code/releases/tag/v0.9.4",
+  "sourcePublishedAt": "2026-12-30T07:01:27Z",
+  "tldr": "minimax 0.9.4 发布，需 Node.js 22.19+ 等版本，安装需显式指定归档。",
+  "changes": [
+    {
+      "kind": "change",
+      "text": "**Node 版本要求** 需 Node.js 22.19+（22.x）、24.2+（24.x）、25 或 26，并需访问公共 npm 获取运行时依赖。"
+    },
+    {
+      "kind": "change",
+      "text": "**安装方式** 需下载 tar.gz 并校验 SHA-256 后，用 `npm install --global` 显式安装该归档。"
+    },
+    {
+      "kind": "change",
+      "text": "**更新通道** 内置更新器跟随 npm registry 通道，后续 GitHub 归档需手动显式安装。"
+    },
+    {
+      "kind": "change",
+      "text": "**平台验证** 仅在 Linux 与 macOS 通过安装及离线 CLI/BYOK 测试，Windows 与在线服务验收未执行。"
+    }
+  ],
+  "riskNote": "",
+  "generatedAt": "2026-12-30T07:08:21.247Z"
+}
