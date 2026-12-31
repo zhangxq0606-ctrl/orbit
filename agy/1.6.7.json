@@ -1,0 +1,46 @@
+{
+  "schema": 1,
+  "tool": "agy",
+  "version": "1.6.7",
+  "sourceUrl": "https://github.com/google-antigravity/antigravity-cli/releases/tag/1.6.7",
+  "sourcePublishedAt": "2026-12-31T03:16:12Z",
+  "tldr": "清理命令新增过滤与安全跳过，修复长会话丢步与 Windows 粘贴",
+  "updateScore": 3,
+  "scoreReason": "多项日常稳定性与安全边界修复",
+  "changes": [
+    {
+      "kind": "feat",
+      "text": "**清理过滤** `agy conversations clean` 新增 `--hidden` 与 `--agent` 过滤，可删除隐藏根会话或指定 agent 及其子代理"
+    },
+    {
+      "kind": "change",
+      "text": "**清理保护** 过滤式清理默认跳过 10 分钟内修改的会话，并跳过活跃会话；摘要库不可读时直接失败"
+    },
+    {
+      "kind": "change",
+      "text": "**审批转义** 工具审批提示将制表符、控制与转义字节、不可见 Unicode 显示为可见转义，`Ctrl+G` 改为只读查看器"
+    },
+    {
+      "kind": "fix",
+      "text": "**长会话丢步** 修复更新流重放已截断工具步骤时后续步骤与本地视图状态被临时丢弃，避免 `/rewind` 误删历史"
+    },
+    {
+      "kind": "fix",
+      "text": "**Windows 粘贴** 修复 `Ctrl+V`/`Alt+V` 在无媒体时误报未找到图片，改为回退粘贴纯文本"
+    },
+    {
+      "kind": "fix",
+      "text": "**工作树清理** 删除会话或终止子代理时不再跟随符号链接与目录联接，避免误删目标目录文件"
+    },
+    {
+      "kind": "fix",
+      "text": "**Auto 权限** 非根本地工作区 Auto 模式下工作区内文件写入不再被兜底询问规则覆盖，直接由服务端解析"
+    },
+    {
+      "kind": "change",
+      "text": "**Swarm 配额** `/swarm` 取消自动低配额警告与成员自行切换模型，改为报告耗尽模型并等待，`add`/`model` 仍拒绝耗尽模型"
+    }
+  ],
+  "riskNote": "",
+  "generatedAt": "2026-12-31T03:31:14.001Z"
+}
