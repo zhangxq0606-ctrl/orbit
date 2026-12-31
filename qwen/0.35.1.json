@@ -1,0 +1,38 @@
+{
+  "schema": 1,
+  "tool": "qwen",
+  "version": "0.35.1",
+  "sourceUrl": "https://github.com/QwenLM/qwen-code/releases/tag/v0.35.1",
+  "sourcePublishedAt": "2026-12-31T01:38:11Z",
+  "tldr": "Auto 跳过常规本地只读操作提示，SDK 默认权限收紧，新增任务与备份能力",
+  "updateScore": 3,
+  "scoreReason": "多项日常交互与权限默认改进",
+  "changes": [
+    {
+      "kind": "feat",
+      "text": "**Auto 免提示** 常规本地读取、搜索、列目录、图片裁剪、临时目录编辑及只读 shell 命令跳过提示与分类器调用"
+    },
+    {
+      "kind": "feat",
+      "text": "**SDK 权限默认** TypeScript 与 Python SDK 的 stream-JSON 会话在支持的 CLI 上默认 Ask Permissions，显式模式与设置仍优先"
+    },
+    {
+      "kind": "feat",
+      "text": "**任务总览** Session Overview 新增 Running tasks 标签页，支持搜索、筛选、刷新、打开会话与确认停止"
+    },
+    {
+      "kind": "feat",
+      "text": "**后台命令等待** 一次性运行对每条后台 shell 命令最多等待 10 分钟，退出时通知模型并在回答后输出后续回复"
+    },
+    {
+      "kind": "feat",
+      "text": "**加密备份** 本地守护进程可定时将加密备份上传至阿里云 OSS，与目录备份并行，独立重试并脱敏告警"
+    },
+    {
+      "kind": "change",
+      "text": "**技能调用记录** CLI、ACP 与历史回放保留技能的手动或自动触发方式，不额外发送消息或请求"
+    }
+  ],
+  "riskNote": "",
+  "generatedAt": "2026-12-31T01:46:13.510Z"
+}
