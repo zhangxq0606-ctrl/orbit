@@ -1,0 +1,46 @@
+{
+  "schema": 1,
+  "tool": "openclaw",
+  "version": "2026.12.24",
+  "sourceUrl": "https://github.com/openclaw/openclaw/releases/tag/v2026.12.24",
+  "sourcePublishedAt": "2026-12-31T04:12:57Z",
+  "tldr": "升级失败可回滚保留聊天，插件安装前先审阅，终端可插话引导当前轮次",
+  "updateScore": 4,
+  "scoreReason": "回滚保数据与插件安装审阅",
+  "changes": [
+    {
+      "kind": "breaking",
+      "text": "**会话创建改参** `sessions_create` 需用 `projectId` 或省略，仍传 `cwd` 的调用会被拒绝"
+    },
+    {
+      "kind": "feat",
+      "text": "**升级回滚** 升级失败时回滚可保留聊天记录并恢复 `HEARTBEAT.md`"
+    },
+    {
+      "kind": "feat",
+      "text": "**插件安装审阅** 请求插件或技能时先展示安装卡片，确认后才开始安装"
+    },
+    {
+      "kind": "feat",
+      "text": "**终端插话** 代理执行期间可引导当前轮次，或排队消息、命令与 shell 行"
+    },
+    {
+      "kind": "feat",
+      "text": "**会话检索** Command-K 支持部分词与拼写错误匹配，并可按设备筛选会话"
+    },
+    {
+      "kind": "fix",
+      "text": "**长对话续接** 历史或摘要请求过大时仍可继续，重试保留近期工具结果与当前请求"
+    },
+    {
+      "kind": "fix",
+      "text": "**停止与取消** 发送后立即停止不再卡住，已取消消息在 worker 退出与重启后保持取消"
+    },
+    {
+      "kind": "fix",
+      "text": "**权限与隔离** 撤销委派审批会停止待发消息，QQBot 账号遵守各群工具限制"
+    }
+  ],
+  "riskNote": "",
+  "generatedAt": "2026-12-31T04:16:17.392Z"
+}
