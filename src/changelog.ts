@@ -11,6 +11,20 @@ export type OrbitRelease = {
 
 export const ORBIT_CHANGELOG: readonly OrbitRelease[] = [
   {
+    version: "v0.6.1",
+    lead: "补齐星轨对 OpenCode 新表、Antigravity CLI 与超大归档包的准确统计，并将更新推荐标尺升级为语义直显星点配黑琉璃解读浮卡。",
+    entries: [
+      {
+        kind: "fix",
+        text: "**星轨用量补齐与去重** OpenCode 扫描同步兼容新版 `session_message` / `session_v2` 表（含 `type` 列与对象格式模型名）并保留旧表按消息 ID 去重，补入 `antigravity-cli` 会话目录，并将 Codex `.jsonl.zst` 流式解压上限放宽至 4 GiB；缓存升至 `trails-v6.json` 自动重算旧数据。",
+      },
+      {
+        kind: "feat",
+        text: "**更新推荐语义星点与黑琉璃浮卡** 推荐星点直接展示「必更 / 值得更 / 常规 / 小补丁 / 可略过」语义标签，并改用自绘黑琉璃解读浮卡替代系统原生提示框，支持点击展开与外部点击 / Esc 收起，折叠栏精简保留短判词。",
+      },
+    ],
+  },
+  {
     version: "v0.6.0",
     lead: "新增 5 分制自动化更新推荐评分与轨道星点标尺，扫一眼即可分辨必更大更与可跳过的细节补丁。",
     entries: [

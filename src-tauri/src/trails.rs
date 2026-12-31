@@ -21,10 +21,10 @@ use std::{
     time::{Instant, SystemTime, UNIX_EPOCH},
 };
 
-const CACHE_SCHEMA: u32 = 5;
+const CACHE_SCHEMA: u32 = 6;
 const MAX_JSONL_LINE_BYTES: usize = 8 * 1024 * 1024;
 const MAX_JSON_FILE_BYTES: u64 = 16 * 1024 * 1024;
-const MAX_ZSTD_UNCOMPRESSED_BYTES: u64 = 256 * 1024 * 1024;
+const MAX_ZSTD_UNCOMPRESSED_BYTES: u64 = 4 * 1024 * 1024 * 1024;
 const MAX_AGY_GEN_BLOB_BYTES: i64 = 2 * 1024 * 1024;
 const MAX_AGY_STEP_META_BYTES: i64 = 256 * 1024;
 const MAX_AGY_TRAJ_META_BYTES: i64 = 512 * 1024;
@@ -949,113 +949,170 @@ pub(crate) fn parse_opencode_sqlite(path: &Path, home_dir: Option<&Path>) -> Par
     let _ = conn.busy_timeout(std::time::Duration::from_millis(1500));
     let _ = conn.execute_batch("PRAGMA query_only = ON;");
 
-    // Read session -> workspace leaf mapping (strictly sanitized, never full paths)
+    // Read session -> workspace leaf mapping from both legacy `session` and newer `session_v2`
+    // (strictly sanitized, never full paths; `session_v2` wins when both exist for the same id).
     let mut session_projects: HashMap<String, String> = HashMap::new();
-    if let Ok(mut s_stmt) = conn.prepare("SELECT id, directory FROM session WHERE id IS NOT NULL") {
-        let s_rows = s_stmt
-            .query_map([], |row| {
-                Ok((
-                    row.get::<_, String>(0)?,
-                    row.get::<_, Option<String>>(1)?.unwrap_or_default(),
-                ))
-            })
-            .map_err(|_| ())?;
-        for row in s_rows {
-            let (sid, dir) = match row {
-                Ok(v) => v,
-                Err(ref e) if is_sqlite_failure(e) => return Err(()),
-                Err(_) => continue,
-            };
-            let p = project_name_from_cwd(&dir, home_dir);
-            if !p.is_empty() {
-                session_projects.insert(sid, p);
+    for table in ["session", "session_v2"] {
+        let sql = format!("SELECT id, directory FROM {table} WHERE id IS NOT NULL");
+        if let Ok(mut s_stmt) = conn.prepare(&sql) {
+            let s_rows = s_stmt
+                .query_map([], |row| {
+                    Ok((
+                        row.get::<_, String>(0)?,
+                        row.get::<_, Option<String>>(1)?.unwrap_or_default(),
+                    ))
+                })
+                .map_err(|_| ())?;
+            for row in s_rows {
+                let (sid, dir) = match row {
+                    Ok(v) => v,
+                    Err(ref e) if is_sqlite_failure(e) => return Err(()),
+                    Err(_) => continue,
+                };
+                let p = project_name_from_cwd(&dir, home_dir);
+                if !p.is_empty() {
+                    session_projects.insert(sid, p);
+                }
             }
         }
     }
 
-    let mut stmt = conn
-        .prepare(
-            "SELECT session_id, time_created, data FROM message WHERE session_id IS NOT NULL AND time_created IS NOT NULL AND data IS NOT NULL AND data LIKE '%\"tokens\"%' ORDER BY time_created ASC",
-        )
-        .map_err(|_| ())?;
-
     let mut map: HashMap<(i64, String, String), HourModelBucket> = HashMap::new();
     let mut seen_sessions: HashSet<String> = HashSet::new();
+    let mut seen_messages: HashSet<String> = HashSet::new();
+    let mut queried_any_table = false;
 
-    let rows = stmt
-        .query_map([], |row| {
-            Ok((
-                row.get::<_, String>(0)?,
-                row.get::<_, i64>(1)?,
-                row.get::<_, String>(2)?,
-            ))
-        })
-        .map_err(|_| ())?;
+    let mut ingest_row =
+        |msg_id: String, msg_type: Option<&str>, session_id: String, time_created: i64, data: String| {
+            if !msg_id.is_empty() && !seen_messages.insert(msg_id) {
+                return;
+            }
+            let Some(ts_secs) = normalize_epoch(time_created) else {
+                return;
+            };
+            let Ok(obj) = serde_json::from_str::<Value>(&data) else {
+                return;
+            };
+            let is_assistant = msg_type
+                .map(|t| t.eq_ignore_ascii_case("assistant"))
+                .unwrap_or(false)
+                || obj.get("role").and_then(Value::as_str) == Some("assistant");
+            if !is_assistant {
+                return;
+            }
+            let Some(t) = obj.get("tokens") else {
+                return;
+            };
+            let mut input = u64_at(t, &["input"]);
+            let output = u64_at(t, &["output"]).saturating_add(u64_at(t, &["reasoning"]));
+            let cache = t.get("cache");
+            let cache_r = cache.map(|c| u64_at(c, &["read"])).unwrap_or(0);
+            let cache_w = cache.map(|c| u64_at(c, &["write"])).unwrap_or(0);
+            let total = u64_at(t, &["total"]);
+            if total > 0
+                && input
+                    .saturating_add(output)
+                    .saturating_add(cache_r)
+                    .saturating_add(cache_w)
+                    > total
+                && input >= cache_r
+            {
+                input -= cache_r;
+            }
+            if input == 0 && output == 0 && cache_r == 0 && cache_w == 0 {
+                return;
+            }
+            let model = obj
+                .get("modelID")
+                .and_then(Value::as_str)
+                .or_else(|| obj.get("model").and_then(Value::as_str))
+                .or_else(|| {
+                    obj.get("model")
+                        .and_then(Value::as_object)
+                        .and_then(|m| {
+                            m.get("id")
+                                .or_else(|| m.get("modelID"))
+                                .and_then(Value::as_str)
+                        })
+                })
+                .unwrap_or("opencode");
+            let model_clean = clean_model_name(model);
+            let project = session_projects
+                .get(&session_id)
+                .cloned()
+                .unwrap_or_default();
+            let hour_utc = ts_secs.div_euclid(3_600);
+            let entry = map
+                .entry((hour_utc, model_clean.clone(), project.clone()))
+                .or_insert_with(|| HourModelBucket {
+                    hour_utc,
+                    model: model_clean,
+                    project,
+                    ..Default::default()
+                });
+            entry.input = entry.input.saturating_add(input);
+            entry.output = entry.output.saturating_add(output);
+            entry.cache_read = entry.cache_read.saturating_add(cache_r);
+            entry.cache_write = entry.cache_write.saturating_add(cache_w);
+            entry.turns = entry.turns.saturating_add(1);
+            if !session_id.is_empty() && seen_sessions.insert(session_id) {
+                entry.sessions = entry.sessions.saturating_add(1);
+            }
+        };
 
-    for row in rows {
-        let (session_id, time_created, data) = match row {
-            Ok(v) => v,
-            Err(ref e) if is_sqlite_failure(e) => return Err(()),
-            Err(_) => continue,
-        };
-        let Some(ts_secs) = normalize_epoch(time_created) else {
-            continue;
-        };
-        let Ok(obj) = serde_json::from_str::<Value>(&data) else {
-            continue;
-        };
-        if obj.get("role").and_then(Value::as_str) != Some("assistant") {
-            continue;
+    // Newer schema (`session_message`): read first so newer records win on duplicate message ids.
+    if let Ok(mut stmt) = conn.prepare(
+        "SELECT id, type, session_id, time_created, data FROM session_message WHERE session_id IS NOT NULL AND time_created IS NOT NULL AND data IS NOT NULL AND data LIKE '%\"tokens\"%' ORDER BY time_created ASC",
+    ) {
+        queried_any_table = true;
+        let rows = stmt
+            .query_map([], |row| {
+                Ok((
+                    row.get::<_, Option<String>>(0)?.unwrap_or_default(),
+                    row.get::<_, Option<String>>(1)?,
+                    row.get::<_, String>(2)?,
+                    row.get::<_, i64>(3)?,
+                    row.get::<_, String>(4)?,
+                ))
+            })
+            .map_err(|_| ())?;
+        for row in rows {
+            let (msg_id, msg_type, session_id, time_created, data) = match row {
+                Ok(v) => v,
+                Err(ref e) if is_sqlite_failure(e) => return Err(()),
+                Err(_) => continue,
+            };
+            ingest_row(msg_id, msg_type.as_deref(), session_id, time_created, data);
         }
-        let Some(t) = obj.get("tokens") else {
-            continue;
-        };
-        let mut input = u64_at(t, &["input"]);
-        let output = u64_at(t, &["output"]).saturating_add(u64_at(t, &["reasoning"]));
-        let cache = t.get("cache");
-        let cache_r = cache.map(|c| u64_at(c, &["read"])).unwrap_or(0);
-        let cache_w = cache.map(|c| u64_at(c, &["write"])).unwrap_or(0);
-        let total = u64_at(t, &["total"]);
-        if total > 0
-            && input
-                .saturating_add(output)
-                .saturating_add(cache_r)
-                .saturating_add(cache_w)
-                > total
-            && input >= cache_r
-        {
-            input -= cache_r;
+    }
+
+    // Legacy schema (`message`): fill any older records absent from `session_message`.
+    if let Ok(mut stmt) = conn.prepare(
+        "SELECT id, session_id, time_created, data FROM message WHERE session_id IS NOT NULL AND time_created IS NOT NULL AND data IS NOT NULL AND data LIKE '%\"tokens\"%' ORDER BY time_created ASC",
+    ) {
+        queried_any_table = true;
+        let rows = stmt
+            .query_map([], |row| {
+                Ok((
+                    row.get::<_, Option<String>>(0)?.unwrap_or_default(),
+                    row.get::<_, String>(1)?,
+                    row.get::<_, i64>(2)?,
+                    row.get::<_, String>(3)?,
+                ))
+            })
+            .map_err(|_| ())?;
+        for row in rows {
+            let (msg_id, session_id, time_created, data) = match row {
+                Ok(v) => v,
+                Err(ref e) if is_sqlite_failure(e) => return Err(()),
+                Err(_) => continue,
+            };
+            ingest_row(msg_id, None, session_id, time_created, data);
         }
-        if input == 0 && output == 0 && cache_r == 0 && cache_w == 0 {
-            continue;
-        }
-        let model = obj
-            .get("modelID")
-            .and_then(Value::as_str)
-            .or_else(|| obj.get("model").and_then(Value::as_str))
-            .unwrap_or("opencode");
-        let model_clean = clean_model_name(model);
-        let project = session_projects
-            .get(&session_id)
-            .cloned()
-            .unwrap_or_default();
-        let hour_utc = ts_secs.div_euclid(3_600);
-        let entry = map
-            .entry((hour_utc, model_clean.clone(), project.clone()))
-            .or_insert_with(|| HourModelBucket {
-                hour_utc,
-                model: model_clean,
-                project,
-                ..Default::default()
-            });
-        entry.input = entry.input.saturating_add(input);
-        entry.output = entry.output.saturating_add(output);
-        entry.cache_read = entry.cache_read.saturating_add(cache_r);
-        entry.cache_write = entry.cache_write.saturating_add(cache_w);
-        entry.turns = entry.turns.saturating_add(1);
-        if !session_id.is_empty() && seen_sessions.insert(session_id) {
-            entry.sessions = entry.sessions.saturating_add(1);
-        }
+    }
+
+    if !queried_any_table {
+        return Err(());
     }
 
     Ok(map.into_values().collect())
@@ -1835,13 +1892,16 @@ fn discover_sources(home: &Path) -> Vec<SourceItem> {
         }
     }
 
-    // 13. Antigravity SQLite conversations (both standalone ~/.gemini/antigravity and T3 Code ACP instances)
+    // 13. Antigravity SQLite conversations (desktop, CLI, and T3 Code ACP instances)
     let is_db = |p: &Path| {
         p.extension()
             .and_then(|e| e.to_str())
             .is_some_and(|e| e.eq_ignore_ascii_case("db"))
     };
-    let mut agy_roots = vec![home.join(".gemini/antigravity/conversations")];
+    let mut agy_roots = vec![
+        home.join(".gemini/antigravity/conversations"),
+        home.join(".gemini/antigravity-cli/conversations"),
+    ];
     let t3_agy = home.join(".t3/userdata/providers/antigravity");
     if let Ok(entries) = fs::read_dir(&t3_agy) {
         for entry in entries.flatten() {
@@ -1956,9 +2016,10 @@ pub fn scan_trails(
         .unwrap_or_else(|poisoned| poisoned.into_inner());
     let started = Instant::now();
     let tz = tz_offset_minutes.clamp(-720, 840);
-    let cache_path = cache_dir.join("trails-v5.json");
-    // Remove legacy caches (v2/v3 stored plaintext paths; v4 used second-precision signatures).
-    for legacy in ["trails-v2.json", "trails-v3.json", "trails-v4.json"] {
+    let cache_path = cache_dir.join("trails-v6.json");
+    // Remove legacy caches (v2/v3 stored plaintext paths; v4 used second-precision signatures;
+    // v5 missed OpenCode `session_message` / `session_v2`, `antigravity-cli`, and 4 GiB zstd cap).
+    for legacy in ["trails-v2.json", "trails-v3.json", "trails-v4.json", "trails-v5.json"] {
         let _ = fs::remove_file(cache_dir.join(legacy));
     }
     // Always load previous cache as a fallback so transient SQLite locks never wipe known-good history,
@@ -2322,7 +2383,9 @@ mod tests {
             let conn = Connection::open(&oc_path).unwrap();
             conn.execute_batch(
                 "CREATE TABLE session (id TEXT PRIMARY KEY, directory TEXT);
-                 CREATE TABLE message (id TEXT PRIMARY KEY, session_id TEXT, time_created INTEGER, data TEXT);",
+                 CREATE TABLE message (id TEXT PRIMARY KEY, session_id TEXT, time_created INTEGER, data TEXT);
+                 CREATE TABLE session_v2 (id TEXT PRIMARY KEY, directory TEXT);
+                 CREATE TABLE session_message (id TEXT PRIMARY KEY, session_id TEXT, type TEXT, time_created INTEGER, data TEXT);",
             )
             .unwrap();
             conn.execute("INSERT INTO session VALUES ('s1', 'D:\\project\\orbit')", [])
@@ -2332,11 +2395,33 @@ mod tests {
                 [r#"{"role":"assistant","modelID":"relay/deepseek-v4.1-flash","tokens":{"total":3000,"input":2500,"output":500,"reasoning":0,"cache":{"read":0,"write":0}}}"#],
             )
             .unwrap();
+            // Duplicate message id `m1` in newer table must be deduplicated (newer table wins)
+            conn.execute(
+                "INSERT INTO session_message VALUES ('m1', 's1', 'assistant', 1798200000000, ?)",
+                [r#"{"model":{"providerID":"relay","id":"deepseek-v4.1-flash","variant":"high"},"tokens":{"input":2500,"output":500,"reasoning":0,"cache":{"read":0,"write":0}}}"#],
+            )
+            .unwrap();
+            // Newer session_v2 + object model + assistant type stored in column (not JSON role)
+            conn.execute("INSERT INTO session_v2 VALUES ('s2', 'D:\\project\\carpool')", [])
+                .unwrap();
+            conn.execute(
+                "INSERT INTO session_message VALUES ('m2', 's2', 'assistant', 1798200001000, ?)",
+                [r#"{"model":{"providerID":"opencode","id":"glm-5.3-flash"},"tokens":{"input":1000,"output":200,"reasoning":50,"cache":{"read":400,"write":0}}}"#],
+            )
+            .unwrap();
         }
         let oc_buckets = parse_opencode_sqlite(&oc_path, None).unwrap();
-        assert_eq!(oc_buckets.len(), 1);
-        assert_eq!(oc_buckets[0].project, "orbit");
-        assert_eq!(oc_buckets[0].input, 2500);
+        assert_eq!(oc_buckets.len(), 2);
+        let b1 = oc_buckets.iter().find(|b| b.project == "orbit").unwrap();
+        assert_eq!(b1.model, "deepseek-v4.1-flash");
+        assert_eq!(b1.input, 2500);
+        assert_eq!(b1.turns, 1);
+        let b2 = oc_buckets.iter().find(|b| b.project == "carpool").unwrap();
+        assert_eq!(b2.model, "glm-5.3-flash");
+        assert_eq!(b2.input, 1000);
+        assert_eq!(b2.output, 250);
+        assert_eq!(b2.cache_read, 400);
+        assert_eq!(b2.turns, 1);
 
         let hermes_path = dir.join("state.db");
         {

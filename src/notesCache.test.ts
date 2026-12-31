@@ -9,6 +9,7 @@ import {
   noteKey,
   observeNotes,
   requestScope,
+  scoreLabel,
   scoreTier,
   summaryKey,
   summaryLifetime,
@@ -81,6 +82,12 @@ test("extractScore, scoreTier, and unscored summary freshness behave consistentl
   expect(scoreTier(3)).toBe("mid");
   expect(scoreTier(2)).toBe("low");
   expect(scoreTier(1)).toBe("low");
+  expect(scoreLabel(5)).toBe("必更");
+  expect(scoreLabel(4)).toBe("值得更");
+  expect(scoreLabel(3)).toBe("常规");
+  expect(scoreLabel(2)).toBe("小补丁");
+  expect(scoreLabel(1)).toBe("可略过");
+  expect(scoreLabel(0)).toBe("");
   expect(extractScore({ ...base, updateScore: 6, scoreReason: "bad" })).toBeNull();
 
   const scope = requestScope();

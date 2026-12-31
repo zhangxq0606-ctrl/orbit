@@ -52,6 +52,7 @@ import {
   getCachedSummary,
   getNotesRevision,
   observeNotes,
+  scoreLabel,
   scoreTier,
   type UpdateScoreInfo,
 } from "./notesCache";
@@ -99,10 +100,36 @@ const Page = React.memo(function Page({
   const b = remote?.version;
 
   const articleRef = useRef<HTMLElement | null>(null);
+  const scoreAnchorRef = useRef<HTMLSpanElement | null>(null);
   const [confirm, setConfirm] = useState("");
   const [linkError, setLinkError] = useState("");
   const [copied, setCopied] = useState(false);
+  const [scoreOpen, setScoreOpen] = useState(false);
   const [installPlan, setInstallPlan] = useState<InstallPlan | null>(null);
+
+  useEffect(() => {
+    if (!scoreOpen) return;
+    const onPointerDown = (e: PointerEvent) => {
+      if (
+        scoreAnchorRef.current &&
+        !scoreAnchorRef.current.contains(e.target as Node)
+      ) {
+        setScoreOpen(false);
+      }
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        e.stopPropagation();
+        setScoreOpen(false);
+      }
+    };
+    window.addEventListener("pointerdown", onPointerDown);
+    window.addEventListener("keydown", onKeyDown, true);
+    return () => {
+      window.removeEventListener("pointerdown", onPointerDown);
+      window.removeEventListener("keydown", onKeyDown, true);
+    };
+  }, [scoreOpen]);
 
   const missing = !a && Boolean(r.issue?.startsWith("未检测"));
 
@@ -270,37 +297,87 @@ const Page = React.memo(function Page({
                       <span>
                         {fresh || r.failure ? "最新版本" : b ? "上次查到" : "最新版本"}
                       </span>
-                      {available(r) && scoreInfo && (
-                        <>
+                      {available(r) && scoreInfo && (() => {
+                        const tier = scoreTier(scoreInfo.score);
+                        const label = scoreLabel(scoreInfo.score);
+                        const multiGap = Boolean(a && b && isMultiVersionGap(a, b));
+                        return (
                           <span
-                            className={"score-inline-b tier-" + scoreTier(scoreInfo.score)}
-                            aria-label={`更新推荐 ${scoreInfo.score} 满分 5${scoreInfo.reason ? "，" + scoreInfo.reason : ""}`}
-                            title={
-                              `更新推荐 ${scoreInfo.score}/5` +
-                              (scoreInfo.reason ? ` · ${scoreInfo.reason}` : "")
-                            }
+                            ref={scoreAnchorRef}
+                            className={"score-anchor" + (scoreOpen ? " is-open" : "")}
                           >
-                            <span className="b-sep" aria-hidden="true">·</span>
-                            <span className="star-pips" aria-hidden="true">
-                              {[1, 2, 3, 4, 5].map((n) => (
-                                <i
-                                  key={n}
-                                  className={"star-pip" + (n <= scoreInfo.score ? " on" : "")}
-                                />
-                              ))}
-                            </span>
-                            <span className="score-num-b">{scoreInfo.score}/5</span>
-                          </span>
-                          {a && b && isMultiVersionGap(a, b) && (
-                            <span
-                              className="score-behind"
-                              title={`评分为 v${b} 单版评估，本机已跳过中间版本，建议展开确认累积变化`}
+                            <button
+                              type="button"
+                              className={"score-trigger-b tier-" + tier}
+                              aria-expanded={scoreOpen}
+                              aria-haspopup="dialog"
+                              aria-label={`推荐 ${scoreInfo.score}/5 ${label}${scoreInfo.reason ? "，" + scoreInfo.reason : ""}`}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                setScoreOpen((v) => !v);
+                              }}
                             >
-                              · 已跨多版
-                            </span>
-                          )}
-                        </>
-                      )}
+                              <span className="b-sep" aria-hidden="true">·</span>
+                              <span className="star-pips" aria-hidden="true">
+                                {[1, 2, 3, 4, 5].map((n) => (
+                                  <i
+                                    key={n}
+                                    className={"star-pip" + (n <= scoreInfo.score ? " on" : "")}
+                                  />
+                                ))}
+                              </span>
+                              <span className="score-dotted">
+                                <span className="score-num-b">
+                                  推荐 {scoreInfo.score}/5
+                                </span>
+                                <span className="b-sep" aria-hidden="true">·</span>
+                                <span className="score-tag-b">{label}</span>
+                              </span>
+                              {multiGap && (
+                                <span className="score-behind">· 已跨多版</span>
+                              )}
+                            </button>
+                            <div
+                              className="score-popover"
+                              role="dialog"
+                              aria-label="更新推荐解读"
+                            >
+                              <div className="pop-head">
+                                <span className="pop-title">更新推荐指数</span>
+                                <span className={"pop-val tier-" + tier}>
+                                  {scoreInfo.score}/5 · {label}
+                                </span>
+                              </div>
+                              <div className="pop-scale" aria-hidden="true">
+                                {[1, 2, 3, 4, 5].map((n) => (
+                                  <div
+                                    key={n}
+                                    className={
+                                      "pop-seg tier-" +
+                                      tier +
+                                      (n <= scoreInfo.score ? " on" : "") +
+                                      (n === scoreInfo.score ? " cur" : "")
+                                    }
+                                  >
+                                    <span className="pop-bar" />
+                                    <span className="pop-seg-lbl">
+                                      {scoreLabel(n)}
+                                    </span>
+                                  </div>
+                                ))}
+                              </div>
+                              {scoreInfo.reason && (
+                                <p className="pop-reason">{scoreInfo.reason}</p>
+                              )}
+                              {multiGap && (
+                                <p className="pop-gap">
+                                  本机已跳过中间版本，评分为 v{b} 单版评估，建议核对累积变更
+                                </p>
+                              )}
+                            </div>
+                          </span>
+                        );
+                      })()}
                     </span>
                     <code
                       className={
@@ -1254,7 +1331,7 @@ function App() {
                           <span className="rail-hover-b" aria-hidden="true">
                             {rowScore.score}/5
                           </span>
-                          <span className="geo-glyph" title={rowTip}>
+                          <span className="geo-glyph" aria-label={rowTip}>
                             {glyph}
                           </span>
                         </>

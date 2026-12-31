@@ -23,6 +23,12 @@ export type UpdateScoreInfo = {
 };
 export type ScoreTier = "high" | "mid" | "low";
 
+export const SCORE_LABELS = ["", "可略过", "小补丁", "常规", "值得更", "必更"] as const;
+
+export function scoreLabel(score: number): string {
+  return SCORE_LABELS[score] ?? "";
+}
+
 export const noteKey = (tool: Id) => "notes:" + tool;
 export const summaryKey = (tool: Id) => "summaries:" + tool;
 export const summaryLifetime = 2 * 60 * 60 * 1000;

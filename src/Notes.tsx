@@ -357,10 +357,10 @@ export function Notes({
     current && current !== version && active === version
       ? extractScore(summary)
       : null;
-  const closedHint = scoreInfo ? (
+  const closedHint = scoreInfo?.reason ? (
     <>
       <span className={"fold-score-b tier-" + scoreTier(scoreInfo.score)}>
-        {scoreInfo.score}/5{scoreInfo.reason ? " · " + scoreInfo.reason : ""}
+        {scoreInfo.reason}
       </span>
       {" · v" + active}
     </>

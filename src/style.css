@@ -1118,14 +1118,27 @@ input:focus-visible {
   align-items: center;
   flex-wrap: wrap;
   gap: 7px;
+  min-height: 20px;
 }
-.score-inline-b {
+.score-anchor {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+}
+.score-trigger-b {
+  border: 0;
+  background: transparent;
+  padding: 0;
+  margin: 0;
+  font: inherit;
+  font-size: 12px;
+  color: var(--text-2);
   display: inline-flex;
   align-items: center;
   gap: 6px;
 }
-.score-inline-b .b-sep {
-  opacity: 0.38;
+.score-trigger-b .b-sep {
+  opacity: 0.36;
 }
 .star-pips {
   display: inline-flex;
@@ -1133,41 +1146,222 @@ input:focus-visible {
   gap: 3px;
 }
 .star-pip {
-  width: 5px;
-  height: 5px;
+  width: 4.5px;
+  height: 4.5px;
   transform: rotate(45deg);
   border-radius: 0.8px;
-  background: rgba(255, 255, 255, 0.13);
+  background: rgba(255, 255, 255, 0.14);
 }
-.score-inline-b.tier-high .star-pip.on {
+.score-trigger-b.tier-high .star-pip.on {
   background: var(--accent);
   box-shadow: 0 0 6px rgba(var(--tool-rgb), 0.85);
 }
-.score-inline-b.tier-mid .star-pip.on {
-  background: rgba(226, 234, 248, 0.82);
+.score-trigger-b.tier-mid .star-pip.on {
+  background: rgba(226, 234, 248, 0.86);
 }
-.score-inline-b.tier-low .star-pip.on {
-  background: rgba(154, 168, 194, 0.55);
+.score-trigger-b.tier-low .star-pip.on {
+  background: rgba(154, 168, 194, 0.56);
+}
+.score-dotted {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding-bottom: 1px;
+  border-bottom: 1px dotted rgba(196, 210, 236, 0.34);
+  transition:
+    border-color 150ms ease,
+    color 150ms ease;
+}
+.score-trigger-b:hover .score-dotted,
+.score-anchor.is-open .score-trigger-b .score-dotted {
+  border-bottom-color: rgba(var(--tool-rgb), 0.78);
+  color: var(--text-1);
 }
 .score-num-b {
   font-family: var(--font-mono);
   font-variant-numeric: tabular-nums;
   font-size: 11.5px;
-  font-weight: 550;
+  font-weight: 560;
 }
-.score-inline-b.tier-high .score-num-b {
+.score-trigger-b.tier-high .score-num-b {
   color: var(--accent);
 }
-.score-inline-b.tier-mid .score-num-b {
+.score-trigger-b.tier-mid .score-num-b {
+  color: #e2eaf8;
+}
+.score-trigger-b.tier-low .score-num-b {
   color: var(--text-2);
 }
-.score-inline-b.tier-low .score-num-b {
+.score-tag-b {
+  font-size: 11.5px;
+  font-weight: 450;
+  color: var(--text-2);
+}
+.score-trigger-b.tier-high .score-tag-b {
+  color: #eef4ff;
+}
+.score-trigger-b.tier-low .score-tag-b {
   color: var(--text-3);
 }
 .score-behind {
   font-size: 11.5px;
-  color: rgba(245, 181, 71, 0.82);
-  cursor: help;
+  color: rgba(245, 181, 71, 0.86);
+}
+
+/* 自绘 Orbit 黑琉璃光学评分解读浮卡（替代浏览器原生白框，绝不遮挡大版本号） */
+.score-popover {
+  position: absolute;
+  left: calc(100% + 12px);
+  top: -10px;
+  z-index: 30;
+  width: 268px;
+  padding: 13px 15px 14px;
+  border-radius: 14px;
+  border: 1px solid rgba(255, 255, 255, 0.11);
+  background:
+    radial-gradient(
+      120% 90% at 50% 0%,
+      rgba(var(--tool-rgb), 0.14),
+      transparent 64%
+    ),
+    rgba(10, 14, 24, 0.94);
+  backdrop-filter: blur(18px);
+  -webkit-backdrop-filter: blur(18px);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.18),
+    0 16px 42px rgba(0, 0, 0, 0.62),
+    0 0 28px rgba(var(--tool-rgb), 0.08);
+  opacity: 0;
+  transform: translateX(-5px);
+  pointer-events: none;
+  transition:
+    opacity 150ms ease-out,
+    transform 170ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+.score-popover::before {
+  content: "";
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: -14px;
+  width: 14px;
+}
+.score-anchor.is-open .score-popover,
+.score-anchor:focus-within .score-popover {
+  opacity: 1;
+  transform: translateX(0);
+  pointer-events: auto;
+}
+@media (hover: hover) and (pointer: fine) {
+  .score-anchor:hover .score-popover {
+    opacity: 1;
+    transform: translateX(0);
+    pointer-events: auto;
+  }
+}
+@container (max-width: 780px) {
+  .score-popover {
+    left: 0;
+    top: calc(100% + 10px);
+    transform: translateY(-4px);
+  }
+  .score-popover::before {
+    left: 0;
+    right: 0;
+    top: -12px;
+    bottom: auto;
+    width: auto;
+    height: 12px;
+  }
+  .score-anchor.is-open .score-popover,
+  .score-anchor:focus-within .score-popover {
+    transform: translateY(0);
+  }
+  @media (hover: hover) and (pointer: fine) {
+    .score-anchor:hover .score-popover {
+      transform: translateY(0);
+    }
+  }
+}
+.is-reduced-motion .score-popover {
+  transform: none;
+  transition: opacity 100ms ease;
+}
+.pop-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 10px;
+}
+.pop-title {
+  font-size: 11.5px;
+  color: var(--text-3);
+}
+.pop-val {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+  font-size: 12.5px;
+  font-weight: 560;
+}
+.pop-val.tier-high {
+  color: var(--accent);
+}
+.pop-val.tier-mid {
+  color: #e6eefc;
+}
+.pop-val.tier-low {
+  color: var(--text-2);
+}
+.pop-scale {
+  margin-top: 10px;
+  display: grid;
+  grid-template-columns: repeat(5, 1fr);
+  gap: 4px;
+}
+.pop-seg {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 5px;
+}
+.pop-bar {
+  width: 100%;
+  height: 3px;
+  border-radius: 99px;
+  background: rgba(255, 255, 255, 0.1);
+}
+.pop-seg.on.tier-high .pop-bar {
+  background: var(--accent);
+  box-shadow: 0 0 8px rgba(var(--tool-rgb), 0.72);
+}
+.pop-seg.on.tier-mid .pop-bar {
+  background: rgba(226, 234, 248, 0.82);
+}
+.pop-seg.on.tier-low .pop-bar {
+  background: rgba(154, 168, 194, 0.56);
+}
+.pop-seg-lbl {
+  font-size: 10px;
+  color: rgba(138, 152, 178, 0.52);
+  white-space: nowrap;
+}
+.pop-seg.cur .pop-seg-lbl {
+  color: var(--text-1);
+  font-weight: 520;
+}
+.pop-reason {
+  margin: 11px 0 0;
+  padding-top: 10px;
+  border-top: 1px solid rgba(255, 255, 255, 0.075);
+  font-size: 12.5px;
+  line-height: 1.55;
+  color: var(--text-1);
+}
+.pop-gap {
+  margin: 7px 0 0;
+  font-size: 11.5px;
+  line-height: 1.5;
+  color: rgba(245, 181, 71, 0.88);
 }
 .ver-val {
   display: inline-block;
