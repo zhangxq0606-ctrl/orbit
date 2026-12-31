@@ -1,0 +1,8 @@
+{
+  "schema": 1,
+  "tool": "qoder",
+  "version": "1.2.9",
+  "sourceUrl": "https://github.com/QoderAI/changelog-CLI/releases/tag/1.2.9",
+  "sourcePublishedAt": "2026-12-31T11:52:53Z",
+  "body": "* Added SDK support for querying Skills, Plugins, and Subagents by directory before creating a session, with automatic refresh enabled by default when resource files change\n* Stopped reading GIT_CONFIG_* environment variables from the project .qoder/.env file\n* Fixed prompt and retry failures when an existing session switches to a newly added custom provider or model\n* Added enterprise model descriptions to /model and fixed long descriptions overlapping with security warnings\n* Fixed an issue where execution results or the \"input not saved\" notice could be lost when canceling an ACP task. If cancellation times out, wait for the task to stop before continuing to ask questions"
+}

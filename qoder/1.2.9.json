@@ -1,0 +1,34 @@
+{
+  "schema": 1,
+  "tool": "qoder",
+  "version": "1.2.9",
+  "sourceUrl": "https://github.com/QoderAI/changelog-CLI/releases/tag/1.2.9",
+  "sourcePublishedAt": "2026-12-31T11:52:53Z",
+  "tldr": "修复自定义模型切换与 ACP 取消丢结果，收紧 .env 配置读取",
+  "updateScore": 3,
+  "scoreReason": "多项日常稳定性修复与配置收紧",
+  "changes": [
+    {
+      "kind": "breaking",
+      "text": "**配置收紧** 不再从项目 `.qoder/.env` 读取 `GIT_CONFIG_*` 环境变量，依赖该方式注入 Git 配置的项目需改用其他途径"
+    },
+    {
+      "kind": "fix",
+      "text": "**模型切换** 修复已有会话切换到新增自定义 provider 或模型时提示词与重试失败的问题"
+    },
+    {
+      "kind": "fix",
+      "text": "**取消任务** 修复取消 ACP 任务时执行结果或「输入未保存」提示丢失；取消超时则等待任务停止后再继续提问"
+    },
+    {
+      "kind": "feat",
+      "text": "**模型说明** `/model` 新增企业模型描述，并修复长描述与安全警告重叠的显示问题"
+    },
+    {
+      "kind": "feat",
+      "text": "**SDK 资源查询** 创建会话前可按目录查询 Skills、Plugins 与 Subagents，资源文件变更时默认自动刷新"
+    }
+  ],
+  "riskNote": "",
+  "generatedAt": "2026-12-31T12:01:14.608Z"
+}
