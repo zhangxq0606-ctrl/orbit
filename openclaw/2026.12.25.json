@@ -1,0 +1,42 @@
+{
+  "schema": 1,
+  "tool": "openclaw",
+  "version": "2026.12.25",
+  "sourceUrl": "https://github.com/openclaw/openclaw/releases/tag/v2026.12.25",
+  "sourcePublishedAt": "2026-12-31T12:40:34Z",
+  "tldr": "自动化权限收紧与定时任务可靠性修复，沙箱与聊天恢复多项边界问题",
+  "updateScore": 3,
+  "scoreReason": "权限边界收紧与多项稳定性修复",
+  "changes": [
+    {
+      "kind": "breaking",
+      "text": "**自动化权限收紧** 仅所有者与管理员可修改自动化，保存声明不再静默替换他人任务"
+    },
+    {
+      "kind": "feat",
+      "text": "**定时任务重试** 电脑唤醒后可重试定时任务，重启后周期任务不再重复触发 webhook"
+    },
+    {
+      "kind": "feat",
+      "text": "**沙箱写入保护** 沙箱变更不再覆盖较新的主机保存，删除目录的补丁保留先前文件"
+    },
+    {
+      "kind": "fix",
+      "text": "**重启后输出隔离** 重启后后台命令不再把旧输出当作新结果，未确认保存的结果仍可读取"
+    },
+    {
+      "kind": "fix",
+      "text": "**子代理结果保留** 切换模型或历史摘要超时时，子代理结果仍留在聊天中"
+    },
+    {
+      "kind": "fix",
+      "text": "**配置错误退出码** 更新后前台 Gateway 配置无效时以退出码 `78` 退出，便于启动器区分崩溃"
+    },
+    {
+      "kind": "fix",
+      "text": "**路径泄露修复** Twitch 与 IRC 不再在聊天中发布本地文件路径"
+    }
+  ],
+  "riskNote": "",
+  "generatedAt": "2026-12-31T12:46:17.271Z"
+}
