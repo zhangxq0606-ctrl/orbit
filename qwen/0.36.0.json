@@ -1,0 +1,38 @@
+{
+  "schema": 1,
+  "tool": "qwen",
+  "version": "0.36.0",
+  "sourceUrl": "https://github.com/QwenLM/qwen-code/releases/tag/v0.36.0",
+  "sourcePublishedAt": "2027-01-01T07:03:35Z",
+  "tldr": "只读命令审批收紧，Managed 会话新增推理强度控制与后台 Shell 默认开启",
+  "updateScore": 3,
+  "scoreReason": "权限边界收紧加实用会话控制",
+  "changes": [
+    {
+      "kind": "breaking",
+      "text": "**只读命令审批** 只读 shell 命令使用未识别选项或读取工作区与产品目录外路径时，需先获批准"
+    },
+    {
+      "kind": "feat",
+      "text": "**推理强度控制** Managed 会话可在输入框预览并切换推理强度或开关思考，Web Shell 同步持久化该设置"
+    },
+    {
+      "kind": "feat",
+      "text": "**后台任务默认开** 外部 Worker 默认启用后台 Shell 与 Monitor，输出可保存、可取消，并在服务重启后存活"
+    },
+    {
+      "kind": "feat",
+      "text": "**运行时重载** Web Shell 的 Reload runtime 会把权限、审批模式、工具、Provider、hooks 与技能应用到已有 ACP 会话"
+    },
+    {
+      "kind": "fix",
+      "text": "**路径展开防护** Swarm diff/patch 拒绝尾斜杠与 glob 路径，避免目录路径把同级子树和嵌套符号链接展开进工作树"
+    },
+    {
+      "kind": "change",
+      "text": "**TUI 重做** CLI 终端界面重排视觉层级、改进滚轮操作，并加快 Ink 与 OpenTUI 渲染器的启动与渲染"
+    }
+  ],
+  "riskNote": "",
+  "generatedAt": "2027-01-01T07:16:11.800Z"
+}
