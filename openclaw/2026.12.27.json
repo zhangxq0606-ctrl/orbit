@@ -1,0 +1,46 @@
+{
+  "schema": 1,
+  "tool": "openclaw",
+  "version": "2026.12.27",
+  "sourceUrl": "https://github.com/openclaw/openclaw/releases/tag/v2026.12.27",
+  "sourcePublishedAt": "2027-01-01T15:43:47Z",
+  "tldr": "OpenClaw 2026.12.27 聚焦网关稳定性、代理协作与多通道修复",
+  "updateScore": 3,
+  "scoreReason": "多项日常稳定性与通道修复",
+  "changes": [
+    {
+      "kind": "feat",
+      "text": "**免费模型接入** 终端或网页初始化可选「No, start free」用 OpenRouter 登录试用免费模型，重试时可复用已保存账号"
+    },
+    {
+      "kind": "feat",
+      "text": "**语音扩展** Codex GPT-Live 路由下 Talk、Discord 语音与 Voice Call 新增 16 个音色（含 `himari`），不再静默回退到 `cove`"
+    },
+    {
+      "kind": "feat",
+      "text": "**A2A 兼容** 出站消息按 A2A 1.0 标识，对端拒绝方法或版本时可回退旧格式重试"
+    },
+    {
+      "kind": "fix",
+      "text": "**网关稳定** 反复重载配置时保持响应，客户端在创建会话期间断开也不再中断网关运行"
+    },
+    {
+      "kind": "fix",
+      "text": "**代理协作** 协调者已发部分回复或多个嵌套助手同时完成时仍交付最终答案，助手启动与等待同轮不再卡住"
+    },
+    {
+      "kind": "fix",
+      "text": "**通道修复** Telegram 首条消息、命令与按钮归入正确私聊话题，Control UI/WebChat 重置保留目标会话与话题"
+    },
+    {
+      "kind": "fix",
+      "text": "**环境隔离** 不再把工作目录 `.env` 中的 `TAR_OPTIONS` 导入宿主环境"
+    },
+    {
+      "kind": "fix",
+      "text": "**权限与停止** 新增 Slack 频道保留既有规则，`openclaw agent` 按登录者应用工具限制；Stop 可终止 webhook 发起的轮次"
+    }
+  ],
+  "riskNote": "",
+  "generatedAt": "2027-01-01T15:46:13.287Z"
+}
