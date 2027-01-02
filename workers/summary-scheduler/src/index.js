@@ -175,7 +175,7 @@ async function hasActiveWorkflowRun({ repo, workflowFile, token, fetchImpl }) {
 }
 
 export async function runCheck(env, fetchImpl = fetch) {
-  const summaryBaseUrl = env.SUMMARY_BASE_URL || "https://orbit-data.captainxq.me";
+  const summaryBaseUrl = env.SUMMARY_BASE_URL || "https://orbit-data.bitpirate.cn";
   const repo = env.GITHUB_REPO || "zhangxq0606-ctrl/orbit";
   const workflowFile = env.WORKFLOW_FILE || "generate-summaries.yml";
   const ref = env.WORKFLOW_REF || "main";

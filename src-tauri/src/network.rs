@@ -677,7 +677,7 @@ pub fn diagnose(input: &str) -> Result<NetworkDiagnose> {
             run_probe(
                 "summaries",
                 "中文摘要源",
-                "https://orbit-data.captainxq.me/",
+                "https://orbit-data.bitpirate.cn/",
                 true,
                 true,
                 true,

@@ -4,7 +4,7 @@
   <p>面向日常使用多款 AI 命令行工具开发者的轻量桌面管理器——「恒星」管理已装版本、「星座」以深空 3D 星野收录 13 款主流 AI CLI、「星轨」只读观测全部 13 款本地 Token 消耗与昼夜节律。</p>
   <p>
     简体中文 · <a href="README_EN.md">English</a> ·
-    <a href="https://orbit.captainxq.me">官方网站</a> ·
+    <a href="https://orbit.bitpirate.cn">官方网站</a> ·
     <a href="https://github.com/zhangxq0606-ctrl/orbit/releases">下载安装包</a> ·
     <a href="https://github.com/zhangxq0606-ctrl/orbit/issues">问题反馈</a>
   </p>
@@ -45,7 +45,7 @@
 - **「恒星 / 星座 / 星轨」三视图**：恒星页专注管理本机已装 CLI，避免未装工具刷屏；星座页以大尺度 3D 深空星野与无框融底地平线呈现 13 款主流工具（默认聚焦未装主星、已装退为远景星珠），支持按星团与命令名检索、原地浏览定位、安装前 Node 版本体检及装前预览详情；星轨页纯本地只读解析全部 13 款账本（含 Antigravity 精确 Token 与项目归因），以深空光变曲线与无框三栏呈现用量、节律与缓存效率。
 - **官方渠道与真实复核**：按各工具原始安装渠道检查、一键安装、更新与干净卸载（Windows 兼容标准与 nvm-windows / fnm / 自定义 npm 目录及 WinGet，macOS 兼容 Homebrew、nvm 与原生脚本）；发现多入口冲突或 CLI 正在运行时主动拦截，执行后重新核对本机实际版本号。
 - **可观测下载与应用内更新**：本机纯透传回环测速代理实时展示网速与累计流量，长时间卡顿可受控中止；Orbit 自身发现新版时支持免签名 SHA-256 校验的应用内更新（零层顶栏提醒，支持取消与本地缓存复用）。
-- **13 款全量中文更新摘要**：云端定时同步预清洗官方原文与静态中文摘要（`orbit-data.captainxq.me`），无摘要时自动回退排版展示官方日志，离线保留上次缓存。
+- **13 款全量中文更新摘要**：云端定时同步预清洗官方原文与静态中文摘要（`orbit-data.bitpirate.cn`），无摘要时自动回退排版展示官方日志，离线保留上次缓存。
 - **三款 CLI 原地无损调校与本地隐私**：支持 Codex、OpenCode、Kimi Code 上下文参数原地调校并可一键恢复默认或撤回；无需注册账号、无遥测上报，不读取对话正文也不上传任何 API Key。
 
 > Windows 与 macOS（Apple Silicon）安装包均已通过离线单测与云端正式出包校验，最新版本号以 [GitHub Releases](https://github.com/zhangxq0606-ctrl/orbit/releases) 页面为准，欢迎通过 [Issues](https://github.com/zhangxq0606-ctrl/orbit/issues) 反馈不同机器的环境差异。

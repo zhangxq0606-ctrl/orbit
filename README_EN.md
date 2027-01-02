@@ -4,7 +4,7 @@
   <p>A lightweight desktop observatory for AI CLIs — manage installed tools in Stars, discover 13 mainstream CLIs in Constellation, and inspect local cross-CLI token usage in Star Trails.</p>
   <p>
     <a href="README.md">简体中文</a> · English ·
-    <a href="https://orbit.captainxq.me">Website</a> ·
+    <a href="https://orbit.bitpirate.cn">Website</a> ·
     <a href="https://github.com/zhangxq0606-ctrl/orbit/releases">Download</a> ·
     <a href="https://github.com/zhangxq0606-ctrl/orbit/issues">Issues</a>
   </p>
@@ -43,7 +43,7 @@
 - **Three focused views (Stars · Constellation · Star Trails)**: Keep installed CLIs clutter-free in Stars, explore and install 13 mainstream CLIs on a 3D deep-space Constellation sky map with a frameless horizon dock, pre-install Node checks, and release highlights, and view read-only local ledgers across all 13 CLIs (including Antigravity) in Star Trails.
 - **Official channels & real verification**: Checks, installs, updates, and cleanly uninstalls CLIs via their official channels (standard/custom/nvm-windows/fnm npm prefixes and WinGet on Windows; Homebrew/nvm/native scripts on macOS), blocks conflicting entrypoints or active processes, and re-verifies the installed version afterward.
 - **Observable updates & in-app self-update**: Local loopback metering shows real transfer speed and bytes downloaded without decrypting TLS; Orbit itself surfaces a zero-layer header update pill and downloads SHA-256 verified installers in app with cancel and cache reuse.
-- **Unified release summaries for all 13 CLIs**: Syncs pre-cleaned official release notes and static Chinese summaries from `orbit-data.captainxq.me`, with automatic formatted fallback and offline caching.
+- **Unified release summaries for all 13 CLIs**: Syncs pre-cleaned official release notes and static Chinese summaries from `orbit-data.bitpirate.cn`, with automatic formatted fallback and offline caching.
 - **In-place context tuning & local-first privacy**: Losslessly tunes Codex, OpenCode, and Kimi Code context parameters with one-click reset and instant undo; no login, no telemetry, no prompt reading, and no key uploads.
 
 > Latest release: `v0.3.2`. Both Windows x64 and macOS Apple Silicon installers pass automated tests and release builds. Report environment quirks via [Issues](https://github.com/zhangxq0606-ctrl/orbit/issues).

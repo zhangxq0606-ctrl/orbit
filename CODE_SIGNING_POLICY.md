@@ -34,7 +34,7 @@ All members holding commit, review, or signing-approval roles use Multi-Factor A
 - **No telemetry or tracking in the desktop app:** Orbit desktop does not collect usage telemetry, analytics, or personal data, and never reads or uploads users' local CLI credentials, API keys, or execution logs.
 - **Network access:** The desktop app only connects to external endpoints required for its core features:
   - Official release endpoints of the supported CLIs (GitHub, npm registry, `downloads.claude.ai`, Google Antigravity manifests) to check versions and run official installers/updaters.
-  - Read-only static release notes and Chinese summary JSONs hosted at `https://orbit-data.captainxq.me` (no user data is uploaded; can be disabled via environment variable).
+  - Read-only static release notes and Chinese summary JSONs hosted at `https://orbit-data.bitpirate.cn` (no user data is uploaded; can be disabled via environment variable).
   - GitHub Releases (`zhangxq0606-ctrl/orbit`) to check for new Orbit versions and download installers only when confirmed by the user.
 - **Website note:** The separate public project website may collect anonymous, aggregate page-view and download-click counts without cookies or personal identifiers; this does not run inside the desktop application.
 

@@ -8,7 +8,7 @@ use std::{env, fs, io::Read, path::Path};
 
 const MAX_BYTES: usize = 64 * 1024;
 const RAW_MAX_BYTES: usize = 256 * 1024;
-const DEFAULT_SUMMARY_URL: &str = "https://orbit-data.captainxq.me";
+const DEFAULT_SUMMARY_URL: &str = "https://orbit-data.bitpirate.cn";
 
 #[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]

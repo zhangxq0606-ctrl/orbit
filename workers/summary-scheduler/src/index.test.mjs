@@ -93,7 +93,7 @@ test("runCheck skips dispatch when all summaries exist and dispatches once when 
         { status: 200 },
       );
     }
-    if (s.startsWith("https://orbit-data.captainxq.me/")) {
+    if (s.startsWith("https://orbit-data.bitpirate.cn/")) {
       if (!kimiExists && s.endsWith("/kimi/2.11.0.json")) return new Response(null, { status: 404 });
       return new Response(null, { status: 200 });
     }
@@ -127,7 +127,7 @@ test("runCheck avoids duplicate dispatch when workflow is already running", asyn
       return new Response(null, { status: 302, headers: { location: "https://github.com/openai/codex/releases/tag/rust-v0.180.0" } });
     }
     if (s.includes("releases.atom")) return new Response("", { status: 200 });
-    if (s.startsWith("https://orbit-data.captainxq.me/")) return new Response(null, { status: 404 });
+    if (s.startsWith("https://orbit-data.bitpirate.cn/")) return new Response(null, { status: 404 });
     if (s.includes("/runs")) {
       return new Response(JSON.stringify({ workflow_runs: [{ status: "in_progress" }] }), { status: 200 });
     }
@@ -150,8 +150,8 @@ test("runCheck dispatches when raw note is 404, ignores transient 503, and defer
       return new Response(null, { status: 302, headers: { location: "https://github.com/openai/codex/releases/tag/rust-v0.180.0" } });
     }
     if (s.includes("releases.atom")) return new Response("", { status: 200 });
-    if (s.startsWith("https://orbit-data.captainxq.me/raw/")) return new Response(null, { status: rawStatus });
-    if (s.startsWith("https://orbit-data.captainxq.me/")) return new Response(null, { status: summaryStatus });
+    if (s.startsWith("https://orbit-data.bitpirate.cn/raw/")) return new Response(null, { status: rawStatus });
+    if (s.startsWith("https://orbit-data.bitpirate.cn/")) return new Response(null, { status: summaryStatus });
     if (s.includes("/runs")) {
       return new Response(JSON.stringify({ workflow_runs: [] }), { status: runsStatus });
     }

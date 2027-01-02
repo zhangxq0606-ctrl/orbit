@@ -20,7 +20,7 @@
 - **网络、计量与安全配置**（[network.rs](src-tauri/src/network.rs)、[meter.rs](src-tauri/src/meter.rs)、[context.rs](src-tauri/src/context.rs)、[config_store.rs](src-tauri/src/config_store.rs)、[jsonc.rs](src-tauri/src/jsonc.rs)）：单飞 TTL 系统代理探测与四源并行连通性诊断（显式识别提示纯 SOCKS5 / PAC），回环纯透传测速代理（`127.0.0.1:0` 随机口令鉴权、双向共享活跃超时、防回环 SSRF）。配置改写使用跨进程锁、无损 JSONC/TOML 编辑、严格用户级权限备份与单步撤回。
 - **免签名应用内更新**（[app_updater.rs](src-tauri/src/app_updater.rs)）：按平台流式拉取 GitHub Releases 安装包，支持有限退避重试、HTTP `206` 断点续传与全阶段取消；落位前及启动安装前双重核验 `SHA256SUMS.txt` 与非软链文件身份，复用已校验本地缓存。
 - **本地只读星轨**（[trails.rs](src-tauri/src/trails.rs)）：纯本地只读聚合全部 13 款 CLI 的精确 Token、缓存复用与脱敏末级项目名（含 `rusqlite` 只读与 `ruzstd` 流式解压、Antigravity SQLite+Protobuf 解算），4 线程并行冷扫，增量缓存 `cache/trails-v5.json` 以路径 SHA-256 脱敏且不落盘明文路径。
-- **更新说明与中文摘要**（[releases.rs](src-tauri/src/releases.rs)、[summaries.rs](src-tauri/src/summaries.rs)、[generate-summaries.mjs](scripts/generate-summaries.mjs)、[summary-scheduler](workers/summary-scheduler)）：按需读取预清洗原文 `/raw/<tool>/<version>.json` 与单版静态中文摘要（托管于 `orbit-data.captainxq.me`，严格校验 `sourceUrl` 匹配官方发布页，并附带 `1–5` 更新推荐分 `updateScore` 与极短依据 `scoreReason`，`schema: 1` 向后兼容旧版无评分缓存），缺失或断网静默回退免限流 GitHub Atom/Tag 页排版；海外 GitHub Actions 定时生成并由 Cloudflare Worker 每 15 分钟探测唤醒。
+- **更新说明与中文摘要**（[releases.rs](src-tauri/src/releases.rs)、[summaries.rs](src-tauri/src/summaries.rs)、[generate-summaries.mjs](scripts/generate-summaries.mjs)、[summary-scheduler](workers/summary-scheduler)）：按需读取预清洗原文 `/raw/<tool>/<version>.json` 与单版静态中文摘要（托管于 `orbit-data.bitpirate.cn`，严格校验 `sourceUrl` 匹配官方发布页，并附带 `1–5` 更新推荐分 `updateScore` 与极短依据 `scoreReason`，`schema: 1` 向后兼容旧版无评分缓存），缺失或断网静默回退免限流 GitHub Atom/Tag 页排版；海外 GitHub Actions 定时生成并由 Cloudflare Worker 每 15 分钟探测唤醒。
 
 ## 已接入渠道（13 款）
 

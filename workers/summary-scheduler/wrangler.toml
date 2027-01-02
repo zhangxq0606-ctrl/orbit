@@ -6,7 +6,7 @@ compatibility_date = "2026-12-01"
 crons = ["*/15 * * * *"]
 
 [vars]
-SUMMARY_BASE_URL = "https://orbit-data.captainxq.me"
+SUMMARY_BASE_URL = "https://orbit-data.bitpirate.cn"
 GITHUB_REPO = "zhangxq0606-ctrl/orbit"
 WORKFLOW_FILE = "generate-summaries.yml"
 WORKFLOW_REF = "main"

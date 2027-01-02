@@ -666,7 +666,7 @@ export function SettingsPage({
                 id === "network"
                   ? `${netModeLabel}${netDiagTag}`
                   : id === "website"
-                    ? "orbit.captainxq.me"
+                    ? "orbit.bitpirate.cn"
                     : id === "log"
                       ? appUpdate
                         ? `v${appUpdate.latest} 可用`
@@ -912,7 +912,7 @@ export function SettingsPage({
                 ) : selected === "website" ? (
                   <div className="op-body">
                     <div className="op-repo-meta">
-                      <code>orbit.captainxq.me</code>
+                      <code>orbit.bitpirate.cn</code>
                       <span>官网</span>
                     </div>
                     <p className="op-log-lead">

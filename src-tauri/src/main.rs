@@ -395,7 +395,7 @@ fn project_link(kind: String) -> Result<()> {
         "repo" => "https://github.com/zhangxq0606-ctrl/orbit",
         "releases" => "https://github.com/zhangxq0606-ctrl/orbit/releases",
         "issues" => "https://github.com/zhangxq0606-ctrl/orbit/issues",
-        "website" => "https://orbit.captainxq.me",
+        "website" => "https://orbit.bitpirate.cn",
         _ => return Err("未知项目链接".into()),
     };
     open_url(url)
